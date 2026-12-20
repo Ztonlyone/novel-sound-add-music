@@ -37,4 +37,26 @@ jobs:
         run: flutter pub get --enforce-lockfile
 
       - name: Analyze
-        run: flutter analyze --no-pub
+        run: |
+          set +e
+          flutter analyze --no-pub 2>&1 | tee analyze.log
+          status=${PIPESTATUS[0]}
+          # Surface each diagnostic as a check annotation so the result stays
+          # readable without downloading the authenticated job log.
+          python3 - <<'PY'
+          import re
+
+          pattern = re.compile(
+              r'^\s*(error|warning|info)\s+•\s+(.*?)\s+•\s+(.+?):(\d+):(\d+)\s+•\s+(\S+)\s*$'
+          )
+          with open('analyze.log', encoding='utf-8', errors='replace') as log:
+              for raw in log:
+                  match = pattern.match(raw.rstrip('\n'))
+                  if not match:
+                      continue
+                  level, message, path, line, col, code = match.groups()
+                  command = 'error' if level == 'error' else 'warning'
+                  message = message.replace('%', '%25').replace('\r', '').replace('\n', ' ')
+                  print(f'::{command} file={path},line={line},col={col}::{message} [{code}]')
+          PY
+          exit $status
