@@ -54,6 +54,7 @@ import 'cached_library_page.dart';
 import 'screen_capture_settings_page.dart';
 import 'library_backup_page.dart';
 import 'multi_device_sync_page.dart';
+import 'music_library_page.dart';
 import 'settings_category_page.dart';
 import 'system_tts_settings_page.dart';
 import 'legado_http_tts_page.dart';
@@ -660,6 +661,15 @@ class _SettingsPageState extends State<SettingsPage> {
             ],
           ),
         ],
+      ),
+      SettingsCategory(
+        id: 'music',
+        icon: SettingsCategoryIcons.listening,
+        title: '本地音乐',
+        subtitle: '导入本地音频、曲库与后台播放',
+        group: SettingsCategoryGroup.dataAndExtensions,
+        keywords: const ['音乐', 'MP3', 'FLAC', '曲库', '本地播放'],
+        pageBuilder: (_) => const MusicLibraryPage(),
       ),
       SettingsCategory(
         id: 'about',

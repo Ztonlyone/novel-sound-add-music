@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../pages/about_page.dart';
 import '../../pages/cached_library_page.dart';
 import '../../pages/library_backup_page.dart';
+import '../../pages/music_library_page.dart';
 import '../../pages/rss_subscriptions_page.dart';
 import '../../pages/settings_page.dart';
 import '../../services/app_style_tokens.dart';
@@ -27,6 +28,14 @@ class MineEntries extends StatelessWidget {
           subtitle: '添加 RSS 或 Atom 源并阅读文章',
           icon: LucideIcons.rss,
           onTap: () => _push(context, const RssSubscriptionsPage()),
+        ),
+        SizedBox(height: style.entryGap),
+        FeatureEntry(
+          key: const ValueKey('mine-music'),
+          title: '本地音乐',
+          subtitle: '导入本地音频并播放',
+          icon: LucideIcons.audio_lines,
+          onTap: () => _push(context, const MusicLibraryPage()),
         ),
         SizedBox(height: style.entryGap),
         FeatureEntry(

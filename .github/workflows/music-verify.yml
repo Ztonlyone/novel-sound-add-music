@@ -1,0 +1,40 @@
+name: Music verify
+
+# Fork-only gate for the local-music module: analyze the Dart tree without
+# building APKs or touching release signing. Mirrors the dart-gate setup in
+# android-apk.yml (same Flutter version and lockfile enforcement).
+on:
+  push:
+    branches: [feat/music]
+    paths:
+      - 'lib/**'
+      - 'pubspec.yaml'
+      - 'pubspec.lock'
+      - 'analysis_options.yaml'
+      - '.github/workflows/music-verify.yml'
+  pull_request:
+    branches: [feat/music]
+  workflow_dispatch:
+
+env:
+  FLUTTER_VERSION: '3.50.0'
+
+jobs:
+  analyze:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out app source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: false
+          pub-cache: true
+
+      - name: Resolve Dart package dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Analyze
+        run: flutter analyze --no-pub

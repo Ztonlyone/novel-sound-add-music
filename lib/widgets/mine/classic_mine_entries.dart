@@ -6,6 +6,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../pages/about_page.dart';
 import '../../pages/cached_library_page.dart';
 import '../../pages/library_backup_page.dart';
+import '../../pages/music_library_page.dart';
 import '../../pages/rss_subscriptions_page.dart';
 import '../home/home_design.dart';
 import '../home/home_shelf.dart';
@@ -135,6 +136,11 @@ class ClassicMineEntries extends StatelessWidget {
               icon: LucideIcons.archive_restore,
               label: '备份与导入',
               onTap: () => _push(context, const LibraryBackupPage()),
+            ),
+            ClassicMineEntryRow(
+              icon: LucideIcons.audio_lines,
+              label: '本地音乐',
+              onTap: () => _push(context, const MusicLibraryPage()),
             ),
           ],
           ClassicMineEntryRow(
