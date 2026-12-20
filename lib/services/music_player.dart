@@ -66,8 +66,7 @@ class MusicPlayer extends ChangeNotifier {
       for (final track in MusicLibraryStore.instance.tracks()) track.id: track,
     };
     final queue = <MusicTrack>[
-      for (final id in state.queueIds)
-        if (byId[id] case final track?) track,
+      for (final id in state.queueIds) ?byId[id],
     ];
     if (queue.isEmpty) return;
     _queue = List<MusicTrack>.unmodifiable(queue);
