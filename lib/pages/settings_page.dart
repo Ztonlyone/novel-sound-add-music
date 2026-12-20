@@ -665,7 +665,7 @@ class _SettingsPageState extends State<SettingsPage> {
       SettingsCategory(
         id: 'music',
         icon: SettingsCategoryIcons.listening,
-        title: '本地音乐',
+        title: l10n.settingsMusicTitle,
         subtitle: '导入本地音频、曲库与后台播放',
         group: SettingsCategoryGroup.dataAndExtensions,
         keywords: const ['音乐', 'MP3', 'FLAC', '曲库', '本地播放'],

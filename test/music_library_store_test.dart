@@ -1,0 +1,1069 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:hive_ce/hive.dart';
+import 'package:path/path.dart' as p;
+
+import 'package:fqapp/services/music_library_store.dart';
+
+List<int> _synchsafe(int value) => [
+  (value >> 21) & 0x7F,
+  (value >> 14) & 0x7F,
+  (value >> 7) & 0x7F,
+  value & 0x7F,
+];
+
+List<int> _be32(int value) => [
+  (value >> 24) & 0xFF,
+  (value >> 16) & 0xFF,
+  (value >> 8) & 0xFF,
+  value & 0xFF,
+];
+
+List<int> _le32(int value) => [
+  value & 0xFF,
+  (value >> 8) & 0xFF,
+  (value >> 16) & 0xFF,
+  (value >> 24) & 0xFF,
+];
+
+/// ID3v2.3 frame: 4-byte ASCII id + big-endian size + 2 flag bytes + payload.
+List<int> _id3v23Frame(String id, List<int> payload) => [
+  ...latin1.encode(id),
+  ..._be32(payload.length),
+  0,
+  0,
+  ...payload,
+];
+
+List<int> _textFrame(String id, String text) => _id3v23Frame(id, [
+  3, // UTF-8
+  ...utf8.encode(text),
+]);
+
+List<int> _apicFrame(String mime, List<int> image, {int pictureType = 3}) =>
+    _id3v23Frame('APIC', [
+      0, // Latin-1 description
+      ...latin1.encode(mime),
+      0,
+      pictureType,
+      0, // empty description terminator
+      ...image,
+    ]);
+
+List<int> _mp3WithId3v23(List<List<int>> frames) {
+  final body = <int>[for (final frame in frames) ...frame];
+  return [
+    0x49,
+    0x44,
+    0x33, // "ID3"
+    3,
+    0,
+    0,
+    ..._synchsafe(body.length),
+    ...body,
+    0xFF,
+    0xFB,
+    0x90,
+    0x00,
+  ];
+}
+
+List<int> _flacBlock(int type, List<int> data, {required bool last}) => [
+  (last ? 0x80 : 0) | type,
+  (data.length >> 16) & 0xFF,
+  (data.length >> 8) & 0xFF,
+  data.length & 0xFF,
+  ...data,
+];
+
+List<int> _vorbisComment(List<String> entries) {
+  final vendor = utf8.encode('fqapp-test');
+  final out = <int>[
+    ..._le32(vendor.length),
+    ...vendor,
+    ..._le32(entries.length),
+  ];
+  for (final entry in entries) {
+    final bytes = utf8.encode(entry);
+    out
+      ..addAll(_le32(bytes.length))
+      ..addAll(bytes);
+  }
+  return out;
+}
+
+List<int> _flacPicture({
+  required String mime,
+  required List<int> image,
+  int pictureType = 3,
+}) {
+  final mimeBytes = latin1.encode(mime);
+  return [
+    ..._be32(pictureType),
+    ..._be32(mimeBytes.length),
+    ...mimeBytes,
+    ..._be32(0), // empty description
+    ..._be32(64),
+    ..._be32(64),
+    ..._be32(24),
+    ..._be32(0),
+    ..._be32(image.length),
+    ...image,
+  ];
+}
+
+List<int> _flacWithTags({
+  required List<String> comments,
+  required List<int> picture,
+}) => [
+  0x66,
+  0x4C,
+  0x61,
+  0x43, // "fLaC"
+  ..._flacBlock(4, _vorbisComment(comments), last: false),
+  ..._flacBlock(6, picture, last: true),
+];
+
+final List<int> _jpegCover = <int>[
+  0xFF,
+  0xD8,
+  0xFF,
+  0xE0,
+  ...List.generate(60, (i) => i + 1),
+];
+final List<int> _pngCover = <int>[
+  0x89,
+  0x50,
+  0x4E,
+  0x47,
+  0x0D,
+  0x0A,
+  0x1A,
+  0x0A,
+  ...List.generate(48, (i) => i + 7),
+];
+
+void main() {
+  late Directory temp;
+  late Directory sources;
+  late MusicLibraryStore store;
+
+  setUp(() async {
+    temp = await Directory.systemTemp.createTemp('fqapp-music-store-');
+    Hive.init(temp.path);
+    sources = Directory(p.join(temp.path, 'sources'))
+      ..createSync(recursive: true);
+    store = MusicLibraryStore(hive: Hive, directoryResolver: () async => temp);
+    await store.warmUp();
+  });
+
+  tearDown(() async {
+    await Hive.close();
+    try {
+      await Hive.deleteBoxFromDisk('music_library_v1');
+    } catch (_) {}
+    try {
+      await temp.delete(recursive: true);
+    } catch (_) {}
+  });
+
+  MusicImportSource source(
+    String name, [
+    List<int> bytes = const [1, 2, 3, 4],
+  ]) {
+    final file = File(p.join(sources.path, name));
+    file.writeAsBytesSync(bytes);
+    return MusicImportSource(path: file.path, name: name);
+  }
+
+  Future<MusicTrack> importOne(
+    String name, [
+    List<int> bytes = const [1, 2, 3, 4],
+  ]) async {
+    final result = await store.importSources([source(name, bytes)]);
+    expect(result.imported, 1);
+    expect(result.skipped, 0);
+    return store.tracks().firstWhere((track) => track.sourceName == name);
+  }
+
+  List<File> musicFiles() {
+    final dir = Directory(p.join(temp.path, 'music'));
+    if (!dir.existsSync()) return const <File>[];
+    return dir.listSync().whereType<File>().toList();
+  }
+
+  test('importSources copies the file and records the track', () async {
+    final payload = List<int>.generate(64, (i) => i);
+    final src = source('01 - 晴天.mp3', payload);
+    final progress = <(int, int)>[];
+    final before = DateTime.now().millisecondsSinceEpoch;
+    final result = await store.importSources([
+      src,
+    ], onProgress: (done, total) => progress.add((done, total)));
+    final after = DateTime.now().millisecondsSinceEpoch;
+
+    expect(result.imported, 1);
+    expect(result.skipped, 0);
+    expect(progress, [(1, 1)]);
+    expect(store.changes.value, 1);
+    expect(store.isReady, isTrue);
+
+    final track = store.tracks().single;
+    expect(track.id, startsWith('music_'));
+    expect(track.title, '晴天');
+    expect(track.artist, '');
+    expect(track.album, '');
+    expect(track.subtitle, '');
+    expect(track.sourceName, '01 - 晴天.mp3');
+    expect(track.sizeBytes, payload.length);
+    expect(track.addedAt, inInclusiveRange(before, after));
+    expect(track.durationMs, 0);
+    expect(track.coverPath, '');
+    expect(p.isWithin(p.join(temp.path, 'music'), track.filePath), isTrue);
+    expect(p.basename(track.filePath), '${track.id}.mp3');
+
+    final copied = File(track.filePath);
+    expect(copied.existsSync(), isTrue);
+    expect(copied.readAsBytesSync(), payload);
+    expect(File(src.path).existsSync(), isTrue);
+
+    final stored = store.trackById(track.id);
+    expect(stored, isNotNull);
+    expect(stored!.toMap(), track.toMap());
+
+    final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+    final raw = box.get('track:${track.id}');
+    expect(raw, isA<Map>());
+    expect((raw as Map).cast<String, dynamic>(), {
+      'id': track.id,
+      'title': '晴天',
+      'artist': '',
+      'album': '',
+      'filePath': track.filePath,
+      'sourceName': '01 - 晴天.mp3',
+      'sizeBytes': payload.length,
+      'addedAt': track.addedAt,
+      'durationMs': 0,
+      'coverPath': '',
+    });
+  });
+
+  test('importSources with no sources imports nothing', () async {
+    final progress = <(int, int)>[];
+    final result = await store.importSources(
+      const [],
+      onProgress: (done, total) => progress.add((done, total)),
+    );
+
+    expect(result.imported, 0);
+    expect(result.skipped, 0);
+    expect(progress, isEmpty);
+    expect(store.changes.value, 0);
+    expect(store.tracks(), isEmpty);
+    // Existing behavior: even an empty batch resolves and creates the dir.
+    expect(Directory(p.join(temp.path, 'music')).existsSync(), isTrue);
+  });
+
+  test('importSources skips duplicates by source name and byte size', () async {
+    final first = await store.importSources([
+      source('same.mp3', [1, 2, 3, 4]),
+    ]);
+    expect((first.imported, first.skipped), (1, 0));
+    expect(store.tracks(), hasLength(1));
+    expect(musicFiles(), hasLength(1));
+    expect(store.changes.value, 1);
+
+    final againProgress = <(int, int)>[];
+    final again = await store.importSources([
+      source('same.mp3', [9, 9, 9, 9]),
+    ], onProgress: (done, total) => againProgress.add((done, total)));
+    expect((again.imported, again.skipped), (0, 1));
+    expect(againProgress, [(1, 1)]);
+    expect(store.tracks(), hasLength(1));
+    expect(musicFiles(), hasLength(1));
+    // A skipped-only batch does not bump changes.
+    expect(store.changes.value, 1);
+
+    // Same name with a different size is a new track.
+    final differentSize = await store.importSources([
+      source('same.mp3', [1, 2, 3, 4, 5]),
+    ]);
+    expect((differentSize.imported, differentSize.skipped), (1, 0));
+    expect(store.tracks(), hasLength(2));
+    expect(musicFiles(), hasLength(2));
+    expect(store.changes.value, 2);
+
+    // Different name with the same size is a new track too.
+    final differentName = await store.importSources([
+      source('other.mp3', [1, 2, 3, 4, 5]),
+    ]);
+    expect((differentName.imported, differentName.skipped), (1, 0));
+    expect(store.tracks(), hasLength(3));
+    expect(musicFiles(), hasLength(3));
+    expect(store.changes.value, 3);
+
+    final sameTracks = store
+        .tracks()
+        .where((track) => track.sourceName == 'same.mp3')
+        .map((track) => track.sizeBytes)
+        .toSet();
+    expect(sameTracks, {4, 5});
+    final other = store.tracks().singleWhere(
+      (track) => track.sourceName == 'other.mp3',
+    );
+    expect(other.sizeBytes, 5);
+  });
+
+  test('importSources skips missing files and batch duplicates', () async {
+    final missingProgress = <(int, int)>[];
+    final missing = MusicImportSource(
+      path: p.join(sources.path, 'ghost.mp3'),
+      name: 'ghost.mp3',
+    );
+    final missingResult = await store.importSources([
+      missing,
+    ], onProgress: (done, total) => missingProgress.add((done, total)));
+    expect((missingResult.imported, missingResult.skipped), (0, 1));
+    expect(missingProgress, [(1, 1)]);
+    expect(store.changes.value, 0);
+    expect(store.tracks(), isEmpty);
+
+    final first = source('dup.mp3', [1, 2, 3, 4]);
+    final secondPath = p.join(sources.path, 'dup_copy.mp3');
+    File(secondPath).writeAsBytesSync([5, 6, 7, 8]);
+    final batchProgress = <(int, int)>[];
+    final batch = await store.importSources([
+      first,
+      MusicImportSource(path: secondPath, name: 'dup.mp3'),
+    ], onProgress: (done, total) => batchProgress.add((done, total)));
+    expect((batch.imported, batch.skipped), (1, 1));
+    expect(batchProgress, [(1, 2), (2, 2)]);
+    expect(store.changes.value, 1);
+    expect(store.tracks(), hasLength(1));
+    expect(store.tracks().single.sourceName, 'dup.mp3');
+    expect(store.tracks().single.sizeBytes, 4);
+    expect(musicFiles(), hasLength(1));
+  });
+
+  test('importSources derives titles from source names', () async {
+    final cases = <String, String>{
+      '01 - 晴天.mp3': '晴天',
+      '02.歌名.mp3': '歌名',
+      '03_my_song.mp3': 'my song',
+      '12 空格分隔.mp3': '空格分隔',
+      // 2024 is 4 digits: \d{1,3} does not match, so nothing is stripped.
+      '2024-01-01 演出.mp3': '2024-01-01 演出',
+      '100 - 三数.mp3': '三数',
+      // Pure digits have no separator after the digits, so they stay.
+      '123.mp3': '123',
+      // The whole base is stripped; existing rule falls back to base.
+      '05-.mp3': '05-',
+      // No extension.
+      '晴天': '晴天',
+      '01 - 无扩展名': '无扩展名',
+      // Only the last extension is removed; inner dots remain.
+      '01 - 晴天.live.mp3': '晴天.live',
+      'song.flac.mp3': 'song.flac',
+      // Uppercase extension is stored lowercased in the target file.
+      '04 - 大写.MP3': '大写',
+    };
+    final names = cases.keys.toList();
+    final items = [
+      for (var i = 0; i < names.length; i++)
+        source(names[i], List<int>.filled(16, i + 1)),
+    ];
+    final result = await store.importSources(items);
+
+    expect((result.imported, result.skipped), (items.length, 0));
+    expect(store.changes.value, 1);
+    final byName = {
+      for (final track in store.tracks()) track.sourceName: track.title,
+    };
+    for (final entry in cases.entries) {
+      expect(byName[entry.key], entry.value, reason: entry.key);
+    }
+
+    final noExtension = store.tracks().singleWhere(
+      (track) => track.sourceName == '晴天',
+    );
+    expect(p.basename(noExtension.filePath), noExtension.id);
+    expect(File(noExtension.filePath).existsSync(), isTrue);
+
+    final upper = store.tracks().singleWhere(
+      (track) => track.sourceName == '04 - 大写.MP3',
+    );
+    expect(p.basename(upper.filePath), '${upper.id}.mp3');
+    expect(File(upper.filePath).existsSync(), isTrue);
+  });
+
+  test('remove deletes the record and file and tolerates repetition', () async {
+    final track = await importOne('01 - 晴天.mp3', [1, 2, 3, 4]);
+    expect(store.changes.value, 1);
+    final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+    expect(box.get('track:${track.id}'), isNotNull);
+    expect(File(track.filePath).existsSync(), isTrue);
+
+    await store.remove(track);
+    expect(store.tracks(), isEmpty);
+    expect(store.trackById(track.id), isNull);
+    expect(box.get('track:${track.id}'), isNull);
+    expect(File(track.filePath).existsSync(), isFalse);
+    expect(store.changes.value, 2);
+
+    // Removing again neither throws nor finds anything; changes still bumps.
+    await store.remove(track);
+    expect(store.tracks(), isEmpty);
+    expect(store.changes.value, 3);
+
+    // A file deleted manually beforehand is tolerated too.
+    final second = await importOne('02 - 下一首.mp3', [5, 6, 7, 8]);
+    expect(store.changes.value, 4);
+    await File(second.filePath).delete();
+    expect(File(second.filePath).existsSync(), isFalse);
+    await store.remove(second);
+    expect(store.trackById(second.id), isNull);
+    expect(store.tracks(), isEmpty);
+    expect(store.changes.value, 5);
+  });
+
+  test(
+    'updateDuration persists positive values and ignores invalid ones',
+    () async {
+      final track = await importOne('01 - 晴天.mp3', [1, 2, 3, 4]);
+      expect(track.durationMs, 0);
+      expect(store.changes.value, 1);
+
+      await store.updateDuration(track.id, 123456);
+      expect(store.trackById(track.id)!.durationMs, 123456);
+      expect(store.tracks().single.durationMs, 123456);
+      expect(store.changes.value, 2);
+
+      final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+      final raw = box.get('track:${track.id}') as Map;
+      expect(raw['durationMs'], 123456);
+      expect(raw['title'], '晴天');
+      expect(raw['sizeBytes'], 4);
+
+      // Same value: no write, no extra changes bump.
+      await store.updateDuration(track.id, 123456);
+      expect(store.changes.value, 2);
+      // Non-positive durations and unknown ids are ignored.
+      await store.updateDuration(track.id, 0);
+      await store.updateDuration(track.id, -100);
+      await store.updateDuration('music_missing', 999);
+      expect(store.trackById(track.id)!.durationMs, 123456);
+      expect(store.trackById('music_missing'), isNull);
+      expect(store.changes.value, 2);
+
+      // Close the box and read the value back with a fresh store instance.
+      await Hive.close();
+      final reopened = MusicLibraryStore(
+        hive: Hive,
+        directoryResolver: () async => temp,
+      );
+      await reopened.warmUp();
+      expect(reopened.trackById(track.id)!.durationMs, 123456);
+      expect(reopened.tracks().single.durationMs, 123456);
+    },
+  );
+
+  test(
+    'playbackState is null initially and round-trips via state:playback',
+    () async {
+      expect(await store.playbackState(), isNull);
+      expect(store.changes.value, 0);
+
+      const state = MusicPlaybackState(
+        queueIds: ['music_1', 'music_2'],
+        index: 1,
+        positionMs: 5000,
+      );
+      await store.savePlaybackState(state);
+
+      final restored = await store.playbackState();
+      expect(restored, isNotNull);
+      expect(restored!.queueIds, ['music_1', 'music_2']);
+      expect(restored.index, 1);
+      expect(restored.positionMs, 5000);
+      // Saving playback state does not bump changes (existing behavior).
+      expect(store.changes.value, 0);
+
+      final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+      final raw = box.get('state:playback');
+      expect(raw, isA<Map>());
+      final map = raw as Map;
+      expect(map.keys.toSet(), {'queueIds', 'index', 'positionMs'});
+      expect(map['queueIds'], ['music_1', 'music_2']);
+      expect(map['index'], 1);
+      expect(map['positionMs'], 5000);
+      // The state key is not exposed as a track.
+      expect(store.tracks(), isEmpty);
+
+      // Survives a close + fresh store warmUp.
+      await Hive.close();
+      final reopened = MusicLibraryStore(
+        hive: Hive,
+        directoryResolver: () async => temp,
+      );
+      await reopened.warmUp();
+      final reloaded = await reopened.playbackState();
+      expect(reloaded, isNotNull);
+      expect(reloaded!.queueIds, ['music_1', 'music_2']);
+      expect(reloaded.index, 1);
+      expect(reloaded.positionMs, 5000);
+    },
+  );
+
+  test('playbackState tolerates a malformed stored value', () async {
+    final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+    await box.put('state:playback', 'corrupt');
+    expect(await store.playbackState(), isNull);
+
+    await box.put('state:playback', {
+      'queueIds': ['a', 2],
+    });
+    final state = await store.playbackState();
+    expect(state, isNotNull);
+    expect(state!.queueIds, ['a', '2']);
+    expect(state.index, 0);
+    expect(state.positionMs, 0);
+  });
+
+  test('tracks skips malformed records and fromMap applies defaults', () async {
+    final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+    await box.putAll({
+      'track:bad_string': 'not a map',
+      'track:bad_list': [1, 2, 3],
+      'track:bad_no_id': {'filePath': '/music/x.mp3', 'title': 'x'},
+      'track:bad_empty_id': {'id': '', 'filePath': '/music/x.mp3'},
+      'track:bad_no_path': {'id': 'bad3', 'title': 'x'},
+      'track:bad_empty_path': {'id': 'bad4', 'filePath': ''},
+      'track:ok1': {'id': 'ok1', 'filePath': '/music/Artist - Song.mp3'},
+      'track:ok2': {
+        'id': 'ok2',
+        'title': 'Z歌',
+        'artist': '歌手',
+        'album': '专辑',
+        'filePath': '/music/z.mp3',
+        'sourceName': 'z.mp3',
+        'sizeBytes': 2048,
+        'addedAt': 200,
+        'durationMs': 180000,
+      },
+      'track:ok3': {
+        'id': 'ok3',
+        'title': 'A歌',
+        'filePath': '/music/a.mp3',
+        'addedAt': 200,
+      },
+      'other:entry': {'id': 'x', 'filePath': '/x.mp3'},
+      'track': {'id': 'x', 'filePath': '/x.mp3'},
+    });
+
+    // Sorted by addedAt, then title; malformed entries are skipped.
+    final tracks = store.tracks();
+    expect(tracks.map((track) => track.id).toList(), ['ok1', 'ok3', 'ok2']);
+
+    final fallback = tracks.first;
+    expect(fallback.title, 'Artist - Song');
+    expect(fallback.artist, '');
+    expect(fallback.album, '');
+    expect(fallback.subtitle, '');
+    expect(fallback.sourceName, 'Artist - Song.mp3');
+    expect(fallback.filePath, '/music/Artist - Song.mp3');
+    expect(fallback.sizeBytes, 0);
+    expect(fallback.addedAt, 0);
+    expect(fallback.durationMs, 0);
+    expect(fallback.coverPath, '');
+
+    final full = store.trackById('ok2')!;
+    expect(full.title, 'Z歌');
+    expect(full.artist, '歌手');
+    expect(full.album, '专辑');
+    expect(full.subtitle, '歌手 · 专辑');
+    expect(full.sizeBytes, 2048);
+    expect(full.addedAt, 200);
+    expect(full.durationMs, 180000);
+    expect(full.coverPath, '');
+
+    expect(store.trackById('bad_no_id'), isNull);
+    expect(store.trackById('bad_no_path'), isNull);
+    expect(store.trackById('bad_string'), isNull);
+    expect(store.trackById('missing'), isNull);
+
+    expect(MusicTrack.fromMap(null), isNull);
+    expect(MusicTrack.fromMap('nope'), isNull);
+    expect(MusicTrack.fromMap([1, 2]), isNull);
+    expect(MusicTrack.fromMap({'filePath': '/a.mp3'}), isNull);
+    expect(MusicTrack.fromMap({'id': 'a'}), isNull);
+    expect(MusicTrack.fromMap({'id': '', 'filePath': '/a.mp3'}), isNull);
+    expect(MusicTrack.fromMap({'id': 'a', 'filePath': ''}), isNull);
+
+    final parsed = MusicTrack.fromMap({
+      'id': 42,
+      'filePath': '/music/Track Name.flac',
+      'sizeBytes': 12,
+      'addedAt': 1700000000000,
+      'durationMs': 61000,
+    })!;
+    expect(parsed.id, '42');
+    expect(parsed.title, 'Track Name');
+    expect(parsed.artist, '');
+    expect(parsed.album, '');
+    expect(parsed.sourceName, 'Track Name.flac');
+    expect(parsed.sizeBytes, 12);
+    expect(parsed.addedAt, 1700000000000);
+    expect(parsed.durationMs, 61000);
+  });
+
+  test(
+    'an unwarmed store is not ready and importSources warms up lazily',
+    () async {
+      var directoryCalls = 0;
+      final lazy = MusicLibraryStore(
+        hive: Hive,
+        directoryResolver: () async {
+          directoryCalls++;
+          return temp;
+        },
+      );
+      expect(MusicLibraryStore.instance, isA<MusicLibraryStore>());
+      expect(lazy.isReady, isFalse);
+      expect(lazy.tracks(), isEmpty);
+      expect(lazy.trackById('music_any'), isNull);
+      expect(directoryCalls, 0);
+
+      final first = await lazy.importSources([
+        source('01 - 晴天.mp3', [1, 2, 3, 4]),
+      ]);
+      expect((first.imported, first.skipped), (1, 0));
+      expect(lazy.isReady, isTrue);
+      expect(lazy.tracks(), hasLength(1));
+      expect(directoryCalls, 1);
+
+      final second = await lazy.importSources([
+        source('02 - 下一首.mp3', [5, 6, 7, 8]),
+      ]);
+      expect((second.imported, second.skipped), (1, 0));
+      expect(lazy.tracks(), hasLength(2));
+      // _directoryFuture caches the resolved directory.
+      expect(directoryCalls, 1);
+    },
+  );
+
+  test('warmUp failure degrades gracefully and can be retried', () async {
+    final hive = _FlakyHive();
+    final flaky = MusicLibraryStore(
+      hive: hive,
+      directoryResolver: () async => temp,
+    );
+    await flaky.warmUp();
+    expect(hive.openAttempts, 1);
+    expect(flaky.isReady, isFalse);
+    expect(flaky.tracks(), isEmpty);
+
+    // importSources retries warmUp and succeeds on the second attempt.
+    final result = await flaky.importSources([
+      source('01 - 晴天.mp3', [1, 2, 3, 4]),
+    ]);
+    expect(hive.openAttempts, 2);
+    expect((result.imported, result.skipped), (1, 0));
+    expect(flaky.isReady, isTrue);
+    expect(flaky.tracks().single.title, '晴天');
+  });
+
+  test('importSources reads ID3v2.3 tags and saves the cover art', () async {
+    final bytes = _mp3WithId3v23([
+      _textFrame('TIT2', '夜曲'),
+      _textFrame('TPE1', '周杰伦'),
+      _textFrame('TALB', '十一月的萧邦'),
+      _apicFrame('image/jpeg', _jpegCover),
+    ]);
+    final track = await importOne('01 - 原始文件名.mp3', bytes);
+
+    expect(track.title, '夜曲');
+    expect(track.artist, '周杰伦');
+    expect(track.album, '十一月的萧邦');
+    expect(track.subtitle, '周杰伦 · 十一月的萧邦');
+    expect(store.changes.value, 1);
+    expect(File(track.filePath).readAsBytesSync(), bytes);
+
+    final coversDir = p.join(temp.path, 'music', 'covers');
+    expect(track.coverPath, isNotEmpty);
+    expect(p.isAbsolute(track.coverPath), isTrue);
+    expect(p.isWithin(coversDir, track.coverPath), isTrue);
+    expect(p.basename(track.coverPath), '${track.id}.jpg');
+    final coverFile = File(track.coverPath);
+    expect(coverFile.existsSync(), isTrue);
+    expect(coverFile.readAsBytesSync(), _jpegCover);
+
+    final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+    final raw = box.get('track:${track.id}') as Map;
+    expect(raw['coverPath'], track.coverPath);
+
+    // copyWith keeps coverPath and updateDuration does not drop it.
+    expect(track.copyWith().coverPath, track.coverPath);
+    expect(track.copyWith(durationMs: 12345).coverPath, track.coverPath);
+    expect(track.copyWith(coverPath: '/other.jpg').coverPath, '/other.jpg');
+    await store.updateDuration(track.id, 200000);
+    final updated = store.trackById(track.id)!;
+    expect(updated.durationMs, 200000);
+    expect(updated.coverPath, track.coverPath);
+
+    // Survives reopening the box with a fresh store.
+    await Hive.close();
+    final reopened = MusicLibraryStore(
+      hive: Hive,
+      directoryResolver: () async => temp,
+    );
+    await reopened.warmUp();
+    expect(reopened.trackById(track.id)!.coverPath, track.coverPath);
+  });
+
+  test('cover extension follows MIME first and magic bytes second', () async {
+    final png = await importOne(
+      '01 - png.mp3',
+      _mp3WithId3v23([
+        _textFrame('TIT2', 'PNG 封面'),
+        _apicFrame('image/png', _pngCover),
+      ]),
+    );
+    expect(p.basename(png.coverPath), '${png.id}.png');
+    expect(File(png.coverPath).readAsBytesSync(), _pngCover);
+
+    // An unfamiliar MIME with JPEG magic bytes still gets .jpg.
+    final sniffed = await importOne(
+      '02 - sniffed.mp3',
+      _mp3WithId3v23([
+        _textFrame('TIT2', '魔数嗅探'),
+        _apicFrame('application/octet-stream', _jpegCover),
+      ]),
+    );
+    expect(p.basename(sniffed.coverPath), '${sniffed.id}.jpg');
+    expect(File(sniffed.coverPath).readAsBytesSync(), _jpegCover);
+
+    // Empty MIME: parser sniffs jpeg, store gets .jpg too.
+    final emptyMime = await importOne(
+      '03 - empty-mime.mp3',
+      _mp3WithId3v23([
+        _textFrame('TIT2', '空 MIME'),
+        _apicFrame('', _jpegCover),
+      ]),
+    );
+    expect(p.basename(emptyMime.coverPath), '${emptyMime.id}.jpg');
+
+    // Unknown MIME and non-image bytes fall back to .bin.
+    final binBytes = <int>[1, 2, 3, 4, 5, 6, 7, 8];
+    final bin = await importOne(
+      '04 - bin.mp3',
+      _mp3WithId3v23([
+        _textFrame('TIT2', '未知封面'),
+        _apicFrame('application/octet-stream', binBytes),
+      ]),
+    );
+    expect(p.basename(bin.coverPath), '${bin.id}.bin');
+    expect(File(bin.coverPath).readAsBytesSync(), binBytes);
+  });
+
+  test(
+    'importSources falls back to the file name when tags are absent',
+    () async {
+      final track = await importOne('03 - 无标签.mp3', [
+        0xFF,
+        0xFB,
+        0x90,
+        0x00,
+        1,
+        2,
+        3,
+        4,
+      ]);
+      expect(track.title, '无标签');
+      expect(track.artist, '');
+      expect(track.album, '');
+      expect(track.subtitle, '');
+      expect(track.coverPath, '');
+      expect(
+        Directory(p.join(temp.path, 'music', 'covers')).existsSync(),
+        isFalse,
+      );
+    },
+  );
+
+  test(
+    'blank tag fields fall back to file name and empty artist/album',
+    () async {
+      final blankTitle = await importOne(
+        '05 - 回退标题.mp3',
+        _mp3WithId3v23([
+          _textFrame('TIT2', '   '),
+          _textFrame('TPE1', '  '),
+          _textFrame('TALB', '  十一月的萧邦  '),
+        ]),
+      );
+      expect(blankTitle.title, '回退标题');
+      expect(blankTitle.artist, '');
+      expect(blankTitle.album, '十一月的萧邦');
+      expect(blankTitle.subtitle, '十一月的萧邦');
+      expect(blankTitle.coverPath, '');
+
+      final artistOnly = await importOne(
+        '06 - 只有歌手.mp3',
+        _mp3WithId3v23([
+          _textFrame('TIT2', '\t'),
+          _textFrame('TPE1', '  周杰伦 '),
+          _textFrame('TALB', ' '),
+        ]),
+      );
+      expect(artistOnly.title, '只有歌手');
+      expect(artistOnly.artist, '周杰伦');
+      expect(artistOnly.album, '');
+      expect(artistOnly.subtitle, '周杰伦');
+    },
+  );
+
+  test('importSources reads FLAC Vorbis comments and PICTURE blocks', () async {
+    final bytes = _flacWithTags(
+      comments: ['TITLE=FLAC 标题', 'ARTIST=FLAC 歌手', 'ALBUM=FLAC 专辑'],
+      picture: _flacPicture(mime: 'image/png', image: _pngCover),
+    );
+    final track = await importOne('flac-song.flac', bytes);
+
+    expect(track.title, 'FLAC 标题');
+    expect(track.artist, 'FLAC 歌手');
+    expect(track.album, 'FLAC 专辑');
+    expect(track.subtitle, 'FLAC 歌手 · FLAC 专辑');
+    expect(p.basename(track.coverPath), '${track.id}.png');
+    expect(
+      p.isWithin(p.join(temp.path, 'music', 'covers'), track.coverPath),
+      isTrue,
+    );
+    expect(File(track.coverPath).readAsBytesSync(), _pngCover);
+    expect(File(track.filePath).readAsBytesSync(), bytes);
+  });
+
+  test(
+    'oversized embedded covers are skipped without failing import',
+    () async {
+      final huge = List<int>.filled(5 * 1024 * 1024 + 1, 0x41);
+      final bytes = _mp3WithId3v23([
+        _textFrame('TIT2', '超大封面'),
+        _apicFrame('image/jpeg', huge),
+      ]);
+      final track = await importOne('huge.mp3', bytes);
+
+      expect(track.title, '超大封面');
+      expect(track.coverPath, '');
+      expect(File(track.filePath).existsSync(), isTrue);
+      expect(
+        Directory(p.join(temp.path, 'music', 'covers')).existsSync(),
+        isFalse,
+      );
+    },
+  );
+
+  test('cover write failure logs and leaves coverPath empty', () async {
+    final musicDir = Directory(p.join(temp.path, 'music'))
+      ..createSync(recursive: true);
+    // A regular file at the covers path makes directory creation fail.
+    File(p.join(musicDir.path, 'covers')).writeAsStringSync('blocker');
+
+    final result = await store.importSources([
+      source(
+        '01 - 写封面失败.mp3',
+        _mp3WithId3v23([
+          _textFrame('TIT2', '写封面失败'),
+          _textFrame('TPE1', '歌手'),
+          _apicFrame('image/jpeg', _jpegCover),
+        ]),
+      ),
+    ]);
+    expect((result.imported, result.skipped), (1, 0));
+    expect(store.changes.value, 1);
+    final track = store.tracks().single;
+    expect(track.title, '写封面失败');
+    expect(track.artist, '歌手');
+    expect(track.coverPath, '');
+    expect(File(track.filePath).existsSync(), isTrue);
+  });
+
+  test(
+    'corrupt or truncated files still import with fallback metadata',
+    () async {
+      final randomBytes = List<int>.generate(300, (i) => (i * 37 + 11) % 256);
+      final truncatedId3 = <int>[
+        0x49,
+        0x44,
+        0x33,
+        3,
+        0,
+        0,
+        ..._synchsafe(200),
+        ...List<int>.filled(8, 0),
+        0xFF,
+        0xFB,
+        0x90,
+        0x00,
+      ];
+      final result = await store.importSources([
+        source('07 - 随机字节.mp3', randomBytes),
+        source('08 - 截断标签.mp3', truncatedId3),
+      ]);
+      expect((result.imported, result.skipped), (2, 0));
+      expect(store.changes.value, 1);
+      final byName = {
+        for (final track in store.tracks()) track.sourceName: track,
+      };
+
+      final randomTrack = byName['07 - 随机字节.mp3']!;
+      expect(randomTrack.title, '随机字节');
+      expect(randomTrack.artist, '');
+      expect(randomTrack.album, '');
+      expect(randomTrack.subtitle, '');
+      expect(randomTrack.coverPath, '');
+
+      final truncatedTrack = byName['08 - 截断标签.mp3']!;
+      expect(truncatedTrack.title, '截断标签');
+      expect(truncatedTrack.artist, '');
+      expect(truncatedTrack.album, '');
+      expect(truncatedTrack.coverPath, '');
+    },
+  );
+
+  test('remove deletes the stored cover alongside the track', () async {
+    final tagged = await importOne(
+      '01 - 有封面.mp3',
+      _mp3WithId3v23([
+        _textFrame('TIT2', '有封面'),
+        _apicFrame('image/jpeg', _jpegCover),
+      ]),
+    );
+    expect(tagged.coverPath, isNotEmpty);
+    expect(File(tagged.coverPath).existsSync(), isTrue);
+    expect(File(tagged.filePath).existsSync(), isTrue);
+
+    await store.remove(tagged);
+    expect(store.tracks(), isEmpty);
+    expect(store.trackById(tagged.id), isNull);
+    expect(File(tagged.filePath).existsSync(), isFalse);
+    expect(File(tagged.coverPath).existsSync(), isFalse);
+    final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+    expect(box.get('track:${tagged.id}'), isNull);
+
+    // A cover deleted manually beforehand is tolerated.
+    final second = await importOne(
+      '02 - 封面已删除.mp3',
+      _mp3WithId3v23([
+        _textFrame('TIT2', '封面已删除'),
+        _apicFrame('image/jpeg', _jpegCover),
+      ]),
+    );
+    await File(second.coverPath).delete();
+    await store.remove(second);
+    expect(store.trackById(second.id), isNull);
+    expect(File(second.filePath).existsSync(), isFalse);
+
+    // A track without cover removes normally.
+    final plain = await importOne('03 - 无封面.mp3', [1, 2, 3, 4]);
+    expect(plain.coverPath, '');
+    await store.remove(plain);
+    expect(store.tracks(), isEmpty);
+  });
+
+  test(
+    'remove refuses to delete cover paths outside the covers directory',
+    () async {
+      final musicDir = Directory(p.join(temp.path, 'music'))
+        ..createSync(recursive: true);
+      final outside = File(p.join(temp.path, 'outside.jpg'))
+        ..writeAsStringSync('keep me');
+      final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+      await box.put('track:evil', {
+        'id': 'evil',
+        'title': 'evil',
+        'artist': '',
+        'album': '',
+        'filePath': p.join(musicDir.path, 'evil.mp3'),
+        'sourceName': 'evil.mp3',
+        'sizeBytes': 1,
+        'addedAt': 1,
+        'durationMs': 0,
+        'coverPath': outside.path,
+      });
+      final evil = store.trackById('evil')!;
+      expect(evil.coverPath, outside.path);
+      await store.remove(evil);
+      expect(store.trackById('evil'), isNull);
+      expect(outside.existsSync(), isTrue);
+      expect(outside.readAsStringSync(), 'keep me');
+
+      // A sibling directory that merely shares the "covers" prefix is outside.
+      final siblingDir = Directory(p.join(musicDir.path, 'covers_extra'))
+        ..createSync(recursive: true);
+      final siblingFile = File(p.join(siblingDir.path, 'keep.jpg'))
+        ..writeAsStringSync('keep');
+      await box.put('track:evil2', {
+        'id': 'evil2',
+        'filePath': p.join(musicDir.path, 'evil2.mp3'),
+        'coverPath': siblingFile.path,
+      });
+      await store.remove(store.trackById('evil2')!);
+      expect(siblingFile.existsSync(), isTrue);
+    },
+  );
+
+  test(
+    'legacy records without coverPath read back with an empty string',
+    () async {
+      final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+      await box.put('track:legacy', {
+        'id': 'legacy',
+        'title': '老歌',
+        'artist': '老歌手',
+        'album': '老专辑',
+        'filePath': p.join(temp.path, 'music', 'legacy.mp3'),
+        'sourceName': 'legacy.mp3',
+        'sizeBytes': 10,
+        'addedAt': 5,
+        'durationMs': 0,
+      });
+      final fromStore = store.trackById('legacy')!;
+      expect(fromStore.coverPath, '');
+      expect(fromStore.subtitle, '老歌手 · 老专辑');
+      expect(store.tracks().single.coverPath, '');
+
+      final parsed = MusicTrack.fromMap({
+        'id': 'legacy2',
+        'filePath': '/music/x.mp3',
+        'coverPath': null,
+      })!;
+      expect(parsed.coverPath, '');
+
+      final withCover = MusicTrack.fromMap({
+        'id': 'with_cover',
+        'filePath': '/music/c.mp3',
+        'coverPath': '/music/covers/c.jpg',
+      })!;
+      expect(withCover.coverPath, '/music/covers/c.jpg');
+    },
+  );
+}
+
+class _FlakyHive extends Fake implements HiveInterface {
+  int openAttempts = 0;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) {
+    if (invocation.memberName == #openBox) {
+      openAttempts++;
+      if (openAttempts == 1) {
+        return Future<Box<dynamic>>.error(StateError('box unavailable'));
+      }
+      final name = invocation.positionalArguments.first as String;
+      return Hive.openBox<dynamic>(name);
+    }
+    return super.noSuchMethod(invocation);
+  }
+}

@@ -5,6 +5,120 @@
 
 ---
 
+## 2026-12-21（凌晨）并行收尾：测试补齐、元数据接入、首次 APK 构建与模拟器就绪
+
+### 结论 / 决策
+
+- 上一轮交接的 4 项设置页测试期望已更新（8→9 类，加入「本地音乐」），设置相关 3 个测试文件 20 项全过。
+- 新增纯 Dart 元数据解析器（ID3v2.2/2.3/2.4、ID3v1、FLAC、M4A）并接入存储层：导入时自动填 title/artist/album，内嵌封面写到 `music/covers/`；第一版「按文件名推断」升级为「标签优先、文件名回退」。
+- 曲库页与设置分类标题补全三语本地化（zh / zh_TW / en）：`settingsMusicTitle` + 18 个 `musicLibrary*` key。
+- **首次成功构建 debug APK**：用本地 `D:\flutter\bin\cache\artifacts\engine\android-arm64\flutter.jar` 里的 `libflutter.so` 组了本地 Maven 仓库 `D:/flutter-install/flutter-mirror/`，`FLUTTER_STORAGE_BASE_URL=file:///D:/flutter-install/flutter-mirror` 绕开 `storage.googleapis.com` 慢下载（190 MB 引擎 jar 直连 20–600 KB/s，卡了 35 分钟）；构建只需 121.3s。
+- 本机没有 MuMu；改用 Android SDK 官方模拟器（`emulator` 37.3.10 + `system-images;android-36;google_apis;x86_64`），WHPX 硬件加速，准备了两台无窗口实例：`music_verify`（emulator-5554）和 `music_verify2`（emulator-5556）。
+- 「审查发现修复」与真机/模拟器全流程验证未做，留待明天。
+
+### 完成
+
+1. **测试与数据层**
+   - `lib/services/music_library_store.dart`：可注入构造（`hive`/`directoryResolver`）；`MusicTrack.coverPath`（toMap/fromMap/copyWith 兼容旧记录）；导入时 `readMusicTags` 填标签 + 封面写 `covers/`（MIME 优先、魔数兜底、5MB 上限、失败只记日志不阻断）；删除时清理封面并校验路径在 covers 内。`test/music_library_store_test.dart` 23 项（标签/封面/损坏/旧记录等 11 项新增）。
+   - `lib/services/music_metadata.dart`（新，约 1388 行）：`MusicTags` / `parseMusicTags(bytes)` / `readMusicTags(path)`，纯 Dart 无新依赖，永不抛异常，只按需读标签前缀+末尾 128B。`test/music_metadata_test.dart` 22 项 + `test/music_metadata_fixtures_test.dart` 8 项；fixtures 在 `test/fixtures/music/`（`.gitattributes` 已标 binary，约 429KB）。
+   - 真实样本（ffmpeg 生成，源在 `D:/flutter-install/test-audio/`）：ID3v2.3/2.4、ID3v1、FLAC、M4A、OGG、WAV、无标签 + 封面。
+2. **UI / 本地化 / 入口**
+   - `lib/pages/music_library_page.dart`：全部用户可见文案走 `AppLocalizations`（zh 逐字不变），`_loadError` 改存原始错误按 locale 格式化，补 mounted 检查。
+   - `lib/l10n/*`：`settingsMusicTitle`（本地音乐/本地音樂/Local Music）+ 18 个 `musicLibrary*` key（`{error}`/`{count}`/`{title}` 模板替换）。
+   - 测试新增：`test/music_entry_points_test.dart`（3 项：经典我的/档案我的/设置分类入口）、`test/music_page_theme_test.dart`（4 项：四主题×亮暗、Windows 宽屏、墨水屏、空态）、`test/music_player_test.dart`（3 项：空队列、restore→toggle、playQueue clamp；仓库 PlatformChannels mock）。
+   - 设置分类相关断言同步：`test/settings_home_reorg_visual_test.dart`、`test/classic_profile_settings_ui_test.dart`、`test/settings_visual_alignment_test.dart`（9 类 / 9 标题）。
+3. **构建与验证环境**
+   - debug APK：`build/app/outputs/flutter-apk/app-debug.apk`（108,797,621 B，arm64-v8a，含 libflutter.so / libfqapi_core.so），已 `adb install` 到 `emulator-5554`（primaryCpuAbi 显示 x86_64，见风险）。
+   - 模拟器：SDK 包经腾讯镜像 32 线程下载（emulator 456MB 65s、系统镜像 1.9GB 125s）；AVD 在 `D:/flutter-install/avd`；Gradle wrapper 缓存目录修正为真实 hash 目录 `aca6g93cdtcf0oapcfka748qh`（原先 3f97… 不被识别）；构建自动补装 Android SDK Platform 34。
+   - 测试素材：`/sdcard/Download/music-test/`（8 个音频，MediaStore 已索引）；adb 辅助脚本与 `RUNBOOK.md` 在 `D:/flutter-install/verify/`（screencap/ui_dump/tap_text/tap_desc/wait_text 等）。
+4. **本轮实测结果**
+   - `flutter analyze --no-pub`：No issues found。
+   - 音乐模块 6 个测试文件共 62 项全过（store / metadata / fixtures / entry / player / theme）；设置相关 3 文件 20 项、l10n 2 文件 6 项通过（代理实测）。
+   - APK 构建 `EXIT=0`，耗时 121.3s。
+   - `test/music_library_page_test.dart`（并行代理产物）会挂起，已移到 `D:/flutter-install/pending/music_library_page_test.dart`，未提交、未纳入测试。
+
+### 关键发现 / 待修复（明天优先）
+
+**必须修（影响功能/稳定性）**
+- `music_player.dart`（审查 13 条，2 high）：
+  - high 末曲播完停在片尾：`_handleCompleted` 未 seek 0、`resume` 不检查 completed、`_completedHandled` 不重置 → 播完后再点播放无效。
+  - high 冷启动恢复的 `positionMs` 接近/等于 duration 时 `create(startMs:)` 直接停在片尾；应加上界判断回 0。
+  - medium：create/play 异常后保留失效 `_player` 无法重试、`_error` 不清；远程动作缺 `play`/`pause`/`interruption*`；`stop()` 无所有权判断会停掉听书通知；`seek()` 不落盘不同步通知；`playing/duration` 事件不刷新 `_syncForeground`（首次播放通知可能显示暂停态/00:00，Android 审计同结论）；`toggle` 用 `playWhenReady` 与 UI `playing` 不一致；切歌后 10s 内不落盘新状态；`restore` 过滤缺失 id 后索引错位；删除曲目后队列未更新（可在 `stopIfTrack` 里移除）；`stop` 未停 10s 定时器；catch 里 generation 保护缺失。
+- `music_library_store.dart`（审查 7 条）：
+  - medium 导入先写音频/封面到最终位置再写记录，失败或进程被杀会留下永久孤儿文件；`remove` 先删记录后删文件且吞异常、音频路径未做目录内校验、box 不可用时仍删文件。
+  - low `_musicDirectory` 缓存失败的 Future；`fromMap` / `playbackState` 对非 num 字段 `as num?` 抛 TypeError；并发导入无互斥；`_titleFromName` 语义待确认。
+- `music_metadata.dart`（独立审查 5 条）：
+  - high `_splitTextValues`/`_appendUnique` 用 `List.contains` 去重为 O(n²)，恶意/异常标签可卡死 UI isolate（实测 8000 个值 84ms，按 16MiB 推算可达数十分钟）。
+  - medium ID3v2.4 非 synchsafe 帧大小回退只覆盖高位被置位的情况；low MP4 64 位盒大小相加溢出、FLAC 预算命中直接 break 会丢后续 VORBIS_COMMENT、测试 helper `moovAfterMdat` 语义反了。
+- **APK ABI（模拟器验证阻断）**：`--target-platform android-arm64` 的 APK 仍带插件引入的 `lib/x86_64/*.so`（但无 libflutter/libfqapi_core），x86_64 模拟器 `primaryCpuAbi=x86_64`，启动后进程不存在（疑似缺 so）。需打包排除 `lib/x86`、`lib/x86_64` 后再验证；真机 arm64 不受影响。
+- **导入链路风险**：`file_selector_android 0.5.2+11` 在 `singleTask` 的 MainActivity 上直接 `startActivityForResult`（上游已为墨水屏 ROM 做 `DocumentPickerActivity` 桥接，音乐未走）；插件整文件读进内存（byte[]+Pigeon+cache 双读双写），大 FLAC 有 OOM/ANR 风险；扩展名会被 MIME 改写（.ogg→.oga 等）、`.ape` 实际不可选；Android 确认按钮是系统「Select」；AOSP 模拟器 DocumentsUI 实测可进可勾选，尚未在 app 内端到端验证。
+- `test/music_library_page_test.dart` 挂起原因待查（疑似 pumpAndSettle/计时器/Hive I/O），草稿在 `D:/flutter-install/pending/`。
+
+**待补**
+- 格式：`scripts/format_all.sh --check --since fe079271` 曾报 4 个文件需要 `dart format`（`app_localizations.dart`、`music_library_page.dart`、`music_player.dart`、`music_metadata_fixtures_test.dart`），提交前重跑确认（fork 的 music-verify 只跑 analyze）。
+- 封面 UI：`coverPath` 已落数据层，列表/播放条还未显示缩略图；`ape/wma` 等 Media3 1.4.1 不支持格式未在 UI 提示。
+- 模拟器端到端验证（RUNBOOK 已写好，APK 已装但流程未跑）；第二台 `emulator-5556` 未推测试音频。
+- CI：`music-verify.yml` 仍只跑 analyze，未加测试步骤。
+
+### 下一步（明天）
+1. 按上述清单修 player/store/metadata 三类问题（配测试），重跑音乐模块测试 + analyze + format。
+2. 处理 APK ABI（排除 x86/x86_64），在 `emulator-5554` 上按 RUNBOOK 跑通「导入→播放→后台通知→切歌→强杀恢复」并截图留证；若重现 singleTask/SAF 问题再迁到 DocumentPickerBridge 流式导入。
+3. 恢复/重写页面 widget 测试、补封面 UI 与 CI 测试步骤，最终更新文档并推送。
+
+---
+
+## 2026-12-20（晚）本机工具链搭建 + 首次全量测试
+
+### 结论 / 决策
+
+- Flutter 3.50.0 装到 **D 盘** `D:\flutter`，不占 C 盘；用户级 `Path` 追加 `D:\flutter\bin`。
+- 引擎产物走 `FLUTTER_STORAGE_BASE_URL=https://storage.flutter-io.cn`，但**不设 `PUB_HOSTED_URL`**：后者会把 `pubspec.lock` 里的 `url:` 全部改写成镜像地址，破坏与 CI 的一致性。实测 `flutter pub get --enforce-lockfile` 后 `pubspec.lock` 零改动。
+- 验证顺序：`pub get` → `analyze` → 全量 `test` → debug APK。不出 release（本机无 keystore，release 会产出未签名包）。
+- 本次**没有改任何业务代码**，只动工具链。
+
+### 关键发现 / 踩坑
+
+- **镜像限速才是瓶颈**：`storage.googleapis.com` 在本机几乎不可达（40 秒只拿到 6 MB）；`storage.flutter-io.cn` 单连接稳定 8.7 MB/s。为"加速"做的 12 路 range 并发全部卡在 0 字节；实测 6 路并发合计仍 8.3 MB/s，两个镜像叠加反而只有 5.0 MB/s。结论：本机出口约 68 Mbps 已跑满，**多线程下载无收益**，单连接续传（`curl -C -`）最快。
+- Windows PowerShell 5.1 没有 `System.Net.Http.SocketsHttpHandler`（.NET Core 才有），写并行下载器要么用 `HttpClientHandler`，要么直接分段调 `curl.exe`。
+- `flutter pub get` / `test` / `build` 都要求 **Windows 开发者模式**（插件符号链接），否则报 `Building with plugins requires symlink support.`；需要管理员写 `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock\AllowDevelopmentWithoutDevLicense=1`，普通权限进程只能弹 UAC。
+- Gradle 9.5.0（200 MB）不必从 `services.gradle.org` 拉：wrapper 的 dists 目录名就是 `base36(MD5(distributionUrl))`，从腾讯云镜像下载后按 `gradle-9.5.0-all.zip` 放进该目录即可，会自动按 `distributionSha256Sum` 校验。
+- 本机丢了 13 项测试的原因分布差异很大，见下节；先把「断言写死条目数」和「平台路径格式」分开，不要混在一起当同一个 bug。
+
+### 完成
+
+1. 环境就绪：Flutter 3.50.0 / Dart 3.14.0（`ab2912035e`，engine `371f77202a`）；Android SDK 补 `platforms;android-36`、`build-tools;36.0.0`、`ndk;28.2.13676358`、`cmake;3.22.1`，licenses 全部接受；JDK 17 沿用系统已有的 Temurin；Gradle 9.5.0 预置完成（SHA-256 `a3c4ba4a…` 与 wrapper 一致）。Visual Studio C++ 工作负载仍缺，只影响 Windows 桌面端。
+2. `flutter pub get --enforce-lockfile`：通过，锁文件未变。
+3. `flutter analyze --no-pub`：**No issues found**（25.7s），与 Actions `Music verify` run #3 结论一致。
+4. `flutter test --no-pub` 全量：**5653 通过 / 9 跳过 / 13 失败**，耗时 6 分 41 秒；日志留在仓库外 `D:\flutter-install\test.log`。
+5. 串行复跑（`--concurrency=1`）确认 13 项**不是并发抖动**，全部可复现。
+6. 写了交接文档 `../交接文档-2026-12-20.md`（环境清单、校验值、复现命令、下一步）。
+
+### 失败归因（已在基线提交上对照验证）
+
+用 `git worktree add D:\flutter-install\baseline fe079271` 拉出基线，`pub get` 后串行复跑同一批文件，结论如下：
+
+| 数量 | 用例 | 原因 | 归属 |
+|---|---|---|---|
+| 4 | `settings_home_reorg_visual_test`（3）、`classic_profile_settings_ui_test`（1） | 设置页从 **8 类变 9 类**（本次新增「本地音乐」），测试把分类名字与数量写死（`Expected: exactly 8 SettingsCategoryRow` / `Expected: [...8 个名字]`） | **本模块改动的直接后果**，需更新测试期望 |
+| 1 | `library_cached_tab_test`「audio opens the original player…」 | 期望 `file://C:\Users\…`，实际 `file:///C:/Users/…`；**基线同样失败** | 本机 Windows 的 `Uri.file` 形态差异，既有问题 |
+| 8 | `comprehensive_data_boundaries_test`（7）、`startup_prefs_failure_test`（1） | `pumpAndSettle timed out`；**基线同样失败 8/8** | 本机既有环境问题（Flutter 3.50 + Windows 主机），与本模块无关 |
+
+9 项既有失败先不动；只有 4 项设置页断言是真需要改的。对照用的 worktree 已 `git worktree remove`，未提交任何东西。
+
+### 未完成 / 风险
+
+- **没出过 APK**，音乐模块的导入、播放、后台通知、切歌、重启恢复五个真实路径全部未验证。
+- 9 项既有失败在本机挡不住 APK 构建，但会让「本地全量测试全绿」这个门禁在 Windows 上不可用；需要在本机忽略这 5 个文件，或在 CI（Ubuntu）上验全量。
+- 仪器化/真机验证都没做；Windows 桌面端因缺 VS C++ 工作负载不可构建。
+
+### 下一步
+
+1. 更新设置页相关 4 项测试的期望（分类 8 → 9，加入「本地音乐」）。
+2. `flutter build apk --debug --target-platform android-arm64`，装模拟器验证音乐五条路径。
+3. 做 ID3v2 / FLAC 注释解析（纯 Dart），补歌手、专辑、封面。
+
+---
+
 ## 2026-12-20
 
 ### 结论 / 决策

@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import 'app_log.dart';
+import 'music_metadata.dart';
 
 /// One imported local audio file.
 @immutable
@@ -21,6 +22,7 @@ class MusicTrack {
     required this.sizeBytes,
     required this.addedAt,
     this.durationMs = 0,
+    this.coverPath = '',
   });
 
   final String id;
@@ -33,10 +35,13 @@ class MusicTrack {
   final int addedAt;
   final int durationMs;
 
+  /// 封面图片在应用音乐目录 `covers/` 下的绝对路径；无封面时为 `''`。
+  final String coverPath;
+
   String get subtitle =>
       [artist, album].where((v) => v.trim().isNotEmpty).join(' · ');
 
-  MusicTrack copyWith({int? durationMs}) => MusicTrack(
+  MusicTrack copyWith({int? durationMs, String? coverPath}) => MusicTrack(
     id: id,
     title: title,
     artist: artist,
@@ -46,6 +51,7 @@ class MusicTrack {
     sizeBytes: sizeBytes,
     addedAt: addedAt,
     durationMs: durationMs ?? this.durationMs,
+    coverPath: coverPath ?? this.coverPath,
   );
 
   Map<String, dynamic> toMap() => {
@@ -58,6 +64,7 @@ class MusicTrack {
     'sizeBytes': sizeBytes,
     'addedAt': addedAt,
     'durationMs': durationMs,
+    'coverPath': coverPath,
   };
 
   static MusicTrack? fromMap(Object? raw) {
@@ -75,6 +82,7 @@ class MusicTrack {
       sizeBytes: (raw['sizeBytes'] as num?)?.toInt() ?? 0,
       addedAt: (raw['addedAt'] as num?)?.toInt() ?? 0,
       durationMs: (raw['durationMs'] as num?)?.toInt() ?? 0,
+      coverPath: raw['coverPath']?.toString() ?? '',
     );
   }
 }
@@ -102,19 +110,29 @@ class MusicPlaybackState {
   final int positionMs;
 }
 
-
 /// Local music library. Audio files are copied into the app support directory;
 /// the box only holds plain maps, matching the other stores in this repo.
 class MusicLibraryStore {
-  MusicLibraryStore._();
+  MusicLibraryStore({
+    HiveInterface? hive,
+    Future<Directory> Function()? directoryResolver,
+  }) : _hive = hive ?? Hive,
+       _dirResolver = directoryResolver;
 
-  static final MusicLibraryStore instance = MusicLibraryStore._();
+  static final MusicLibraryStore instance = MusicLibraryStore();
 
   static const boxName = 'music_library_v1';
   static const _keyPrefix = 'track:';
   static const _stateKey = 'state:playback';
   static const _directoryName = 'music';
+  static const _coversDirectoryName = 'covers';
 
+  /// 内嵌封面超过 5 MB 通常说明把整张扫描图或其他大图塞进了标签；
+  /// 跳过保存以免应用私有目录被少量曲目迅速撑爆（正常专辑封面远小于此）。
+  static const _maxCoverBytes = 5 * 1024 * 1024;
+
+  final HiveInterface _hive;
+  final Future<Directory> Function()? _dirResolver;
   Box<dynamic>? _box;
   Future<Directory>? _directoryFuture;
   final Random _random = Random();
@@ -128,7 +146,7 @@ class MusicLibraryStore {
   Future<void> warmUp() async {
     if (isReady) return;
     try {
-      _box = await Hive.openBox<dynamic>(boxName);
+      _box = await _hive.openBox<dynamic>(boxName);
     } catch (error) {
       AppLog.w('music', '音乐库不可用: $error');
     }
@@ -162,7 +180,8 @@ class MusicLibraryStore {
   }
 
   Future<Directory> _musicDirectory() => _directoryFuture ??= () async {
-    final root = await getApplicationSupportDirectory();
+    final root =
+        await (_dirResolver?.call() ?? getApplicationSupportDirectory());
     final dir = Directory(p.join(root.path, _directoryName));
     if (!await dir.exists()) await dir.create(recursive: true);
     return dir;
@@ -197,15 +216,33 @@ class MusicLibraryStore {
             final extension = p.extension(source.name).toLowerCase();
             final target = File(p.join(directory.path, '$id$extension'));
             await file.copy(target.path);
+            // 从已落盘的副本解析标签：元数据与库里实际保留的字节一致；
+            // 解析永不抛出（readMusicTags 契约），仍兜底避免拖垮导入。
+            MusicTags? tags;
+            try {
+              tags = await readMusicTags(target.path);
+            } catch (error) {
+              AppLog.w('music', '读取标签失败 ${source.name}: $error');
+            }
+            final tagTitle = tags?.title?.trim();
+            final title = tagTitle != null && tagTitle.isNotEmpty
+                ? tagTitle
+                : _titleFromName(source.name);
+            final artist = tags?.artist?.trim() ?? '';
+            final album = tags?.album?.trim() ?? '';
+            final coverPath = tags != null && tags.hasPicture
+                ? await _writeCover(id, tags, directory)
+                : '';
             final track = MusicTrack(
               id: id,
-              title: _titleFromName(source.name),
-              artist: '',
-              album: '',
+              title: title,
+              artist: artist,
+              album: album,
               filePath: target.path,
               sourceName: source.name,
               sizeBytes: sizeBytes,
               addedAt: DateTime.now().millisecondsSinceEpoch,
+              coverPath: coverPath,
             );
             await box.put('$_keyPrefix$id', track.toMap());
             imported++;
@@ -221,6 +258,89 @@ class MusicLibraryStore {
     return (imported: imported, skipped: skipped);
   }
 
+  /// 把封面字节写到 `<music>/covers/<id>.<ext>`；任何失败只记日志并返回 `''`。
+  Future<String> _writeCover(
+    String id,
+    MusicTags tags,
+    Directory musicDirectory,
+  ) async {
+    final data = tags.pictureData;
+    if (data == null || data.isEmpty) return '';
+    if (data.length > _maxCoverBytes) {
+      AppLog.w('music', '封面过大（${data.length} 字节），跳过: $id');
+      return '';
+    }
+    File? cover;
+    try {
+      final covers = Directory(
+        p.join(musicDirectory.path, _coversDirectoryName),
+      );
+      if (!await covers.exists()) await covers.create(recursive: true);
+      cover = File(p.join(covers.path, '$id.${_coverExtension(tags)}'));
+      await cover.writeAsBytes(data, flush: true);
+      return cover.path;
+    } catch (error) {
+      AppLog.w('music', '写入封面失败 $id: $error');
+      if (cover != null) {
+        try {
+          if (await cover.exists()) await cover.delete();
+        } catch (_) {
+          // 清理半成品失败不影响导入结果。
+        }
+      }
+      return '';
+    }
+  }
+
+  static String _coverExtension(MusicTags tags) {
+    final mime = tags.pictureMime?.trim().toLowerCase() ?? '';
+    switch (mime) {
+      case 'image/jpeg':
+      case 'image/jpg':
+        return 'jpg';
+      case 'image/png':
+        return 'png';
+      case 'image/gif':
+        return 'gif';
+      case 'image/bmp':
+        return 'bmp';
+      default:
+        break;
+    }
+    final data = tags.pictureData;
+    if (data != null) {
+      final sniffed = _sniffImageExtension(data);
+      if (sniffed != null) return sniffed;
+    }
+    return 'bin';
+  }
+
+  static String? _sniffImageExtension(Uint8List data) {
+    if (data.length >= 3 &&
+        data[0] == 0xFF &&
+        data[1] == 0xD8 &&
+        data[2] == 0xFF) {
+      return 'jpg';
+    }
+    if (data.length >= 8 &&
+        data[0] == 0x89 &&
+        data[1] == 0x50 &&
+        data[2] == 0x4E &&
+        data[3] == 0x47) {
+      return 'png';
+    }
+    if (data.length >= 6 &&
+        data[0] == 0x47 &&
+        data[1] == 0x49 &&
+        data[2] == 0x46) {
+      return 'gif';
+    }
+    if (data.length >= 2 && data[0] == 0x42 && data[1] == 0x4D) {
+      return 'bmp';
+    }
+    return null;
+  }
+
   Future<void> remove(MusicTrack track) async {
     final box = await _ready();
     if (box != null) await box.delete('$_keyPrefix${track.id}');
@@ -230,7 +350,36 @@ class MusicLibraryStore {
     } catch (error) {
       AppLog.w('music', '删除文件失败 ${track.filePath}: $error');
     }
+    if (track.coverPath.isNotEmpty) await _deleteCover(track.coverPath);
     changes.value++;
+  }
+
+  /// 只删除 `_musicDirectory()/covers` 之下的封面文件，防止被篡改的
+  /// `coverPath` 借删除操作删掉应用外部的任意文件。
+  Future<void> _deleteCover(String coverPath) async {
+    try {
+      if (!p.isAbsolute(coverPath)) {
+        AppLog.w('music', '忽略非绝对路径的封面 $coverPath');
+        return;
+      }
+      final directory = await _musicDirectory();
+      var coversRoot = p.normalize(
+        p.join(directory.path, _coversDirectoryName),
+      );
+      var candidate = p.normalize(coverPath);
+      if (Platform.isWindows) {
+        coversRoot = coversRoot.toLowerCase();
+        candidate = candidate.toLowerCase();
+      }
+      if (!p.isWithin(coversRoot, candidate)) {
+        AppLog.w('music', '忽略越界的封面路径 $coverPath');
+        return;
+      }
+      final cover = File(coverPath);
+      if (await cover.exists()) await cover.delete();
+    } catch (error) {
+      AppLog.w('music', '删除封面失败 $coverPath: $error');
+    }
   }
 
   /// Playback reports the real duration once the decoder knows it.
@@ -252,7 +401,10 @@ class MusicLibraryStore {
     if (raw is! Map) return null;
     final ids = raw['queueIds'];
     return MusicPlaybackState(
-      queueIds: [if (ids is List) for (final id in ids) id.toString()],
+      queueIds: [
+        if (ids is List)
+          for (final id in ids) id.toString(),
+      ],
       index: (raw['index'] as num?)?.toInt() ?? 0,
       positionMs: (raw['positionMs'] as num?)?.toInt() ?? 0,
     );

@@ -4,30 +4,26 @@ import 'package:file_selector/file_selector.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../l10n/app_localizations.dart';
 import '../services/music_library_store.dart';
 import '../services/music_player.dart';
 import '../widgets/home/home_design.dart';
 
-const _audioTypeGroup = XTypeGroup(
-  label: '音频',
-  extensions: [
-    'mp3',
-    'flac',
-    'm4a',
-    'aac',
-    'ogg',
-    'opus',
-    'wav',
-    'aiff',
-    'aif',
-    'ape',
-    'wma',
-    'mp4',
-    'm4b',
-  ],
-  mimeTypes: ['audio/*'],
-  uniformTypeIdentifiers: ['public.audio'],
-);
+const List<String> _audioExtensions = <String>[
+  'mp3',
+  'flac',
+  'm4a',
+  'aac',
+  'ogg',
+  'opus',
+  'wav',
+  'aiff',
+  'aif',
+  'ape',
+  'wma',
+  'mp4',
+  'm4b',
+];
 
 class MusicLibraryPage extends StatefulWidget {
   const MusicLibraryPage({super.key});
@@ -79,21 +75,30 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _loadError = '音乐库不可用：$error';
+        _loadError = '$error';
       });
     }
   }
 
   Future<void> _import() async {
     if (_importing) return;
+    final l10n = AppLocalizations.of(context);
     final List<XFile> files;
     try {
       files = await openFiles(
-        acceptedTypeGroups: const [_audioTypeGroup],
-        confirmButtonText: '导入',
+        acceptedTypeGroups: [
+          XTypeGroup(
+            label: l10n.musicLibraryAudioTypeLabel,
+            extensions: _audioExtensions,
+            mimeTypes: const ['audio/*'],
+            uniformTypeIdentifiers: const ['public.audio'],
+          ),
+        ],
+        confirmButtonText: l10n.musicLibraryImportConfirm,
       );
     } catch (_) {
-      _showMessage('无法打开文件选择器');
+      if (!mounted) return;
+      _showMessage(l10n.musicLibraryPickerFailed);
       return;
     }
     if (files.isEmpty || !mounted) return;
@@ -115,12 +120,12 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
       if (!mounted) return;
       _showMessage(
         result.imported == 0
-            ? '没有新增音频'
-            : '已导入 ${result.imported} 首'
-                  '${result.skipped > 0 ? '，跳过 ${result.skipped} 个' : ''}',
+            ? l10n.musicLibraryImportNone
+            : '${l10n.musicLibraryImported(result.imported)}'
+                  '${result.skipped > 0 ? l10n.musicLibraryImportSkipped(result.skipped) : ''}',
       );
     } catch (error) {
-      if (mounted) _showMessage('导入失败：$error');
+      if (mounted) _showMessage(l10n.musicLibraryImportFailed('$error'));
     } finally {
       if (mounted) {
         setState(() {
@@ -139,20 +144,21 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
 
   Future<void> _delete(MusicTrack track) async {
     final palette = HomePalette.of(context);
+    final l10n = AppLocalizations.of(context);
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('删除歌曲'),
-        content: Text('从曲库移除「${track.title}」并删除已导入的文件？'),
+        title: Text(l10n.musicLibraryDeleteTitle),
+        content: Text(l10n.musicLibraryDeleteConfirmBody(track.title)),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('取消'),
+            child: Text(l10n.actionCancel),
           ),
           TextButton(
             onPressed: () => Navigator.pop(dialogContext, true),
             style: TextButton.styleFrom(foregroundColor: palette.accentFill),
-            child: const Text('删除'),
+            child: Text(l10n.actionDelete),
           ),
         ],
       ),
@@ -171,11 +177,12 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
+    final l10n = AppLocalizations.of(context);
     return Scaffold(
       backgroundColor: palette.canvas,
       appBar: AppBar(
         backgroundColor: palette.canvas,
-        title: const Text('本地音乐'),
+        title: Text(l10n.settingsMusicTitle),
         actions: [
           if (_importing)
             const Padding(
@@ -190,7 +197,7 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
           else
             IconButton(
               key: const ValueKey('music-import'),
-              tooltip: '导入音频',
+              tooltip: l10n.musicLibraryImportLabel,
               onPressed: _import,
               icon: const Icon(LucideIcons.plus),
             ),
@@ -202,7 +209,7 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
             LinearProgressIndicator(
               value: _importProgress == 0 ? null : _importProgress,
             ),
-          Expanded(child: _buildBody(palette)),
+          Expanded(child: _buildBody(palette, l10n)),
           if (_player.current != null)
             _MusicPlayerBar(player: _player, palette: palette),
         ],
@@ -210,13 +217,13 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
     );
   }
 
-  Widget _buildBody(HomePalette palette) {
+  Widget _buildBody(HomePalette palette, AppLocalizations l10n) {
     if (_loading) return const Center(child: CircularProgressIndicator());
     if (_loadError != null) {
       return _MusicNotice(
         icon: LucideIcons.triangle_alert,
-        message: _loadError!,
-        actionLabel: '重试',
+        message: l10n.musicLibraryUnavailable(_loadError!),
+        actionLabel: l10n.musicLibraryRetry,
         onAction: _reload,
         palette: palette,
       );
@@ -224,8 +231,8 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
     if (_tracks.isEmpty) {
       return _MusicNotice(
         icon: LucideIcons.audio_lines,
-        message: '曲库还是空的。导入本地音频文件后，就能在这里播放。',
-        actionLabel: '导入音频',
+        message: l10n.musicLibraryEmptyNotice,
+        actionLabel: l10n.musicLibraryImportLabel,
         onAction: _import,
         palette: palette,
       );
@@ -300,7 +307,7 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
                   ),
                 IconButton(
                   key: ValueKey('music-delete-${track.id}'),
-                  tooltip: '删除',
+                  tooltip: l10n.actionDelete,
                   onPressed: () => _delete(track),
                   icon: Icon(LucideIcons.trash, size: 18, color: palette.muted),
                 ),
@@ -323,6 +330,7 @@ class _MusicPlayerBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final track = player.current;
     if (track == null) return const SizedBox.shrink();
+    final l10n = AppLocalizations.of(context);
     final duration = player.duration;
     final total = duration.inMilliseconds;
     final progress = total <= 0
@@ -357,7 +365,9 @@ class _MusicPlayerBar extends StatelessWidget {
                           ),
                         ),
                         Text(
-                          track.subtitle.isEmpty ? '本地音乐' : track.subtitle,
+                          track.subtitle.isEmpty
+                              ? l10n.settingsMusicTitle
+                              : track.subtitle,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(fontSize: 12, color: palette.muted),
@@ -367,13 +377,15 @@ class _MusicPlayerBar extends StatelessWidget {
                   ),
                   IconButton(
                     key: const ValueKey('music-previous'),
-                    tooltip: '上一首',
+                    tooltip: l10n.musicLibraryPrevious,
                     onPressed: player.hasPrevious ? player.previous : null,
                     icon: const Icon(LucideIcons.skip_back, size: 20),
                   ),
                   IconButton(
                     key: const ValueKey('music-play-toggle'),
-                    tooltip: player.playing ? '暂停' : '播放',
+                    tooltip: player.playing
+                        ? l10n.musicLibraryPause
+                        : l10n.musicLibraryPlay,
                     onPressed: player.toggle,
                     icon: Icon(
                       player.playing ? LucideIcons.pause : LucideIcons.play,
@@ -383,7 +395,7 @@ class _MusicPlayerBar extends StatelessWidget {
                   ),
                   IconButton(
                     key: const ValueKey('music-next'),
-                    tooltip: '下一首',
+                    tooltip: l10n.musicLibraryNext,
                     onPressed: player.hasNext ? player.next : null,
                     icon: const Icon(LucideIcons.skip_forward, size: 20),
                   ),

@@ -33,6 +33,7 @@ linux/flutter/generated_* text eol=lf
 windows/flutter/generated_* text eol=lf
 
 # Binary assets: never mangle these.
+test/fixtures/music/** binary
 *.png binary
 *.jpg binary
 *.jpeg binary

@@ -67,6 +67,14 @@ class AppLocalizations {
     throw StateError('Unknown localization key: $key');
   }
 
+  String _formatMessage(String key, Map<String, String> args) {
+    var message = lookup(key);
+    for (final entry in args.entries) {
+      message = message.replaceAll('{${entry.key}}', entry.value);
+    }
+    return message;
+  }
+
   @visibleForTesting
   static Set<String> get messageKeys => _zhMessages.keys.toSet();
 
@@ -97,6 +105,7 @@ class AppLocalizations {
   String get settingsDataSyncTitle => lookup('settingsDataSyncTitle');
   String get settingsExtensionsTitle => lookup('settingsExtensionsTitle');
   String get settingsNetworkTitle => lookup('settingsNetworkTitle');
+  String get settingsMusicTitle => lookup('settingsMusicTitle');
   String get settingsAboutTitle => lookup('settingsAboutTitle');
   String get settingsGroupPreferences => lookup('settingsGroupPreferences');
   String get settingsGroupDataAndExtensions =>
@@ -121,8 +130,32 @@ class AppLocalizations {
   String get languageSavedToast => lookup('languageSavedToast');
   String get actionCancel => lookup('actionCancel');
   String get actionConfirm => lookup('actionConfirm');
+  String get actionDelete => lookup('actionDelete');
   String get actionSave => lookup('actionSave');
   String get actionBack => lookup('actionBack');
+  String get musicLibraryImportLabel => lookup('musicLibraryImportLabel');
+  String get musicLibraryImportConfirm => lookup('musicLibraryImportConfirm');
+  String get musicLibraryAudioTypeLabel =>
+      lookup('musicLibraryAudioTypeLabel');
+  String get musicLibraryEmptyNotice => lookup('musicLibraryEmptyNotice');
+  String get musicLibraryRetry => lookup('musicLibraryRetry');
+  String musicLibraryUnavailable(String error) =>
+      _formatMessage('musicLibraryUnavailable', {'error': error});
+  String get musicLibraryPickerFailed => lookup('musicLibraryPickerFailed');
+  String get musicLibraryImportNone => lookup('musicLibraryImportNone');
+  String musicLibraryImported(int count) =>
+      _formatMessage('musicLibraryImported', {'count': '$count'});
+  String musicLibraryImportSkipped(int count) =>
+      _formatMessage('musicLibraryImportSkipped', {'count': '$count'});
+  String musicLibraryImportFailed(String error) =>
+      _formatMessage('musicLibraryImportFailed', {'error': error});
+  String get musicLibraryDeleteTitle => lookup('musicLibraryDeleteTitle');
+  String musicLibraryDeleteConfirmBody(String title) =>
+      _formatMessage('musicLibraryDeleteConfirmBody', {'title': title});
+  String get musicLibraryPrevious => lookup('musicLibraryPrevious');
+  String get musicLibraryPlay => lookup('musicLibraryPlay');
+  String get musicLibraryPause => lookup('musicLibraryPause');
+  String get musicLibraryNext => lookup('musicLibraryNext');
 
   static const Map<String, String> _zhMessages = <String, String>{
     'appTitle': '什锦铺',
@@ -140,6 +173,7 @@ class AppLocalizations {
     'settingsDataSyncTitle': '数据与同步',
     'settingsExtensionsTitle': '书源与扩展',
     'settingsNetworkTitle': '网络与服务',
+    'settingsMusicTitle': '本地音乐',
     'settingsAboutTitle': '关于',
     'settingsGroupPreferences': '偏好设置',
     'settingsGroupDataAndExtensions': '数据与扩展',
@@ -163,8 +197,26 @@ class AppLocalizations {
     'languageSavedToast': '语言设置已保存',
     'actionCancel': '取消',
     'actionConfirm': '确定',
+    'actionDelete': '删除',
     'actionSave': '保存',
     'actionBack': '返回',
+    'musicLibraryImportLabel': '导入音频',
+    'musicLibraryImportConfirm': '导入',
+    'musicLibraryAudioTypeLabel': '音频',
+    'musicLibraryEmptyNotice': '曲库还是空的。导入本地音频文件后，就能在这里播放。',
+    'musicLibraryRetry': '重试',
+    'musicLibraryUnavailable': '音乐库不可用：{error}',
+    'musicLibraryPickerFailed': '无法打开文件选择器',
+    'musicLibraryImportNone': '没有新增音频',
+    'musicLibraryImported': '已导入 {count} 首',
+    'musicLibraryImportSkipped': '，跳过 {count} 个',
+    'musicLibraryImportFailed': '导入失败：{error}',
+    'musicLibraryDeleteTitle': '删除歌曲',
+    'musicLibraryDeleteConfirmBody': '从曲库移除「{title}」并删除已导入的文件？',
+    'musicLibraryPrevious': '上一首',
+    'musicLibraryPlay': '播放',
+    'musicLibraryPause': '暂停',
+    'musicLibraryNext': '下一首',
   };
 
   static const Map<String, String> _zhHantMessages = <String, String>{
@@ -183,6 +235,7 @@ class AppLocalizations {
     'settingsDataSyncTitle': '資料與同步',
     'settingsExtensionsTitle': '書源與擴充',
     'settingsNetworkTitle': '網路與服務',
+    'settingsMusicTitle': '本地音樂',
     'settingsAboutTitle': '關於',
     'settingsGroupPreferences': '偏好設定',
     'settingsGroupDataAndExtensions': '資料與擴充',
@@ -206,8 +259,26 @@ class AppLocalizations {
     'languageSavedToast': '語言設定已儲存',
     'actionCancel': '取消',
     'actionConfirm': '確定',
+    'actionDelete': '刪除',
     'actionSave': '儲存',
     'actionBack': '返回',
+    'musicLibraryImportLabel': '匯入音訊',
+    'musicLibraryImportConfirm': '匯入',
+    'musicLibraryAudioTypeLabel': '音訊',
+    'musicLibraryEmptyNotice': '曲庫還是空的。匯入本地音訊檔案後，就能在這裡播放。',
+    'musicLibraryRetry': '重試',
+    'musicLibraryUnavailable': '音樂庫無法使用：{error}',
+    'musicLibraryPickerFailed': '無法開啟檔案選擇器',
+    'musicLibraryImportNone': '沒有新增音訊',
+    'musicLibraryImported': '已匯入 {count} 首',
+    'musicLibraryImportSkipped': '，跳過 {count} 個',
+    'musicLibraryImportFailed': '匯入失敗：{error}',
+    'musicLibraryDeleteTitle': '刪除歌曲',
+    'musicLibraryDeleteConfirmBody': '從曲庫移除「{title}」並刪除已匯入的檔案？',
+    'musicLibraryPrevious': '上一首',
+    'musicLibraryPlay': '播放',
+    'musicLibraryPause': '暫停',
+    'musicLibraryNext': '下一首',
   };
 
   static const Map<String, String> _enMessages = <String, String>{
@@ -226,6 +297,7 @@ class AppLocalizations {
     'settingsDataSyncTitle': 'Data & Sync',
     'settingsExtensionsTitle': 'Sources & Extensions',
     'settingsNetworkTitle': 'Network & Services',
+    'settingsMusicTitle': 'Local Music',
     'settingsAboutTitle': 'About',
     'settingsGroupPreferences': 'Preferences',
     'settingsGroupDataAndExtensions': 'Data & Extensions',
@@ -252,8 +324,28 @@ class AppLocalizations {
     'languageSavedToast': 'Language preference saved',
     'actionCancel': 'Cancel',
     'actionConfirm': 'OK',
+    'actionDelete': 'Delete',
     'actionSave': 'Save',
     'actionBack': 'Back',
+    'musicLibraryImportLabel': 'Import audio',
+    'musicLibraryImportConfirm': 'Import',
+    'musicLibraryAudioTypeLabel': 'Audio',
+    'musicLibraryEmptyNotice':
+        'Your music library is empty. Import local audio files to play them here.',
+    'musicLibraryRetry': 'Retry',
+    'musicLibraryUnavailable': 'Music library unavailable: {error}',
+    'musicLibraryPickerFailed': 'Unable to open the file picker',
+    'musicLibraryImportNone': 'No new audio files added',
+    'musicLibraryImported': 'Added {count} to your library',
+    'musicLibraryImportSkipped': ', skipped {count}',
+    'musicLibraryImportFailed': 'Import failed: {error}',
+    'musicLibraryDeleteTitle': 'Delete track',
+    'musicLibraryDeleteConfirmBody':
+        'Remove "{title}" from the library and delete the imported file?',
+    'musicLibraryPrevious': 'Previous track',
+    'musicLibraryPlay': 'Play',
+    'musicLibraryPause': 'Pause',
+    'musicLibraryNext': 'Next track',
   };
 }
 

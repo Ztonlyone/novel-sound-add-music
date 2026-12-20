@@ -45,7 +45,7 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('设置首页使用平铺八分类与搜索框', (tester) async {
+  testWidgets('设置首页使用平铺九分类与搜索框', (tester) async {
     await pumpSettings(tester);
 
     expect(find.byType(ArchiveMasthead), findsNothing);
@@ -65,6 +65,7 @@ void main() {
       '数据与同步',
       '书源与扩展',
       '网络与服务',
+      '本地音乐',
       '关于',
     ]) {
       await tester.scrollUntilVisible(

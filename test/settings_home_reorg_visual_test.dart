@@ -138,7 +138,7 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('mobile classic home fits 8 grouped entries in light and dark', (
+  testWidgets('mobile classic home fits 9 grouped entries in light and dark', (
     tester,
   ) async {
     for (final brightness in Brightness.values) {
@@ -148,7 +148,7 @@ void main() {
         brightness: brightness,
         size: const Size(390, 844),
       );
-      expect(find.byType(SettingsCategoryRow), findsNWidgets(8));
+      expect(find.byType(SettingsCategoryRow), findsNWidgets(9));
       expect(find.text('偏好设置'), findsOneWidget);
       expect(find.text('数据与扩展'), findsOneWidget);
       expect(find.text('书源与扩展'), findsOneWidget);
@@ -162,7 +162,7 @@ void main() {
     }
   });
 
-  testWidgets('mobile minimal and archive home render grouped 8 entries', (
+  testWidgets('mobile minimal and archive home render grouped 9 entries', (
     tester,
   ) async {
     for (final style in [AppThemeStyle.minimal, AppThemeStyle.archive]) {
@@ -172,7 +172,7 @@ void main() {
         brightness: Brightness.light,
         size: const Size(390, 844),
       );
-      expect(find.byType(SettingsCategoryRow), findsNWidgets(8));
+      expect(find.byType(SettingsCategoryRow), findsNWidgets(9));
       expect(find.text('偏好设置'), findsOneWidget);
       expect(find.text('数据与扩展'), findsOneWidget);
       expect(tester.takeException(), isNull);
@@ -180,7 +180,7 @@ void main() {
     }
   });
 
-  testWidgets('Windows two-pane sidebar displays all 8 entries without scroll', (
+  testWidgets('Windows two-pane sidebar displays all 9 entries without scroll', (
     tester,
   ) async {
     for (final brightness in Brightness.values) {
@@ -191,7 +191,7 @@ void main() {
         size: const Size(1280, 800),
         platform: TargetPlatform.windows,
       );
-      expect(find.byType(SettingsCategoryRow), findsNWidgets(8));
+      expect(find.byType(SettingsCategoryRow), findsNWidgets(9));
       final aboutEntry = find.byKey(const ValueKey('settings-entry-关于'));
       expect(aboutEntry.hitTestable(), findsOneWidget);
       expect(tester.getBottomLeft(aboutEntry).dy, lessThanOrEqualTo(800));
@@ -237,7 +237,7 @@ void main() {
     expect(find.text('截图与录屏保护'), findsNothing);
   });
 
-  testWidgets('English locale renders all 8 localized settings titles', (
+  testWidgets('English locale renders all 9 localized settings titles', (
     tester,
   ) async {
     await pumpPreview(
@@ -247,6 +247,7 @@ void main() {
       size: const Size(390, 844),
       locale: const Locale('en', 'US'),
     );
+    expect(find.byType(SettingsCategoryRow), findsNWidgets(9));
     for (final title in [
       'Appearance & Display',
       'Reading',
@@ -255,6 +256,7 @@ void main() {
       'Data & Sync',
       'Sources & Extensions',
       'Network & Services',
+      'Local Music',
       'About',
     ]) {
       expect(find.widgetWithText(SettingsCategoryRow, title), findsOneWidget);
