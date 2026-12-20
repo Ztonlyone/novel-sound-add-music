@@ -43,20 +43,30 @@
    - `lib/main.dart`：启动并行段增加 `MusicLibraryStore.instance.warmUp`。
    - `lib/widgets/mine/mine_entries.dart`、`classic_mine_entries.dart`：各加一个「本地音乐」入口。
    - `lib/pages/settings_page.dart`：新增「本地音乐」设置分类，直达同一页面。
+6. 加 fork 专用 CI：`.github/workflows/music-verify.yml`，只跑 `flutter pub get --enforce-lockfile` + `flutter analyze --no-pub`，不碰 APK 与签名。
+7. 提交并推送 `feat/music`（基线 rebase 到上游 `fe079271`）：
+   - `006f4c06` 模块骨架
+   - `118fca96` CI 把 analyze 诊断转成 GitHub 注解
+   - `c080ec68` 修掉 `use_null_aware_elements` 警告
+   - CI run #3 `success`，`flutter analyze` 全量通过。
+
+### 踩坑记录
+
+- **PAT 缺少 `workflow` scope**：推送含 `.github/workflows/*` 的提交会被拒（`refusing to allow a Personal Access Token to create or update workflow ... without workflow scope`）。给 token 补 `workflow` 权限后推送成功。
+- **Actions 日志下载要鉴权**：公开仓库的 `actions/runs/{id}/logs` 依然需要认证。解决办法是在工作流里把 `flutter analyze` 的输出用 `::error/::warning file=...` 转成注解，注解接口是公开的（`/check-runs/{id}/annotations`）。
+- **`flutter analyze` 零容忍**：只有一条 `warning` 也会返回退出码 1，CI 直接失败。
 
 ### 未完成 / 风险
 
-- **没有任何编译验证**：本机没有 Flutter/Dart SDK（只有 JDK 17），`flutter analyze` 一次都没跑过。用到的外部 API 是逐个读源码核对的，仍可能有类型或拼写错误。
+- 只在 CI 跑过 `flutter analyze`；没有在本机构建，也没跑 `flutter test`，没有出过 APK，实际播放未验证。
 - 未做：标签解析、封面、歌单/收藏、歌词、频谱/EQ、第 5 个 tab、多端同步（音乐不进备份白名单，与本地 TXT/EPUB 保持一致）。
 - 通知栏不支持拖动进度（上游 `syncPlaybackState` 的既有边界）。
 - 播放与听书互斥是设计上的，不是 bug。
 
 ### 下一步
 
-1. 安装 Flutter 3.50.0（zip 约 1.78 GB，只跑 analyze 总占用约 4–5 GB），执行：
-   `flutter pub get` → `flutter analyze --no-pub`，修掉所有诊断，并核对 `pubspec.lock` 是否被镜像改写。
-2. 通过后提交到 `feat/music` 并推送，让 fork 的 Actions 做二次验证。
-3. 之后再做 ID3v2 / FLAC 注释解析（纯 Dart，风险最低），补歌手/专辑/封面。
+1. 本地装 Flutter 3.50.0（zip 约 1.78 GB），跑一次 `flutter test` 与 debug APK，在模拟器上验证：导入、播放、后台通知、切歌、重启恢复。
+2. 做 ID3v2 / FLAC 注释解析（纯 Dart，风险最低），补歌手/专辑/封面。
 
 ---
 
