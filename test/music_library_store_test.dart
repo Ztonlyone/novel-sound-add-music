@@ -1049,6 +1049,357 @@ void main() {
       expect(withCover.coverPath, '/music/covers/c.jpg');
     },
   );
+
+  test(
+    'importSources cleans up copied audio and cover when box.put fails',
+    () async {
+      final hive = _FailPutHive();
+      final failing = MusicLibraryStore(
+        hive: hive,
+        directoryResolver: () async => temp,
+      );
+      await failing.warmUp();
+
+      final old = await failing.importSources([
+        source('01 - 旧歌.mp3', [1, 2, 3, 4]),
+      ]);
+      expect((old.imported, old.skipped), (1, 0));
+      final oldTrack = failing.tracks().single;
+      expect(File(oldTrack.filePath).existsSync(), isTrue);
+      expect(failing.changes.value, 1);
+
+      hive.failPut = true;
+      final progress = <(int, int)>[];
+      final result = await failing.importSources([
+        source(
+          '02 - 新歌.mp3',
+          _mp3WithId3v23([
+            _textFrame('TIT2', '新歌'),
+            _apicFrame('image/jpeg', _jpegCover),
+          ]),
+        ),
+      ], onProgress: (done, total) => progress.add((done, total)));
+
+      expect((result.imported, result.skipped), (0, 1));
+      expect(progress, [(1, 1)]);
+      expect(failing.changes.value, 1);
+      expect(failing.tracks().map((t) => t.id), [oldTrack.id]);
+      expect(failing.trackById(oldTrack.id), isNotNull, reason: '旧记录保持完好');
+      expect(File(oldTrack.filePath).existsSync(), isTrue);
+      // 本次失败导入的音频与封面都被清理，没有孤儿文件。
+      expect(musicFiles().map((f) => p.basename(f.path)), [
+        p.basename(oldTrack.filePath),
+      ]);
+      final coversDir = Directory(p.join(temp.path, 'music', 'covers'));
+      final coverFiles = coversDir.existsSync()
+          ? coversDir.listSync().whereType<File>().toList()
+          : const <File>[];
+      expect(coverFiles, isEmpty);
+    },
+  );
+
+  test(
+    'remove throws StateError and keeps files when the box is unavailable',
+    () async {
+      final musicDir = Directory(p.join(temp.path, 'music'))
+        ..createSync(recursive: true);
+      final audio = File(p.join(musicDir.path, 'orphan.mp3'))
+        ..writeAsBytesSync([1, 2, 3]);
+      final broken = MusicLibraryStore(
+        hive: _BrokenHive(),
+        directoryResolver: () async => temp,
+      );
+      await broken.warmUp();
+      expect(broken.isReady, isFalse);
+
+      final track = MusicTrack(
+        id: 'orphan',
+        title: 'orphan',
+        artist: '',
+        album: '',
+        filePath: audio.path,
+        sourceName: 'orphan.mp3',
+        sizeBytes: 3,
+        addedAt: 1,
+      );
+      await expectLater(broken.remove(track), throwsA(isA<StateError>()));
+      expect(audio.existsSync(), isTrue);
+      expect(broken.changes.value, 0);
+
+      // Once the box is available again the same remove succeeds.
+      final ok = MusicLibraryStore(
+        hive: Hive,
+        directoryResolver: () async => temp,
+      );
+      await ok.warmUp();
+      await ok.remove(track);
+      expect(audio.existsSync(), isFalse);
+      expect(ok.changes.value, 1);
+    },
+  );
+
+  test(
+    'remove refuses to delete audio paths outside the music directory',
+    () async {
+      final musicDir = Directory(p.join(temp.path, 'music'))
+        ..createSync(recursive: true);
+      final outside = File(p.join(temp.path, 'outside.mp3'))
+        ..writeAsBytesSync([1, 2, 3, 4]);
+      final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+      await box.put('track:escape', {
+        'id': 'escape',
+        'title': 'escape',
+        'filePath': outside.path,
+        'sourceName': 'outside.mp3',
+        'sizeBytes': 4,
+        'addedAt': 1,
+      });
+      await box.put('track:relative', {
+        'id': 'relative',
+        'title': 'relative',
+        'filePath': p.join('music', 'rel.mp3'),
+        'sourceName': 'rel.mp3',
+        'sizeBytes': 4,
+        'addedAt': 2,
+      });
+      final escape = store.trackById('escape')!;
+      expect(p.isWithin(musicDir.path, escape.filePath), isFalse);
+      await store.remove(escape);
+      expect(store.trackById('escape'), isNull);
+      expect(outside.existsSync(), isTrue);
+      expect(outside.readAsBytesSync(), [1, 2, 3, 4]);
+
+      await store.remove(store.trackById('relative')!);
+      expect(store.trackById('relative'), isNull);
+    },
+  );
+
+  test(
+    'remove keeps the record and rethrows when audio deletion fails',
+    () async {
+      var resolverCalls = 0;
+      final local = MusicLibraryStore(
+        hive: Hive,
+        directoryResolver: () async {
+          resolverCalls++;
+          return temp;
+        },
+      );
+      await local.warmUp();
+      final result = await local.importSources([
+        source('01 - 删不掉.mp3', [5, 6, 7, 8]),
+      ]);
+      expect((result.imported, result.skipped), (1, 0));
+      final track = local.tracks().single;
+      expect(local.changes.value, 1);
+      expect(resolverCalls, 1);
+
+      final lock = await _lockAudioFile(track.filePath);
+      if (lock) {
+        try {
+          await expectLater(
+            local.remove(track),
+            throwsA(isA<FileSystemException>()),
+          );
+          expect(local.trackById(track.id), isNotNull);
+          expect(File(track.filePath).existsSync(), isTrue);
+          expect(local.changes.value, 1);
+        } finally {
+          await _unlockAudioFile(track.filePath);
+        }
+        // FileSystemException resets the cached directory future so the
+        // next operation re-resolves (and can rebuild) the directory.
+        await local.remove(track);
+        expect(local.trackById(track.id), isNull);
+        expect(File(track.filePath).existsSync(), isFalse);
+        expect(local.changes.value, 2);
+        expect(resolverCalls, 2);
+      }
+    },
+    skip: !Platform.isWindows ? '仅 Windows 用只读属性模拟删除失败' : false,
+  );
+
+  test(
+    '_musicDirectory does not cache a failed directory resolution',
+    () async {
+      var calls = 0;
+      final flaky = MusicLibraryStore(
+        hive: Hive,
+        directoryResolver: () async {
+          calls++;
+          if (calls == 1) {
+            throw const FileSystemException('support directory unavailable');
+          }
+          return temp;
+        },
+      );
+      await flaky.warmUp();
+
+      await expectLater(
+        flaky.importSources([
+          source('01 - 重试.mp3', [1, 2, 3, 4]),
+        ]),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(calls, 1);
+      expect(flaky.tracks(), isEmpty);
+
+      final result = await flaky.importSources([
+        source('01 - 重试.mp3', [1, 2, 3, 4]),
+      ]);
+      expect(calls, 2);
+      expect((result.imported, result.skipped), (1, 0));
+      expect(flaky.tracks().single.title, '重试');
+    },
+  );
+
+  test(
+    'importSources rebuilds the music directory after it disappears',
+    () async {
+      var calls = 0;
+      final local = MusicLibraryStore(
+        hive: Hive,
+        directoryResolver: () async {
+          calls++;
+          return temp;
+        },
+      );
+      await local.warmUp();
+      final first = await local.importSources([
+        source('01 - 旧.mp3', [1, 2, 3, 4]),
+      ]);
+      expect((first.imported, first.skipped), (1, 0));
+      expect(calls, 1);
+      final musicDir = Directory(p.join(temp.path, 'music'));
+      expect(musicDir.existsSync(), isTrue);
+
+      // Simulate the private directory being deleted while the app runs.
+      musicDir.deleteSync(recursive: true);
+      expect(musicDir.existsSync(), isFalse);
+
+      final progress = <(int, int)>[];
+      final second = await local.importSources([
+        source('02 - 重建中.mp3', [5, 6, 7, 8]),
+        source('03 - 重建后.mp3', [9, 10, 11, 12]),
+      ], onProgress: (done, total) => progress.add((done, total)));
+
+      // The source copied into the stale directory fails and is skipped;
+      // the directory is rebuilt so the following source imports normally.
+      expect((second.imported, second.skipped), (1, 1));
+      expect(progress, [(1, 2), (2, 2)]);
+      expect(calls, 2);
+      expect(musicDir.existsSync(), isTrue);
+      expect(local.tracks().map((t) => t.sourceName).toSet(), {
+        '01 - 旧.mp3',
+        '03 - 重建后.mp3',
+      });
+      expect(musicFiles(), hasLength(1));
+    },
+  );
+
+  test(
+    'fromMap and playbackState tolerate non-numeric corrupt fields',
+    () async {
+      final parsed = MusicTrack.fromMap({
+        'id': 'corrupt',
+        'filePath': '/music/corr.mp3',
+        'sizeBytes': '128',
+        'addedAt': true,
+        'durationMs': '300',
+      })!;
+      expect(parsed.sizeBytes, 0);
+      expect(parsed.addedAt, 0);
+      expect(parsed.durationMs, 0);
+
+      final mixed = MusicTrack.fromMap({
+        'id': 'mixed',
+        'filePath': '/music/mixed.mp3',
+        'sizeBytes': 12.9,
+        'addedAt': double.infinity,
+        'durationMs': double.nan,
+      })!;
+      expect(mixed.sizeBytes, 12);
+      expect(mixed.addedAt, 0);
+      expect(mixed.durationMs, 0);
+
+      final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+      await box.putAll({
+        'track:corrupt': {
+          'id': 'corrupt',
+          'filePath': '/music/corr.mp3',
+          'sizeBytes': '128',
+          'addedAt': false,
+          'durationMs': [],
+        },
+        'track:bad': 42,
+      });
+      final tracks = store.tracks();
+      expect(tracks.map((t) => t.id), ['corrupt']);
+      expect(tracks.single.sizeBytes, 0);
+      expect(tracks.single.addedAt, 0);
+      expect(tracks.single.durationMs, 0);
+
+      for (final raw in [
+        {'queueIds': 'not-a-list', 'index': '2', 'positionMs': true},
+        {
+          'queueIds': <Object?>[],
+          'index': double.infinity,
+          'positionMs': double.nan,
+        },
+      ]) {
+        await box.put('state:playback', raw);
+        final state = await store.playbackState();
+        expect(state, isNotNull);
+        expect(state!.queueIds, isEmpty);
+        expect(state.index, 0);
+        expect(state.positionMs, 0);
+      }
+
+      await box.put('state:playback', {
+        'queueIds': ['a'],
+        'index': 3.9,
+        'positionMs': 1500,
+      });
+      final valid = await store.playbackState();
+      expect(valid!.index, 3);
+      expect(valid.positionMs, 1500);
+    },
+  );
+
+  test('concurrent importSources calls are serialized', () async {
+    final src = source('01 - 并发.mp3', [1, 2, 3, 4]);
+    final results = await Future.wait([
+      store.importSources([src]),
+      store.importSources([src]),
+      store.importSources([src]),
+    ]);
+
+    expect(
+      results.fold<int>(0, (sum, r) => sum + r.imported),
+      1,
+      reason: '同一文件只导入一次',
+    );
+    expect(results.fold<int>(0, (sum, r) => sum + r.skipped), 2);
+    expect(store.changes.value, 1);
+    expect(store.tracks(), hasLength(1));
+    expect(store.tracks().single.sourceName, '01 - 并发.mp3');
+    expect(musicFiles(), hasLength(1));
+  });
+}
+
+Future<bool> _lockAudioFile(String path) async {
+  try {
+    final result = await Process.run('attrib', ['+R', path]);
+    return result.exitCode == 0;
+  } catch (_) {
+    return false;
+  }
+}
+
+Future<void> _unlockAudioFile(String path) async {
+  try {
+    await Process.run('attrib', ['-R', path]);
+  } catch (_) {}
 }
 
 class _FlakyHive extends Fake implements HiveInterface {
@@ -1066,4 +1417,58 @@ class _FlakyHive extends Fake implements HiveInterface {
     }
     return super.noSuchMethod(invocation);
   }
+}
+
+class _BrokenHive extends Fake implements HiveInterface {
+  @override
+  dynamic noSuchMethod(Invocation invocation) {
+    if (invocation.memberName == #openBox) {
+      return Future<Box<dynamic>>.error(StateError('box unavailable'));
+    }
+    return super.noSuchMethod(invocation);
+  }
+}
+
+/// Delegates to the real Hive box, but fails `put` while [failPut] is true.
+class _FailPutHive extends Fake implements HiveInterface {
+  bool failPut = false;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) {
+    if (invocation.memberName == #openBox) {
+      final name = invocation.positionalArguments.first as String;
+      return Hive.openBox<dynamic>(
+        name,
+      ).then((inner) => _FailPutBox(inner, this));
+    }
+    return super.noSuchMethod(invocation);
+  }
+}
+
+class _FailPutBox extends Fake implements Box<dynamic> {
+  _FailPutBox(this._inner, this._hive);
+
+  final Box<dynamic> _inner;
+  final _FailPutHive _hive;
+
+  @override
+  bool get isOpen => _inner.isOpen;
+
+  @override
+  Iterable<dynamic> get keys => _inner.keys;
+
+  @override
+  dynamic get(dynamic key, {dynamic defaultValue}) =>
+      _inner.get(key, defaultValue: defaultValue);
+
+  @override
+  Future<void> put(dynamic key, dynamic value) {
+    if (_hive.failPut) {
+      return Future<void>.error(HiveError('simulated put failure'));
+    }
+    return _inner.put(key, value);
+  }
+
+  @override
+  Future<void> delete(dynamic key) => _inner.delete(key);
 }

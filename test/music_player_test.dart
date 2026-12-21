@@ -65,22 +65,25 @@ void main() {
     }
   });
 
-  test('an empty queue toggle does nothing and does not touch native channels', () async {
-    final player = MusicPlayer.instance;
-    final notifications = _recordNotifications();
+  test(
+    'an empty queue toggle does nothing and does not touch native channels',
+    () async {
+      final player = MusicPlayer.instance;
+      final notifications = _recordNotifications();
 
-    expect(player.queue, isEmpty);
-    expect(player.current, isNull);
-    await player.toggle();
-    await player.stopIfTrack('missing');
-    await _settle();
+      expect(player.queue, isEmpty);
+      expect(player.current, isNull);
+      await player.toggle();
+      await player.stopIfTrack('missing');
+      await _settle();
 
-    expect(host.calls, isEmpty);
-    expect(notifications, isEmpty);
-    expect(player.queue, isEmpty);
-    expect(player.current, isNull);
-    expect(player.playing, isFalse);
-  });
+      expect(host.calls, isEmpty);
+      expect(notifications, isEmpty);
+      expect(player.queue, isEmpty);
+      expect(player.current, isNull);
+      expect(player.playing, isFalse);
+    },
+  );
 
   test(
     'restore rebuilds queue and pending position without playing, and toggle loads there',
@@ -198,6 +201,348 @@ void main() {
       expect(args.containsKey('startPositionMs'), isFalse);
     },
   );
+
+  test(
+    'last track completion rewinds to zero, replays on toggle and handles a second end',
+    () async {
+      final player = MusicPlayer.forTesting();
+      final track = _track(temp, 'only', durationMs: 60000);
+      await player.playQueue([track], 0);
+      await _settle();
+      expect(player.playing, isTrue);
+      expect(player.hasNext, isFalse);
+
+      host.calls.clear();
+      await host.emit('completed', true);
+      await _wait();
+
+      expect(player.playing, isFalse);
+      expect(player.position, Duration.zero);
+      expect(host.callsOf('pause'), isNotEmpty);
+      expect(host.callsOf('seek'), isNotEmpty);
+      final state = await MusicLibraryStore.instance.playbackState();
+      expect(state?.queueIds, [track.id]);
+      expect(state?.index, 0);
+      expect(state?.positionMs, 0);
+
+      host.calls.clear();
+      await player.toggle();
+      await _settle();
+      expect(player.playing, isTrue);
+      expect(player.position, Duration.zero);
+      expect(host.callsOf('seek'), isNotEmpty);
+      expect(host.callsOf('play'), isNotEmpty);
+
+      // A second completion must be handled as well.
+      host.calls.clear();
+      await host.emit('completed', true);
+      await _wait();
+      expect(player.playing, isFalse);
+      expect(player.position, Duration.zero);
+      expect(host.callsOf('pause'), isNotEmpty);
+      expect(host.callsOf('seek'), isNotEmpty);
+
+      await player.stop();
+      await _settle();
+    },
+  );
+
+  test(
+    'restore resets a saved position at or past the track end back to zero',
+    () async {
+      final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+      final nearEnd = _track(temp, 'near-end', durationMs: 10000, addedAt: 1);
+      await box.putAll({
+        'track:${nearEnd.id}': nearEnd.toMap(),
+        'state:playback': {
+          'queueIds': [nearEnd.id],
+          'index': 0,
+          'positionMs': 9500,
+        },
+      });
+      final player = MusicPlayer.forTesting();
+      await player.restore();
+      expect(player.position, const Duration(milliseconds: 9500));
+
+      await player.toggle();
+      await _settle();
+
+      var args = host.lastCall('create').arguments as Map;
+      expect(args.containsKey('startPositionMs'), isFalse);
+      expect(player.playing, isTrue);
+      expect(player.position, Duration.zero);
+      await player.stop();
+      await _settle();
+
+      // Exactly one second before the end is also treated as the tail.
+      await box.put('state:playback', {
+        'queueIds': [nearEnd.id],
+        'index': 0,
+        'positionMs': 9000,
+      });
+      final boundary = MusicPlayer.forTesting();
+      await boundary.restore();
+      await boundary.toggle();
+      await _settle();
+      args = host.lastCall('create').arguments as Map;
+      expect(args.containsKey('startPositionMs'), isFalse);
+      expect(boundary.position, Duration.zero);
+      await boundary.stop();
+      await _settle();
+    },
+  );
+
+  test('create failure releases the player and toggle rebuilds it', () async {
+    final player = MusicPlayer.forTesting();
+    final track = _track(temp, 'retry', durationMs: 30000);
+    host.failCreate = true;
+    await player.playQueue([track], 0);
+    await _settle();
+
+    expect(player.error, isNotNull);
+    expect(player.current?.id, track.id);
+    expect(player.playing, isFalse);
+    expect(host.createAttempts, 1);
+
+    host.failCreate = false;
+    await player.toggle();
+    await _settle();
+
+    expect(player.error, isNull);
+    expect(player.playing, isTrue);
+    expect(host.createAttempts, 2);
+    expect(player.current?.id, track.id);
+    await player.stop();
+    await _settle();
+  });
+
+  test('player error events are surfaced and allow a reload', () async {
+    final player = MusicPlayer.forTesting();
+    final track = _track(temp, 'error', durationMs: 30000);
+    await player.playQueue([track], 0);
+    await _settle();
+
+    await host.emit('error', 'decoder failed');
+    await _settle();
+    expect(player.error, isNotNull);
+    expect(player.playing, isFalse);
+
+    await player.toggle();
+    await _settle();
+    expect(player.error, isNull);
+    expect(player.playing, isTrue);
+    expect(host.createAttempts, 2);
+    await player.stop();
+    await _settle();
+  });
+
+  test(
+    'remote actions dispatch play, pause and interruption commands',
+    () async {
+      final player = MusicPlayer.forTesting();
+      final t0 = _track(temp, 'r0', durationMs: 60000, addedAt: 1);
+      final t1 = _track(temp, 'r1', durationMs: 60000, addedAt: 2);
+      await player.playQueue([t0, t1], 0);
+      await _settle();
+      expect(player.playing, isTrue);
+
+      Future<void> send(String action) async {
+        await PlatformChannels.notify(_nativeChannel, 'onNotificationAction', {
+          'action': action,
+        });
+        await _settle();
+      }
+
+      host.calls.clear();
+      await send('pause');
+      expect(player.playing, isFalse);
+      expect(host.callsOf('pause'), isNotEmpty);
+
+      host.calls.clear();
+      await send('play');
+      expect(player.playing, isTrue);
+      expect(host.callsOf('play'), isNotEmpty);
+
+      host.calls.clear();
+      await send('interruptionPause');
+      expect(player.playing, isFalse);
+      expect(host.callsOf('pause'), isNotEmpty);
+
+      host.calls.clear();
+      await send('interruptionResume');
+      expect(player.playing, isTrue);
+      expect(host.callsOf('play'), isNotEmpty);
+
+      await player.stop();
+      await _settle();
+    },
+  );
+
+  test(
+    'stop only tears down the foreground notification while owning the remote',
+    () async {
+      final owned = MusicPlayer.forTesting();
+      await owned.playQueue([_track(temp, 'owned', durationMs: 60000)], 0);
+      await _settle();
+      await owned.seek(const Duration(seconds: 15));
+      await _wait();
+      host.calls.clear();
+      await owned.stop();
+      await _settle();
+      expect(host.callsOf('stopListenForeground'), hasLength(1));
+      expect(host.callsOf('dispose'), isNotEmpty);
+      var state = await MusicLibraryStore.instance.playbackState();
+      expect(state?.positionMs, 0);
+
+      final stolen = MusicPlayer.forTesting();
+      await stolen.playQueue([_track(temp, 'stolen', durationMs: 60000)], 0);
+      await _settle();
+      await stolen.seek(const Duration(seconds: 20));
+      await _wait();
+      NativePlayer.setRemoteCommandHandler(
+        owner: 'other-owner',
+        onAction: (_) {},
+      );
+      host.calls.clear();
+      await stolen.stop();
+      await _settle();
+      expect(host.callsOf('stopListenForeground'), isEmpty);
+      expect(host.callsOf('pause'), isNotEmpty);
+      expect(host.callsOf('seek'), isNotEmpty);
+      expect(host.callsOf('dispose'), isNotEmpty);
+      expect(stolen.playing, isFalse);
+      expect(stolen.position, Duration.zero);
+      state = await MusicLibraryStore.instance.playbackState();
+      expect(state?.positionMs, 0);
+    },
+  );
+
+  test(
+    'seek updates position, persists state and refreshes the foreground notification',
+    () async {
+      final player = MusicPlayer.forTesting();
+      final track = _track(temp, 'seek', durationMs: 60000);
+      await player.playQueue([track], 0);
+      await _settle();
+      host.calls.clear();
+
+      await player.seek(const Duration(seconds: 12));
+      expect(player.position, const Duration(seconds: 12));
+      await _wait(250);
+
+      final state = await MusicLibraryStore.instance.playbackState();
+      expect(state?.queueIds, [track.id]);
+      expect(state?.index, 0);
+      expect(state?.positionMs, 12000);
+      final foreground =
+          host.lastCall('startListenForeground').arguments as Map;
+      expect(foreground['positionMs'], 12000);
+      expect(foreground['playing'], isTrue);
+
+      await player.stop();
+      await _settle();
+    },
+  );
+
+  test(
+    'restore maps the saved track id into the filtered queue before clamping',
+    () async {
+      final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+      final t1 = _track(temp, 'm1', durationMs: 60000, addedAt: 1);
+      final t2 = _track(temp, 'm2', durationMs: 60000, addedAt: 2);
+      await box.putAll({
+        'track:${t1.id}': t1.toMap(),
+        'track:${t2.id}': t2.toMap(),
+        'state:playback': {
+          'queueIds': ['ghost', t1.id, t2.id],
+          'index': 1,
+          'positionMs': 4000,
+        },
+      });
+
+      final mapped = MusicPlayer.forTesting();
+      await mapped.restore();
+      expect(mapped.queue.map((track) => track.id), [t1.id, t2.id]);
+      expect(mapped.current?.id, t1.id);
+      expect(mapped.hasPrevious, isFalse);
+      expect(mapped.hasNext, isTrue);
+      expect(mapped.position, const Duration(milliseconds: 4000));
+      expect(host.calls, isEmpty);
+
+      // When the stored id is gone, the index falls back to the clamped value.
+      await box.put('state:playback', {
+        'queueIds': ['ghost', t2.id],
+        'index': 0,
+        'positionMs': 1000,
+      });
+      final clamped = MusicPlayer.forTesting();
+      await clamped.restore();
+      expect(clamped.queue.map((track) => track.id), [t2.id]);
+      expect(clamped.current?.id, t2.id);
+      expect(clamped.position, const Duration(milliseconds: 1000));
+    },
+  );
+
+  test(
+    'stopIfTrack removes the track, adjusts the index and saves the remaining queue',
+    () async {
+      final player = MusicPlayer.forTesting();
+      final t1 = _track(temp, 'q1', durationMs: 60000, addedAt: 1);
+      final t2 = _track(temp, 'q2', durationMs: 60000, addedAt: 2);
+      final t3 = _track(temp, 'q3', durationMs: 60000, addedAt: 3);
+      final t4 = _track(temp, 'q4', durationMs: 60000, addedAt: 4);
+      await player.playQueue([t1, t2, t3, t4], 1);
+      await _settle();
+      expect(player.current?.id, t2.id);
+
+      await player.stopIfTrack(t1.id);
+      await _settle();
+      expect(player.queue.map((track) => track.id), [t2.id, t3.id, t4.id]);
+      expect(player.current?.id, t2.id);
+      expect(player.playing, isTrue);
+      var state = await MusicLibraryStore.instance.playbackState();
+      expect(state?.queueIds, [t2.id, t3.id, t4.id]);
+      expect(state?.index, 0);
+
+      await player.stopIfTrack(t4.id);
+      await _settle();
+      expect(player.queue.map((track) => track.id), [t2.id, t3.id]);
+      expect(player.current?.id, t2.id);
+      expect(player.playing, isTrue);
+      state = await MusicLibraryStore.instance.playbackState();
+      expect(state?.queueIds, [t2.id, t3.id]);
+      expect(state?.index, 0);
+
+      await player.stopIfTrack(t2.id);
+      await _settle();
+      expect(player.queue.map((track) => track.id), [t3.id]);
+      expect(player.current, isNull);
+      expect(player.playing, isFalse);
+      expect(player.position, Duration.zero);
+      expect(host.callsOf('dispose'), isNotEmpty);
+      state = await MusicLibraryStore.instance.playbackState();
+      expect(state?.queueIds, [t3.id]);
+      expect(state?.positionMs, 0);
+
+      // The remaining track can still be started from the cleared state.
+      await player.toggle();
+      await _settle();
+      expect(player.current?.id, t3.id);
+      expect(player.playing, isTrue);
+
+      await player.stopIfTrack(t3.id);
+      await _settle();
+      expect(player.queue, isEmpty);
+      expect(player.current, isNull);
+      state = await MusicLibraryStore.instance.playbackState();
+      expect(state?.queueIds, isEmpty);
+    },
+  );
+}
+
+Future<void> _wait([int milliseconds = 40]) async {
+  await Future<void>.delayed(Duration(milliseconds: milliseconds));
+  await _settle();
 }
 
 List<int> _recordNotifications() {

@@ -240,17 +240,16 @@ Future<MusicTags?> _readFlacFile(RandomAccessFile handle, int length) async {
     final available = max(length - dataStart, 0);
     if (type == 4 || type == 6) {
       final toRead = min(size, available);
-      if (toRead > budget) {
-        break;
-      }
-      final data = toRead > 0
-          ? await _readAt(handle, dataStart, toRead)
-          : Uint8List(0);
-      budget -= toRead;
-      if (type == 4) {
-        _readVorbisComment(data, acc);
-      } else {
-        _readFlacPicture(data, acc);
+      // 超预算的块整块跳过，继续用剩余预算扫描后续块，避免丢掉后面的
+      // VORBIS_COMMENT。
+      if (toRead > 0 && toRead <= budget) {
+        final data = await _readAt(handle, dataStart, toRead);
+        budget -= toRead;
+        if (type == 4) {
+          _readVorbisComment(data, acc);
+        } else {
+          _readFlacPicture(data, acc);
+        }
       }
     }
     offset = dataStart + size;
@@ -277,7 +276,12 @@ Future<MusicTags?> _readMp4File(RandomAccessFile handle, int length) async {
       if (header.length < 16) {
         break;
       }
-      boxSize = (_readUint32BE(header, 8) << 32) | _readUint32BE(header, 12);
+      final high = _readUint32BE(header, 8);
+      final low = _readUint32BE(header, 12);
+      if (high > 0x7FFFFFFF) {
+        break;
+      }
+      boxSize = (high << 32) | low;
       headerSize = 16;
     } else if (boxSize == 0) {
       boxSize = length - offset;
@@ -285,15 +289,21 @@ Future<MusicTags?> _readMp4File(RandomAccessFile handle, int length) async {
     if (boxSize < headerSize) {
       break;
     }
+    final remaining = length - offset;
+    if (boxSize > remaining && type != 'moov') {
+      break;
+    }
+    // boxSize <= remaining 时才相加，避免 offset + boxSize 溢出。
+    final end = boxSize > remaining ? length : offset + boxSize;
     if (type == 'moov') {
-      final contentLength = min(boxSize, length - offset) - headerSize;
+      final contentLength = end - offset - headerSize;
       if (contentLength <= 0 || contentLength > _maxTagBytes) {
         return null;
       }
       final content = await _readAt(handle, offset + headerSize, contentLength);
       return _parseMp4Moov(content);
     }
-    offset += boxSize;
+    offset = end;
   }
   return null;
 }
@@ -386,15 +396,16 @@ String? _cleanText(String raw) {
   return value.isEmpty ? null : value;
 }
 
+/// 按出现顺序去重；用 Set 避免大量 NUL 分隔值时退化为 O(n²)。
 List<String> _splitTextValues(String raw) {
-  final values = <String>[];
+  final values = <String>{};
   for (final part in raw.split('\u0000')) {
     final value = _cleanText(part);
-    if (value != null && !values.contains(value)) {
+    if (value != null) {
       values.add(value);
     }
   }
-  return values;
+  return values.toList();
 }
 
 String _decodeUtf8(Uint8List bytes) => utf8.decode(bytes, allowMalformed: true);
@@ -430,11 +441,12 @@ String _decodeUtf16(Uint8List bytes, {required bool bigEndianDefault}) {
       littleEndian = !bigEndianDefault;
     }
   }
-  final units = <int>[];
-  for (var i = start; i + 1 < bytes.length; i += 2) {
-    final first = bytes[i];
-    final second = bytes[i + 1];
-    units.add(littleEndian ? (first | (second << 8)) : ((first << 8) | second));
+  final count = (bytes.length - start) ~/ 2;
+  final units = Uint16List(count);
+  for (var i = 0; i < count; i++) {
+    final first = bytes[start + i * 2];
+    final second = bytes[start + i * 2 + 1];
+    units[i] = littleEndian ? (first | (second << 8)) : ((first << 8) | second);
   }
   return String.fromCharCodes(units);
 }
@@ -673,6 +685,49 @@ void _readId3v22Frames(Uint8List body, int offset, _TagAccumulator acc) {
   }
 }
 
+/// 帧大小之后的位置是否是合法帧头、填充或标签体结束。
+bool _isFrameBoundary(Uint8List body, int pos) {
+  if (pos == body.length) {
+    return true;
+  }
+  if (pos < 0 || pos > body.length) {
+    return false;
+  }
+  if (body[pos] == 0) {
+    // 填充字节（通常全 0）。
+    return true;
+  }
+  if (pos + 10 > body.length || !_isFrameId(body, pos, 4)) {
+    return false;
+  }
+  final dataStart = pos + 10;
+  final remaining = body.length - dataStart;
+  final synchsafe = _readSynchsafe(body, pos + 4);
+  final bigEndian = _readUint32BE(body, pos + 4);
+  final fitsSynchsafe = synchsafe != null && synchsafe <= remaining;
+  return fitsSynchsafe || bigEndian <= remaining;
+}
+
+/// ID3v2.4 帧大小：优先按 synchsafe 解释；若游标落在负载中间（不是合法帧头/
+/// 填充/结束），而按 32 位大端解释后边界合法，则采用大端尺寸（兼容写入器错误）。
+int _readId3v24FrameSize(Uint8List body, int cursor) {
+  final synchsafe = _readSynchsafe(body, cursor + 4);
+  final bigEndian = _readUint32BE(body, cursor + 4);
+  if (synchsafe == null) {
+    return bigEndian;
+  }
+  if (synchsafe == bigEndian) {
+    return synchsafe;
+  }
+  if (_isFrameBoundary(body, cursor + 10 + synchsafe)) {
+    return synchsafe;
+  }
+  if (_isFrameBoundary(body, cursor + 10 + bigEndian)) {
+    return bigEndian;
+  }
+  return synchsafe;
+}
+
 void _readId3v2Frames(
   Uint8List body,
   int offset,
@@ -687,7 +742,7 @@ void _readId3v2Frames(
     }
     final id = latin1.decode(Uint8List.sublistView(body, cursor, cursor + 4));
     final size = version == 4
-        ? (_readSynchsafe(body, cursor + 4) ?? _readUint32BE(body, cursor + 4))
+        ? _readId3v24FrameSize(body, cursor)
         : _readUint32BE(body, cursor + 4);
     // 两个 flags 字节中的第二个是格式标志；第一个是状态标志，不影响载荷。
     final formatFlags = body[cursor + 9];
@@ -1037,9 +1092,13 @@ MusicTags? _parseMp4(Uint8List bytes) {
     if (offset + 16 > limit) {
       return null;
     }
-    size =
-        (_readUint32BE(bytes, offset + 8) << 32) |
-        _readUint32BE(bytes, offset + 12);
+    final high = _readUint32BE(bytes, offset + 8);
+    final low = _readUint32BE(bytes, offset + 12);
+    if (high > 0x7FFFFFFF) {
+      // 超出 63 位可表示的正整数范围，视为畸形盒。
+      return null;
+    }
+    size = (high << 32) | low;
     headerSize = 16;
   } else if (size == 0) {
     size = limit - offset;
@@ -1047,13 +1106,16 @@ MusicTags? _parseMp4(Uint8List bytes) {
   if (size < headerSize) {
     return null;
   }
-  final end = min(offset + size, limit);
-  return (type: type, contentStart: offset + headerSize, end: end);
+  // 先比较再相加，避免 offset + size 在 64 位整数上回绕。
+  if (size > limit - offset) {
+    return (type: type, contentStart: offset + headerSize, end: limit);
+  }
+  return (type: type, contentStart: offset + headerSize, end: offset + size);
 }
 
 bool _looksLikeBoxAt(Uint8List bytes, int offset) {
   final limit = bytes.length;
-  if (offset < 0 || offset + 8 > limit) {
+  if (offset < 0 || limit - offset < 8) {
     return false;
   }
   for (var i = 4; i < 8; i++) {
@@ -1067,15 +1129,18 @@ bool _looksLikeBoxAt(Uint8List bytes, int offset) {
     return true;
   }
   if (size == 1) {
-    if (offset + 16 > limit) {
+    if (limit - offset < 16) {
       return false;
     }
-    final large =
-        (_readUint32BE(bytes, offset + 8) << 32) |
-        _readUint32BE(bytes, offset + 12);
-    return large >= 16 && offset + large <= limit;
+    final high = _readUint32BE(bytes, offset + 8);
+    final low = _readUint32BE(bytes, offset + 12);
+    if (high > 0x7FFFFFFF) {
+      return false;
+    }
+    final large = (high << 32) | low;
+    return large >= 16 && large <= limit - offset;
   }
-  return size >= 8 && offset + size <= limit;
+  return size >= 8 && size <= limit - offset;
 }
 
 MusicTags? _parseMp4Moov(Uint8List moov) {
@@ -1260,8 +1325,8 @@ class _TagAccumulator {
   String? album;
   int? trackNumber;
   int? year;
-  final List<String> artists = <String>[];
-  final List<String> albumArtists = <String>[];
+  final Set<String> artists = <String>{};
+  final Set<String> albumArtists = <String>{};
   Uint8List? _firstPictureData;
   String? _firstPictureMime;
   Uint8List? _frontPictureData;
@@ -1374,10 +1439,10 @@ class _TagAccumulator {
     return tags.isEmpty ? null : tags;
   }
 
-  static void _appendUnique(Iterable<String> values, List<String> target) {
+  static void _appendUnique(Iterable<String> values, Set<String> target) {
     for (final raw in values) {
       final value = _cleanText(raw);
-      if (value != null && !target.contains(value)) {
+      if (value != null) {
         target.add(value);
       }
     }

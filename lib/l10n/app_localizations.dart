@@ -135,8 +135,7 @@ class AppLocalizations {
   String get actionBack => lookup('actionBack');
   String get musicLibraryImportLabel => lookup('musicLibraryImportLabel');
   String get musicLibraryImportConfirm => lookup('musicLibraryImportConfirm');
-  String get musicLibraryAudioTypeLabel =>
-      lookup('musicLibraryAudioTypeLabel');
+  String get musicLibraryAudioTypeLabel => lookup('musicLibraryAudioTypeLabel');
   String get musicLibraryEmptyNotice => lookup('musicLibraryEmptyNotice');
   String get musicLibraryRetry => lookup('musicLibraryRetry');
   String musicLibraryUnavailable(String error) =>

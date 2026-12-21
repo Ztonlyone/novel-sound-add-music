@@ -1,13 +1,14 @@
 name: Music verify
 
-# Fork-only gate for the local-music module: analyze the Dart tree without
-# building APKs or touching release signing. Mirrors the dart-gate setup in
-# android-apk.yml (same Flutter version and lockfile enforcement).
+# Fork-only gate for the local-music module: analyze and test the Dart tree
+# without building APKs or touching release signing. Mirrors the dart-gate
+# setup in android-apk.yml (same Flutter version and lockfile enforcement).
 on:
   push:
     branches: [feat/music]
     paths:
       - 'lib/**'
+      - 'test/**'
       - 'pubspec.yaml'
       - 'pubspec.lock'
       - 'analysis_options.yaml'
@@ -60,3 +61,30 @@ jobs:
                   print(f'::{command} file={path},line={line},col={col}::{message} [{code}]')
           PY
           exit $status
+
+      # 显式列举音乐模块及其影响的设置/本地化测试，避免误跑全量或漏跑新增用例。
+      # test/fixtures/music/ 的音频样本已提交且由 .gitattributes 标记为二进制，
+      # checkout 不会改写换行；store 测试中的 Windows 专用用例在 Linux 上按预期 skip。
+      - name: Test music module
+        run: |
+          set -euo pipefail
+          tests=(
+            test/music_entry_points_test.dart
+            test/music_library_store_test.dart
+            test/music_library_page_test.dart
+            test/music_metadata_test.dart
+            test/music_metadata_fixtures_test.dart
+            test/music_player_test.dart
+            test/music_page_theme_test.dart
+            test/music_cover_ui_test.dart
+            test/settings_home_reorg_visual_test.dart
+            test/classic_profile_settings_ui_test.dart
+            test/settings_visual_alignment_test.dart
+            test/app_localization_test.dart
+            test/app_localizations_test.dart
+          )
+          # 清单中的文件缺失时直接失败，防止路径拼写错误悄悄漏测。
+          for f in "${tests[@]}"; do
+            test -f "$f" || { echo "::error::Missing test file: $f"; exit 1; }
+          done
+          flutter test --no-pub --concurrency=1 --timeout 60s --reporter compact "${tests[@]}"

@@ -70,10 +70,7 @@ void main() {
       expect(tags.pictureData!.sublist(0, 3), [0xFF, 0xD8, 0xFF]);
       expect(tags.pictureData, coverJpeg);
 
-      _expectSameTags(
-        tags,
-        parseMusicTags(_fixtureBytes('id3v23_utf16.mp3')),
-      );
+      _expectSameTags(tags, parseMusicTags(_fixtureBytes('id3v23_utf16.mp3')));
     });
   });
 

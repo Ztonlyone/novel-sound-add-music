@@ -107,6 +107,11 @@ android {
             useLegacyPackaging = true
             // Keep the pinned core byte-for-byte identical to prebuilt/core.
             keepDebugSymbols += "**/libfqapi_core.so"
+            // Plugins drag in x86/x86_64 slices that have no libflutter and no
+            // libfqapi_core; on an x86_64 emulator with ARM translation their
+            // presence makes the package pick x86_64 and crash. Only the ARM
+            // ABIs (which both ship a complete core) are packaged.
+            excludes += listOf("lib/x86/**", "lib/x86_64/**")
         }
     }
 

@@ -5,6 +5,44 @@
 
 ---
 
+## 2026-12-21（晚）审查修复全部落地 + 模拟器端到端验证通过
+
+### 结论 / 决策
+
+- 凌晨记录的三类审查问题（player 13 / store 7 / metadata 5）已全部修复并补测试；新增封面缩略图 UI、恢复页面 widget 测试、CI 增加测试步骤。
+- APK ABI 问题解决：`android/app/build.gradle.kts` 的 `packaging.jniLibs.excludes` 排除 `lib/x86/**`、`lib/x86_64/**` 后，x86_64 模拟器正确选 `arm64-v8a` 走 ARM 转译启动（primaryCpuAbi=arm64-v8a）。
+- 新 APK 在 `emulator-5556` 上完成全流程复验：导入、播放、通知、暂停/恢复、末曲回零重播、远程 previous、强杀恢复、删除当前曲全部通过；旧包上的状态反相 / 末曲卡死 / 远程 UI 不同步均不再复现。
+- 最终 APK：`build/app/outputs/flutter-apk/app-debug.apk`（108,797,005 B，sha1 `01b08002e590d4c92b1fdeaa51e70adb4c3668aa`，arm64-v8a + armeabi-v7a，本地镜像构建 26.6s）。
+
+### 完成
+
+1. 播放器 `lib/services/music_player.dart`（13 条）：末曲 completed → seek(0)+暂停+保存、`_completedHandled` 复位、`resume` 完成态先 seek 0；恢复 `startMs` 超界归零；create/play 失败释放失效 player 可重试、成功清 `_error`；远程动作补 `play`/`pause`/`interruptionPause`/`interruptionResume`；`stop()` 仅 owner 时停前景通知/清 handler，释放 player、停 10s timer、保存 position=0；`seek()` 防抖落盘+刷通知；`playing`/`duration` 事件刷新 `_syncForeground`（修复首次通知暂停态/00:00）；`playing` getter 统一为 `playWhenReady`；切歌/自动 next 成功后立即落盘；`restore` 按 track id 重映射索引；`stopIfTrack` 移除队列项（当前曲停止并保存删后队列）；catch generation 保护。新增 `MusicPlayer.forTesting()`。`test/music_player_test.dart` 3→12 项。
+2. 解析器 `lib/services/music_metadata.dart`（5 条）：去重改保序 Set（消除 O(n²)）、`_decodeUtf16` 用 Uint16List、ID3v2.4 非 synchsafe 帧大小保守回退、MP4 64 位盒溢出防护、FLAC 超预算跳块继续；`_buildMp4` 的 `moovAfterMdat` 语义修正 + 真实文件 moov-after-mdat 测试。`test/music_metadata_test.dart` +5 回归（2 万值性能、v2.4、MP4 畸形、FLAC 大块、真实文件）。
+3. 存储层 `lib/services/music_library_store.dart`（7 条）：导入失败清理 target/cover；`remove` 先文件后记录、音频路径必须位于音乐目录、删除失败保留记录并抛出、box 不可用抛 StateError 不动文件；`_musicDirectory` 失败不缓存；`_asInt` 兼容损坏数值；`importSources` Future 链互斥。`test/music_library_store_test.dart` 23→31 项（Windows 只读文件用例在非 Windows skip）。
+4. 封面 UI `lib/pages/music_library_page.dart`：列表 44x44 圆角缩略图（cacheWidth 96，errorBuilder 回退原 Icon）、播放条 40x40 封面；新增 `test/music_cover_ui_test.dart` 2 项。
+5. 页面 widget 测试 `test/music_library_page_test.dart` 抢救：根因是 fake-async zone 触发 Hive 写入卡死写锁、污染后续 setUp/tearDown；保留 6 个稳定用例（空态、列表、窄/宽屏不溢出、取消选择、重复导入提示、选择器失败），删 3 个（删除确认、导入写盘、已失效的错误态用例）。
+6. ABI 与构建：`android/app/build.gradle.kts` 加 `packaging.jniLibs.excludes += listOf("lib/x86/**", "lib/x86_64/**")`（不加 abiFilters）。
+7. CI：`.github/workflows/music-verify.yml` 新增 `Test music module` 步骤（显式 13 个测试文件：8 个 music + 5 个设置/本地化，`--concurrency=1 --timeout 60s --reporter compact`，缺文件即报错），push paths 增加 `test/**`。
+8. 格式：`lib/l10n/app_localizations.dart` 一处格式化；`scripts/format_all.sh --check --since fe079271` 通过（20 files, 0 changed）。
+
+### 验证结果
+
+- `flutter analyze --no-pub`：No issues found。
+- 音乐模块 8 文件 **92 passed**：store 31 / metadata 27 / fixtures 7 / entry 3 / player 12 / theme 4 / cover_ui 2 / library_page 6。
+- 存量相关 6 文件 **37 passed**：settings_home_reorg_visual 5 / classic_profile_settings_ui 5 / settings_visual_alignment 10 / app_localization 4 / app_localizations 2 / audio_download_store 11。
+- 模拟器旧包（5554，21:41–21:46）A–H 全流程通过，记录 4 个现象（3 个已在源码修复、新包复验通过）。
+- 模拟器最终包（5556，21:52–22:09）：SAF 多选导入（需先 `MEDIA_SCANNER_SCAN_FILE` 让 DocumentsUI Downloads 根可见）、播放状态同步 PLAYING(3)+通知动作「暂停」、暂停/恢复 position=5515 续播、末曲播完 PAUSED/position=0 再播从头开始、`dispatch previous` 会话+UI 同步切到测试歌曲A、强杀后恢复暂停在 00:02 并从 2351ms 续播、删除当前曲释放播放器+清通知+删文件，全部通过；logcat 无 FATAL。
+
+### 遗留 / 注意
+
+- 新模拟器 DocumentsUI 的 Downloads 根依赖媒体扫描：`adb push` 后要对每个文件发 `MEDIA_SCANNER_SCAN_FILE`（或走设备存储根目录）才显示（5556 亲历，5554 前一轮已扫描过）。
+- `dispatch next` 只在末曲结束态测过 no-op（预期），中途播放态未复测；列表行高亮未做语义断言。
+- 通知动作文案沿用上游听书字符串「上一章/下一章」，非功能问题。
+- 模拟器现状：5556 保留 1 首 测试歌曲A；5554 保留 2 首（测试歌曲C、plain tone）。
+- 后续功能候选：歌单/收藏、歌词、频谱/EQ、第 5 个底部 tab、导入大文件迁 DocumentPickerBridge 流式读取（当前 file_selector 整文件进内存，仅小文件安全）。
+
+---
+
 ## 2026-12-21（凌晨）并行收尾：测试补齐、元数据接入、首次 APK 构建与模拟器就绪
 
 ### 结论 / 决策

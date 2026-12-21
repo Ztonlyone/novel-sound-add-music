@@ -281,9 +281,9 @@ Uint8List _buildMp4({
   final mdat = _mp4Box('mdat', mdatAudio);
   return Uint8List.fromList([
     ...ftyp,
-    if (hasMdat && !moovAfterMdat) ...mdat,
-    ...moov,
     if (hasMdat && moovAfterMdat) ...mdat,
+    ...moov,
+    if (hasMdat && !moovAfterMdat) ...mdat,
   ]);
 }
 
@@ -447,6 +447,24 @@ void main() {
       expect(otherTags!.pictureData, other);
       expect(otherTags.pictureMime, 'image/png');
     });
+
+    test('deduplicates 20000 distinct NUL-separated values in linear time', () {
+      final prefix = '标签前缀' * 5;
+      final unique = [for (var i = 0; i < 20000; i++) '$prefix$i'];
+      final values = [...unique, ...unique.take(500)];
+      final tag = _buildId3v2(
+        bodyParts: [
+          _id3Frame(
+            'TPE1',
+            _id3TextPayload(values.join('\u0000'), encoding: 3),
+          ),
+        ],
+      );
+
+      final tags = parseMusicTags(tag);
+      expect(tags, isNotNull);
+      expect(tags!.artist, unique.join(' / '));
+    }, timeout: const Timeout(Duration(seconds: 5)));
   });
 
   group('ID3v2.2', () {
@@ -605,6 +623,38 @@ void main() {
       expect(globalTags, isNotNull);
       expect(globalTags!.pictureData, cover);
     });
+
+    test(
+      'falls back to big-endian frame size when synchsafe boundary fails',
+      () {
+        final titleText = 'z' * 299;
+        final tit2Payload = <int>[3, ...ascii.encode(titleText)];
+        expect(tit2Payload.length, 300);
+        final tag = _buildId3v2(
+          version: 4,
+          bodyParts: [
+            // 声明 32 位大端大小 300（四字节均 < 0x80，按 synchsafe 会解出 172）。
+            [...latin1.encode('TIT2'), ..._u32be(300), 0, 0, ...tit2Payload],
+            _id3Frame(
+              'TPE1',
+              _id3TextPayload('大端回退歌手', encoding: 3),
+              version: 4,
+            ),
+            _id3Frame(
+              'TALB',
+              _id3TextPayload('大端回退专辑', encoding: 3),
+              version: 4,
+            ),
+          ],
+        );
+
+        final tags = parseMusicTags(tag);
+        expect(tags, isNotNull);
+        expect(tags!.title, titleText);
+        expect(tags.artist, '大端回退歌手');
+        expect(tags.album, '大端回退专辑');
+      },
+    );
   });
 
   group('ID3v1', () {
@@ -945,6 +995,64 @@ void main() {
       expect(parseMusicTags(badV24), isNull);
     });
 
+    test('malformed 64-bit MP4 box sizes stop safely without overflow', () {
+      final ftyp = _mp4Box('ftyp', [...ascii.encode('M4A '), 0, 0, 0, 0]);
+      final hdlr = _mp4Box('hdlr', List<int>.filled(24, 0));
+      final meta = _mp4Box('meta', [
+        0,
+        0,
+        0,
+        0,
+        ...hdlr,
+        ..._mp4Box('ilst', [
+          ..._mp4Item('\u00A9nam', [_mp4Data(1, utf8.encode('不该被读到'))]),
+        ]),
+      ]);
+      final moov = _mp4Box('moov', _mp4Box('udta', meta));
+
+      // 64 位大小最高位为 1，超出 63 位正整数范围。
+      final hugeInvalid = <int>[
+        ..._u32be(1),
+        ...latin1.encode('free'),
+        ..._u32be(0x80000000),
+        ..._u32be(0),
+      ];
+      final withHugeInvalid = Uint8List.fromList([
+        ...ftyp,
+        ...hugeInvalid,
+        ...moov,
+      ]);
+      expect(() => parseMusicTags(withHugeInvalid), returnsNormally);
+      expect(parseMusicTags(withHugeInvalid), isNull);
+
+      // 声明大小接近 2^63-1，offset + size 在 64 位有符号整数上会回绕成负数。
+      final hugeMoov = <int>[
+        ..._u32be(1),
+        ...latin1.encode('moov'),
+        ..._u32be(0x7FFFFFFF),
+        ..._u32be(0xFFFFFFF0),
+        ...moov,
+      ];
+      final withHugeMoov = Uint8List.fromList([...ftyp, ...hugeMoov]);
+      expect(() => parseMusicTags(withHugeMoov), returnsNormally);
+      expect(parseMusicTags(withHugeMoov), isNull);
+
+      // 声明越界的普通盒之后不再继续扫描。
+      final overlongFree = <int>[
+        ..._u32be(1),
+        ...latin1.encode('free'),
+        ..._u32be(0),
+        ..._u32be(0x1000),
+      ];
+      final withOverlongFree = Uint8List.fromList([
+        ...ftyp,
+        ...overlongFree,
+        ...moov,
+      ]);
+      expect(() => parseMusicTags(withOverlongFree), returnsNormally);
+      expect(parseMusicTags(withOverlongFree), isNull);
+    });
+
     test('random bytes and damaged magic headers never throw', () {
       final random = Random(20261220);
       Uint8List randomBytes(int length) => Uint8List.fromList([
@@ -1077,6 +1185,63 @@ void main() {
       expect(mp4Tags.pictureData, cover);
       expect(mp4Tags.pictureMime, 'image/png');
     });
+
+    test('reads M4A with real ftyp -> mdat -> moov file order', () async {
+      final mp4 = _buildMp4(
+        ilst: [
+          ..._mp4Item('\u00A9nam', [_mp4Data(1, utf8.encode('后置 moov'))]),
+          ..._mp4Item('\u00A9ART', [_mp4Data(1, utf8.encode('后置 moov 歌手'))]),
+        ],
+        mdatAudio: List<int>.filled(64 * 1024, 0x33),
+        moovAfterMdat: true,
+      );
+      final text = latin1.decode(mp4);
+      final mdatAt = text.indexOf('mdat');
+      final moovAt = text.indexOf('moov');
+      expect(mdatAt, greaterThan(0));
+      expect(moovAt, greaterThan(mdatAt));
+
+      final file = await writeFixture('moov_after_mdat.m4a', mp4);
+      final tags = await readMusicTags(file.path);
+      expect(tags, isNotNull);
+      expect(tags!.title, '后置 moov');
+      expect(tags.artist, '后置 moov 歌手');
+    });
+
+    test(
+      'skips over-budget FLAC PICTURE block and reads later VORBIS_COMMENT',
+      () async {
+        // 两个 10MiB 的 PICTURE 块（单块上限 24 位）；第一个读完只剩 6MiB
+        // 预算，第二个应被跳过而不是终止扫描。
+        const pictureSize = 10 * 1024 * 1024;
+        final path = '${tempDir.path}${Platform.pathSeparator}big_picture.flac';
+        final comment = _vorbisComment(['TITLE=大图后的标题', 'ARTIST=大图后的歌手']);
+        final pictureHeader = [
+          0x06,
+          (pictureSize >> 16) & 0xFF,
+          (pictureSize >> 8) & 0xFF,
+          pictureSize & 0xFF,
+        ];
+        final handle = await File(path).open(mode: FileMode.write);
+        try {
+          await handle.writeFrom(ascii.encode('fLaC'));
+          await handle.writeFrom(pictureHeader);
+          // 跳过第一张 10MiB 图片数据，紧接第二个 PICTURE 块头。
+          await handle.setPosition(8 + pictureSize);
+          await handle.writeFrom(pictureHeader);
+          // 跳过第二张 10MiB 图片数据，后面写入 VORBIS_COMMENT 块。
+          await handle.setPosition(8 + pictureSize * 2 + 4);
+          await handle.writeFrom(_flacBlock(4, comment, last: true));
+        } finally {
+          await handle.close();
+        }
+
+        final tags = await readMusicTags(path);
+        expect(tags, isNotNull);
+        expect(tags!.title, '大图后的标题');
+        expect(tags.artist, '大图后的歌手');
+      },
+    );
 
     test(
       'reads standalone ID3v1 and handles huge declared tag sizes',

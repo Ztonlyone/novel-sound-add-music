@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
@@ -79,12 +80,19 @@ class MusicTrack {
       album: raw['album']?.toString() ?? '',
       filePath: filePath,
       sourceName: raw['sourceName']?.toString() ?? p.basename(filePath),
-      sizeBytes: (raw['sizeBytes'] as num?)?.toInt() ?? 0,
-      addedAt: (raw['addedAt'] as num?)?.toInt() ?? 0,
-      durationMs: (raw['durationMs'] as num?)?.toInt() ?? 0,
+      sizeBytes: _asInt(raw['sizeBytes']),
+      addedAt: _asInt(raw['addedAt']),
+      durationMs: _asInt(raw['durationMs']),
       coverPath: raw['coverPath']?.toString() ?? '',
     );
   }
+}
+
+/// 容错整数解析：损坏字段（字符串数字、bool、NaN/Infinity 等）回退到 0，
+/// 不让 TypeError/UnsupportedError 拖垮整条记录或播放状态。
+int _asInt(Object? value) {
+  if (value is num && value.isFinite) return value.toInt();
+  return 0;
 }
 
 /// A picked file waiting to be copied into the private music directory.
@@ -135,6 +143,7 @@ class MusicLibraryStore {
   final Future<Directory> Function()? _dirResolver;
   Box<dynamic>? _box;
   Future<Directory>? _directoryFuture;
+  Future<void> _importTail = Future<void>.value();
   final Random _random = Random();
 
   /// Bumped after every mutation so pages can rebuild without polling.
@@ -179,17 +188,49 @@ class MusicLibraryStore {
     return MusicTrack.fromMap(box.get('$_keyPrefix$id'));
   }
 
-  Future<Directory> _musicDirectory() => _directoryFuture ??= () async {
+  Future<Directory> _musicDirectory() async {
+    final cached = _directoryFuture;
+    if (cached != null) return cached;
+    final future = _resolveMusicDirectory();
+    _directoryFuture = future;
+    try {
+      return await future;
+    } catch (_) {
+      // 不缓存失败的 Future：下次调用可重新解析/创建目录。
+      if (identical(_directoryFuture, future)) _directoryFuture = null;
+      rethrow;
+    }
+  }
+
+  Future<Directory> _resolveMusicDirectory() async {
     final root =
         await (_dirResolver?.call() ?? getApplicationSupportDirectory());
     final dir = Directory(p.join(root.path, _directoryName));
     if (!await dir.exists()) await dir.create(recursive: true);
     return dir;
-  }();
+  }
 
   /// Copies picked files into the private music directory. Files already
-  /// imported (same name and size) are skipped.
+  /// imported (same name and size) are skipped. Concurrent calls are
+  /// serialized so the same file cannot be imported twice in parallel.
   Future<({int imported, int skipped})> importSources(
+    List<MusicImportSource> sources, {
+    void Function(int done, int total)? onProgress,
+  }) {
+    final previous = _importTail;
+    final release = Completer<void>();
+    _importTail = release.future;
+    return () async {
+      await previous;
+      try {
+        return await _importSourcesSerial(sources, onProgress: onProgress);
+      } finally {
+        release.complete();
+      }
+    }();
+  }
+
+  Future<({int imported, int skipped})> _importSourcesSerial(
     List<MusicImportSource> sources, {
     void Function(int done, int total)? onProgress,
   }) async {
@@ -198,11 +239,13 @@ class MusicLibraryStore {
     final known = <String>{
       for (final track in tracks()) '${track.sourceName}|${track.sizeBytes}',
     };
-    final directory = await _musicDirectory();
+    var directory = await _musicDirectory();
     var imported = 0;
     var skipped = 0;
     for (var i = 0; i < sources.length; i++) {
       final source = sources[i];
+      File? target;
+      var coverPath = '';
       try {
         final file = File(source.path);
         if (!await file.exists()) {
@@ -214,7 +257,7 @@ class MusicLibraryStore {
           } else {
             final id = _newId();
             final extension = p.extension(source.name).toLowerCase();
-            final target = File(p.join(directory.path, '$id$extension'));
+            target = File(p.join(directory.path, '$id$extension'));
             await file.copy(target.path);
             // 从已落盘的副本解析标签：元数据与库里实际保留的字节一致；
             // 解析永不抛出（readMusicTags 契约），仍兜底避免拖垮导入。
@@ -230,7 +273,7 @@ class MusicLibraryStore {
                 : _titleFromName(source.name);
             final artist = tags?.artist?.trim() ?? '';
             final album = tags?.album?.trim() ?? '';
-            final coverPath = tags != null && tags.hasPicture
+            coverPath = tags != null && tags.hasPicture
                 ? await _writeCover(id, tags, directory)
                 : '';
             final track = MusicTrack(
@@ -250,12 +293,42 @@ class MusicLibraryStore {
         }
       } catch (error) {
         AppLog.w('music', '导入失败 ${source.name}: $error');
+        // 任一步失败都清理本次已落盘的音频与封面，不留半截/孤儿文件；
+        // 只删本次新建的 target，不碰旧记录的文件。
+        await _cleanupImportArtifacts(target, coverPath);
+        if (error is FileSystemException) {
+          // 目录可能被外部删除：重置缓存，后续来源可重建目录。
+          _directoryFuture = null;
+          try {
+            directory = await _musicDirectory();
+          } catch (rebuildError) {
+            AppLog.w('music', '重建音乐目录失败: $rebuildError');
+          }
+        }
         skipped++;
       }
       onProgress?.call(i + 1, sources.length);
     }
     if (imported > 0) changes.value++;
     return (imported: imported, skipped: skipped);
+  }
+
+  Future<void> _cleanupImportArtifacts(File? target, String coverPath) async {
+    if (target != null) {
+      try {
+        if (await target.exists()) await target.delete();
+      } catch (error) {
+        AppLog.w('music', '清理导入音频失败 ${target.path}: $error');
+      }
+    }
+    if (coverPath.isNotEmpty) {
+      try {
+        final cover = File(coverPath);
+        if (await cover.exists()) await cover.delete();
+      } catch (error) {
+        AppLog.w('music', '清理导入封面失败 $coverPath: $error');
+      }
+    }
   }
 
   /// 把封面字节写到 `<music>/covers/<id>.<ext>`；任何失败只记日志并返回 `''`。
@@ -343,13 +416,36 @@ class MusicLibraryStore {
 
   Future<void> remove(MusicTrack track) async {
     final box = await _ready();
-    if (box != null) await box.delete('$_keyPrefix${track.id}');
-    try {
-      final file = File(track.filePath);
-      if (await file.exists()) await file.delete();
-    } catch (error) {
-      AppLog.w('music', '删除文件失败 ${track.filePath}: $error');
+    if (box == null) throw StateError('音乐库存储不可用');
+    final directory = await _musicDirectory();
+    final filePath = track.filePath;
+    if (!p.isAbsolute(filePath) ||
+        !_isWithinDirectory(directory.path, filePath)) {
+      // 与封面一样防越界：只记录与跳过，不删音乐目录之外的文件。
+      AppLog.w('music', '忽略越界的音频路径 $filePath');
+    } else {
+      final file = File(filePath);
+      try {
+        if (await file.exists()) await file.delete();
+      } on FileSystemException catch (error) {
+        _directoryFuture = null;
+        bool stillExists;
+        try {
+          stillExists = await file.exists();
+        } catch (_) {
+          stillExists = true;
+        }
+        if (stillExists) {
+          // 文件仍在但删除失败：保留记录并向上抛，避免静默丢记录。
+          AppLog.w('music', '删除文件失败 $filePath: $error');
+          rethrow;
+        }
+        // 与 exists 之间的竞争：文件已被挪走，视为原本不存在，继续删记录。
+        AppLog.w('music', '删除文件时文件已不存在 $filePath: $error');
+      }
     }
+    // 先删文件再删记录：文件删除失败时记录仍保留。
+    await box.delete('$_keyPrefix${track.id}');
     if (track.coverPath.isNotEmpty) await _deleteCover(track.coverPath);
     changes.value++;
   }
@@ -363,15 +459,8 @@ class MusicLibraryStore {
         return;
       }
       final directory = await _musicDirectory();
-      var coversRoot = p.normalize(
-        p.join(directory.path, _coversDirectoryName),
-      );
-      var candidate = p.normalize(coverPath);
-      if (Platform.isWindows) {
-        coversRoot = coversRoot.toLowerCase();
-        candidate = candidate.toLowerCase();
-      }
-      if (!p.isWithin(coversRoot, candidate)) {
+      final coversRoot = p.join(directory.path, _coversDirectoryName);
+      if (!_isWithinDirectory(coversRoot, coverPath)) {
         AppLog.w('music', '忽略越界的封面路径 $coverPath');
         return;
       }
@@ -380,6 +469,19 @@ class MusicLibraryStore {
     } catch (error) {
       AppLog.w('music', '删除封面失败 $coverPath: $error');
     }
+  }
+
+  /// `candidate` 是否位于 `root` 目录之内（相对路径不算）。
+  /// Windows 下先统一小写，避免盘符/目录大小写差异导致误判。
+  static bool _isWithinDirectory(String root, String candidate) {
+    if (!p.isAbsolute(candidate)) return false;
+    var rootPath = p.normalize(root);
+    var candidatePath = p.normalize(candidate);
+    if (Platform.isWindows) {
+      rootPath = rootPath.toLowerCase();
+      candidatePath = candidatePath.toLowerCase();
+    }
+    return p.isWithin(rootPath, candidatePath);
   }
 
   /// Playback reports the real duration once the decoder knows it.
@@ -405,8 +507,8 @@ class MusicLibraryStore {
         if (ids is List)
           for (final id in ids) id.toString(),
       ],
-      index: (raw['index'] as num?)?.toInt() ?? 0,
-      positionMs: (raw['positionMs'] as num?)?.toInt() ?? 0,
+      index: _asInt(raw['index']),
+      positionMs: _asInt(raw['positionMs']),
     );
   }
 

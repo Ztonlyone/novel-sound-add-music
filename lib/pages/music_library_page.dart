@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
@@ -258,12 +259,11 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
             padding: const EdgeInsets.fromLTRB(16, 10, 8, 10),
             child: Row(
               children: [
-                Icon(
-                  active && _player.playing
-                      ? LucideIcons.audio_lines
-                      : LucideIcons.headphones,
-                  size: 20,
-                  color: active ? palette.accentFill : palette.muted,
+                _TrackLeading(
+                  coverPath: track.coverPath,
+                  active: active,
+                  playing: _player.playing,
+                  palette: palette,
                 ),
                 const SizedBox(width: 14),
                 Expanded(
@@ -277,7 +277,9 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
                         style: TextStyle(
                           fontSize: 15,
                           height: 1.3,
-                          fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+                          fontWeight: active
+                              ? FontWeight.w600
+                              : FontWeight.w400,
                           color: active ? palette.accentFill : palette.ink,
                         ),
                       ),
@@ -350,6 +352,19 @@ class _MusicPlayerBar extends StatelessWidget {
             children: [
               Row(
                 children: [
+                  if (track.coverPath.isNotEmpty) ...[
+                    _CoverThumb(
+                      coverPath: track.coverPath,
+                      size: 40,
+                      cacheWidth: 88,
+                      fallback: Icon(
+                        LucideIcons.audio_lines,
+                        size: 18,
+                        color: palette.muted,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                  ],
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -437,6 +452,70 @@ class _MusicPlayerBar extends StatelessWidget {
       ),
     );
   }
+}
+
+class _TrackLeading extends StatelessWidget {
+  const _TrackLeading({
+    required this.coverPath,
+    required this.active,
+    required this.playing,
+    required this.palette,
+  });
+
+  final String coverPath;
+  final bool active;
+  final bool playing;
+  final HomePalette palette;
+
+  @override
+  Widget build(BuildContext context) {
+    final icon = Icon(
+      active && playing ? LucideIcons.audio_lines : LucideIcons.headphones,
+      size: 20,
+      color: active ? palette.accentFill : palette.muted,
+    );
+    if (coverPath.isEmpty) return icon;
+    return _CoverThumb(
+      coverPath: coverPath,
+      size: 44,
+      cacheWidth: 96,
+      fallback: icon,
+    );
+  }
+}
+
+/// 曲目封面缩略图；文件缺失或损坏时由 [errorBuilder] 回退到 [fallback]，
+/// 不在构建期同步检查文件存在性。
+class _CoverThumb extends StatelessWidget {
+  const _CoverThumb({
+    required this.coverPath,
+    required this.size,
+    required this.cacheWidth,
+    required this.fallback,
+  });
+
+  final String coverPath;
+  final double size;
+  final int cacheWidth;
+  final Widget fallback;
+
+  @override
+  Widget build(BuildContext context) => ClipRRect(
+    borderRadius: BorderRadius.circular(6),
+    child: SizedBox(
+      width: size,
+      height: size,
+      child: Image.file(
+        File(coverPath),
+        width: size,
+        height: size,
+        fit: BoxFit.cover,
+        cacheWidth: cacheWidth,
+        gaplessPlayback: true,
+        errorBuilder: (_, _, _) => Center(child: fallback),
+      ),
+    ),
+  );
 }
 
 class _MusicNotice extends StatelessWidget {

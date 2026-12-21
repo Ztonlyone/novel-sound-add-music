@@ -17,6 +17,10 @@ class MusicPlayer extends ChangeNotifier {
 
   static final MusicPlayer instance = MusicPlayer._();
 
+  /// Creates an isolated player for tests; the app uses [instance].
+  @visibleForTesting
+  factory MusicPlayer.forTesting() => MusicPlayer._();
+
   final String _owner = NativePlayer.allocateRemoteOwner();
 
   NativePlayer? _player;
@@ -26,8 +30,11 @@ class MusicPlayer extends ChangeNotifier {
   int _lastPositionSecond = -1;
   bool _completedHandled = false;
   bool _restored = false;
+  bool _playingSynced = false;
+  bool _durationSynced = false;
   Duration _pendingPosition = Duration.zero;
   Timer? _stateTimer;
+  Timer? _seekSaveTimer;
   Object? _error;
   final List<StreamSubscription<dynamic>> _subscriptions =
       <StreamSubscription<dynamic>>[];
@@ -36,7 +43,10 @@ class MusicPlayer extends ChangeNotifier {
   MusicTrack? get current =>
       _index >= 0 && _index < _queue.length ? _queue[_index] : null;
   Object? get error => _error;
-  bool get playing => _player?.playing ?? false;
+
+  /// Playback intent follows `playWhenReady` so the UI, [toggle] and the media
+  /// notification agree even while the player is buffering.
+  bool get playing => _player?.playWhenReady ?? false;
   bool get hasPrevious => _index > 0;
   bool get hasNext => _index >= 0 && _index + 1 < _queue.length;
   Duration get position => _player?.position ?? _pendingPosition;
@@ -65,13 +75,23 @@ class MusicPlayer extends ChangeNotifier {
     final byId = <String, MusicTrack>{
       for (final track in MusicLibraryStore.instance.tracks()) track.id: track,
     };
-    final queue = <MusicTrack>[
-      for (final id in state.queueIds) ?byId[id],
-    ];
+    final queue = <MusicTrack>[for (final id in state.queueIds) ?byId[id]];
     if (queue.isEmpty) return;
     _queue = List<MusicTrack>.unmodifiable(queue);
-    _index = state.index.clamp(0, queue.length - 1);
-    _pendingPosition = Duration(milliseconds: state.positionMs);
+    // Re-locate the saved track by id: ids that no longer exist were filtered
+    // out, so the stored numeric index may point at a different track.
+    final savedId = state.index >= 0 && state.index < state.queueIds.length
+        ? state.queueIds[state.index]
+        : null;
+    var mapped = savedId == null
+        ? -1
+        : queue.indexWhere((track) => track.id == savedId);
+    if (mapped < 0) mapped = state.index.clamp(0, queue.length - 1);
+    _index = mapped;
+    _pendingPosition = Duration(
+      milliseconds: state.positionMs < 0 ? 0 : state.positionMs,
+    );
+    _completedHandled = false;
     notifyListeners();
   }
 
@@ -80,7 +100,7 @@ class MusicPlayer extends ChangeNotifier {
     if (player == null) {
       if (_queue.isNotEmpty) {
         await _load(
-          _index >= 0 ? _index : 0,
+          _index >= 0 && _index < _queue.length ? _index : 0,
           startMs: _pendingPosition.inMilliseconds,
         );
       }
@@ -96,20 +116,50 @@ class MusicPlayer extends ChangeNotifier {
   Future<void> resume() async {
     final player = _player;
     if (player == null) return;
+    final generation = _generation;
     try {
+      final knownDuration = duration;
+      final atEnd =
+          _completedHandled ||
+          player.completed ||
+          (knownDuration > Duration.zero &&
+              position >= knownDuration - const Duration(milliseconds: 500));
+      if (atEnd) {
+        await player.seek(Duration.zero);
+        if (generation != _generation) return;
+        _pendingPosition = Duration.zero;
+        _lastPositionSecond = -1;
+      }
+      _completedHandled = false;
       await player.play();
+      if (generation != _generation) return;
+      _error = null;
       _installRemoteHandler();
       _startStateTimer();
       await _syncForeground();
     } catch (error) {
+      if (generation != _generation) return;
       _error = error;
       AppLog.w('music', '继续播放失败: $error');
+      if (player.position > Duration.zero) {
+        _pendingPosition = player.position;
+      }
+      await _releasePlayer();
     }
+    if (generation != _generation) return;
     notifyListeners();
   }
 
   Future<void> pause() async {
-    await _player?.pause();
+    final player = _player;
+    if (player != null) {
+      try {
+        await player.pause();
+      } catch (error) {
+        _error = error;
+        AppLog.w('music', '暂停失败: $error');
+      }
+    }
     await _saveState();
     await _syncForeground();
     notifyListeners();
@@ -126,22 +176,61 @@ class MusicPlayer extends ChangeNotifier {
   }
 
   Future<void> seek(Duration position) async {
-    await _player?.seek(position);
+    final target = position < Duration.zero ? Duration.zero : position;
+    final player = _player;
+    if (player == null) {
+      _pendingPosition = target;
+      notifyListeners();
+      return;
+    }
+    final generation = _generation;
+    try {
+      await player.seek(target);
+    } catch (error) {
+      if (generation != _generation) return;
+      _error = error;
+      AppLog.w('music', '跳转失败: $error');
+      notifyListeners();
+      return;
+    }
+    if (generation != _generation) return;
+    _pendingPosition = target;
+    _completedHandled = false;
     notifyListeners();
+    _scheduleSeekPersist(generation);
   }
 
   Future<void> stop() async {
-    await _player?.pause();
+    await _haltPlayer();
     await _saveState();
-    await _player?.seek(Duration.zero);
-    await NativePlayer.stopListenForeground(owner: _owner);
-    NativePlayer.clearRemoteCommandHandler(owner: _owner);
     notifyListeners();
   }
 
   /// Releases the audio session when the current track is deleted.
   Future<void> stopIfTrack(String id) async {
-    if (current?.id == id) await stop();
+    final index = _queue.indexWhere((track) => track.id == id);
+    if (index < 0) return;
+    if (current?.id == id) {
+      await _haltPlayer();
+      _queue = List<MusicTrack>.unmodifiable([
+        for (final track in _queue)
+          if (track.id != id) track,
+      ]);
+      _index = -1;
+      _pendingPosition = Duration.zero;
+      _completedHandled = false;
+      notifyListeners();
+      await _saveState();
+      return;
+    }
+    _queue = List<MusicTrack>.unmodifiable([
+      for (final track in _queue)
+        if (track.id != id) track,
+    ]);
+    if (_index > index) _index -= 1;
+    if (_index >= _queue.length) _index = _queue.length - 1;
+    notifyListeners();
+    await _saveState();
   }
 
   Future<void> _load(int index, {int startMs = 0}) async {
@@ -149,11 +238,20 @@ class MusicPlayer extends ChangeNotifier {
     if (_player != null) await _saveState();
     final generation = ++_generation;
     final track = _queue[index];
+    if (startMs <= 0) {
+      startMs = 0;
+    } else if (track.durationMs > 0 && startMs >= track.durationMs - 1000) {
+      // A saved position at (or within one second of) the end would open the
+      // track already completed and never play.
+      startMs = 0;
+    }
     _index = index;
     _error = null;
     _completedHandled = false;
     _lastPositionSecond = -1;
-    _pendingPosition = Duration.zero;
+    _playingSynced = false;
+    _durationSynced = false;
+    _pendingPosition = Duration(milliseconds: startMs);
     notifyListeners();
 
     await _releasePlayer();
@@ -166,20 +264,24 @@ class MusicPlayer extends ChangeNotifier {
       await player.create(
         Uri.file(track.filePath).toString(),
         '',
-        startMs: startMs,
+        startMs: startMs > 0 ? startMs : null,
       );
-      if (generation != _generation) {
-        await player.dispose();
-        return;
-      }
+      if (generation != _generation) return;
       await player.play();
+      if (generation != _generation) return;
+      _error = null;
       _installRemoteHandler();
       _startStateTimer();
+      await _saveState();
+      if (generation != _generation) return;
       await _syncForeground();
     } catch (error) {
+      if (generation != _generation) return;
       _error = error;
       AppLog.w('music', '播放失败 ${track.title}: $error');
+      await _releasePlayer();
     }
+    if (generation != _generation) return;
     notifyListeners();
   }
 
@@ -187,7 +289,9 @@ class MusicPlayer extends ChangeNotifier {
     void add(Stream<dynamic> stream, void Function(dynamic event) handler) {
       _subscriptions.add(
         stream.listen((event) {
-          if (generation == _generation) handler(event);
+          if (generation == _generation && identical(_player, player)) {
+            handler(event);
+          }
         }),
       );
     }
@@ -198,7 +302,20 @@ class MusicPlayer extends ChangeNotifier {
       _lastPositionSecond = position.inSeconds;
       notifyListeners();
     });
-    add(player.playingStream, (_) => notifyListeners());
+    add(player.playingStream, (event) {
+      final value = event == true;
+      if (value) {
+        if (!_playingSynced) {
+          _playingSynced = true;
+          unawaited(_syncForeground());
+        }
+      } else if (_playingSynced) {
+        _playingSynced = false;
+        unawaited(_saveState());
+        unawaited(_syncForeground());
+      }
+      notifyListeners();
+    });
     add(player.durationStream, (event) {
       final track = current;
       final duration = event as Duration;
@@ -212,36 +329,100 @@ class MusicPlayer extends ChangeNotifier {
           ),
         );
       }
+      if (duration > Duration.zero && !_durationSynced) {
+        _durationSynced = true;
+        unawaited(_syncForeground());
+      }
       notifyListeners();
     });
     add(player.completedStream, (event) {
       if (event != true || _completedHandled) return;
       _completedHandled = true;
-      unawaited(_handleCompleted());
+      unawaited(_handleCompleted(generation));
     });
     add(player.errorStream, (event) {
       _error = event;
-      notifyListeners();
+      unawaited(_handlePlayerError(player, generation));
     });
   }
 
-  Future<void> _handleCompleted() async {
+  Future<void> _handleCompleted(int generation) async {
+    if (generation != _generation) return;
     if (hasNext) {
       await next();
       return;
     }
-    await _player?.pause();
+    final player = _player;
+    if (player == null) return;
+    try {
+      await player.pause();
+    } catch (error) {
+      if (generation == _generation) AppLog.w('music', '暂停失败: $error');
+    }
+    if (generation != _generation) return;
+    try {
+      await player.seek(Duration.zero);
+    } catch (error) {
+      if (generation == _generation) AppLog.w('music', '回到起点失败: $error');
+    }
+    if (generation != _generation) return;
+    _pendingPosition = Duration.zero;
+    _lastPositionSecond = -1;
     await _saveState();
+    if (generation != _generation) return;
     await _syncForeground();
     notifyListeners();
   }
 
+  Future<void> _handlePlayerError(NativePlayer player, int generation) async {
+    if (generation != _generation || !identical(_player, player)) return;
+    if (player.position > Duration.zero) {
+      _pendingPosition = player.position;
+    }
+    await _releasePlayer();
+    notifyListeners();
+  }
+
+  Future<void> _haltPlayer() async {
+    final player = _player;
+    if (player != null) {
+      try {
+        await player.pause();
+      } catch (error) {
+        AppLog.w('music', '暂停失败: $error');
+      }
+      try {
+        await player.seek(Duration.zero);
+      } catch (error) {
+        AppLog.w('music', '回到起点失败: $error');
+      }
+    }
+    _pendingPosition = Duration.zero;
+    _lastPositionSecond = -1;
+    _completedHandled = false;
+    await _releasePlayer();
+    // Only tear down the shared notification/session when this player still
+    // owns it; an audiobook or video may have taken it over in the meantime.
+    if (NativePlayer.ownsRemoteOwner(_owner)) {
+      await NativePlayer.stopListenForeground(owner: _owner);
+      NativePlayer.clearRemoteCommandHandler(owner: _owner);
+    }
+  }
+
   Future<void> _saveState() async {
-    if (_queue.isEmpty || _index < 0 || _index >= _queue.length) return;
+    if (_queue.isEmpty) {
+      await MusicLibraryStore.instance.savePlaybackState(
+        const MusicPlaybackState(queueIds: [], index: 0, positionMs: 0),
+      );
+      return;
+    }
+    final index = _index < 0
+        ? 0
+        : (_index >= _queue.length ? _queue.length - 1 : _index);
     await MusicLibraryStore.instance.savePlaybackState(
       MusicPlaybackState(
         queueIds: [for (final track in _queue) track.id],
-        index: _index,
+        index: index,
         positionMs: position.inMilliseconds,
       ),
     );
@@ -259,13 +440,22 @@ class MusicPlayer extends ChangeNotifier {
     _stateTimer = null;
   }
 
+  void _scheduleSeekPersist(int generation) {
+    _seekSaveTimer?.cancel();
+    _seekSaveTimer = Timer(const Duration(milliseconds: 150), () {
+      _seekSaveTimer = null;
+      if (generation != _generation) return;
+      unawaited(_saveState());
+      unawaited(_syncForeground());
+    });
+  }
+
   void _installRemoteHandler() {
     NativePlayer.setRemoteCommandHandler(
       owner: _owner,
       onAction: _handleRemoteAction,
-      onSeek: (positionMs) => unawaited(
-        _player?.seek(Duration(milliseconds: positionMs)) ?? Future<void>.value(),
-      ),
+      onSeek: (positionMs) =>
+          unawaited(seek(Duration(milliseconds: positionMs))),
       onBecomingNoisy: () => unawaited(pause()),
     );
     NativePlayer.claimRemoteOwner(_owner);
@@ -273,6 +463,12 @@ class MusicPlayer extends ChangeNotifier {
 
   void _handleRemoteAction(String action) {
     switch (action) {
+      case 'play':
+      case 'interruptionResume':
+        unawaited(resume());
+      case 'pause':
+      case 'interruptionPause':
+        unawaited(pause());
       case 'playPause':
         unawaited(toggle());
       case 'prev':
@@ -304,6 +500,8 @@ class MusicPlayer extends ChangeNotifier {
 
   Future<void> _releasePlayer() async {
     _stopStateTimer();
+    _seekSaveTimer?.cancel();
+    _seekSaveTimer = null;
     for (final subscription in _subscriptions) {
       await subscription.cancel();
     }
