@@ -14,7 +14,7 @@ import 'wenku/src/easy_glass.dart';
 import 'wenku/wenku_ui.dart';
 
 /// 主壳层底部导航：上游 Wenku8 `HomeShell` 的 `GlassDock` + `DockUnderlay`，
-/// 入口换成 fqapp 的首页 / 短剧 / 书架 / 我的。
+/// 入口换成 fqapp 的首页 / 短剧 / 书架 / 我的 / 音乐。
 class ShellDock extends StatelessWidget {
   const ShellDock({
     super.key,
@@ -60,6 +60,7 @@ class ShellDock extends StatelessWidget {
         symbol: ArchiveSymbol.shelf,
       ),
       GlassDockItem(CupertinoIcons.person_crop_circle, l10n.navMine),
+      GlassDockItem(CupertinoIcons.music_note, l10n.navMusic),
     ];
   }
 
@@ -142,6 +143,23 @@ class ShellDock extends StatelessWidget {
         !media.highContrast &&
         PerformanceScope.of(context).edgeBlur;
     final blur = GlassAppearance.of(context).blur;
+    final items = [
+      for (final (index, item) in _localizedItems(context).indexed)
+        if (showDrama || index != 1) item,
+    ];
+    // 五项时 360dp 窄屏放不下自然宽度（5 × 61.33 + 12 + 44 ≈ 363dp）：按
+    // 可用宽度收缩单项宽度；宽屏仍被 [DockLayout.itemWidth] 封顶保持不变。
+    // GlassDock 内部用同一公式推导 `_segmentWidth`，两者一致才点得准。
+    final available =
+        media.size.width -
+        (22 + media.padding.left) -
+        (22 + media.padding.right) -
+        DockLayout.horizontalInset * 2;
+    final itemWidth = available > 0
+        ? (available / items.length)
+              .clamp(48.0, DockLayout.itemWidth)
+              .toDouble()
+        : 48.0;
     return SizedBox(
       height: DockLayout.underlayExtentOf(context),
       child: Stack(
@@ -212,10 +230,8 @@ class ShellDock extends StatelessWidget {
                 reduceMotion: eink || usesSoftwareGpuRendering,
                 onSelected: _selectDisplayIndex,
                 onReselected: _selectDisplayIndex,
-                items: [
-                  for (final (index, item) in _localizedItems(context).indexed)
-                    if (showDrama || index != 1) item,
-                ],
+                itemWidth: itemWidth,
+                items: items,
               ),
             ),
           ),

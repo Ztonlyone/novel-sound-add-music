@@ -103,12 +103,12 @@ void main() {
             tester.widget<Text>(find.text('书架')).style?.fontWeight,
             FontWeight.w700,
           );
-          final labels = ['首页', if (showDrama) '短剧', '书架', '我的'];
+          final labels = ['首页', if (showDrama) '短剧', '书架', '我的', '音乐'];
           for (final label in labels) {
             await tester.tap(find.text(label));
             await tester.pumpAndSettle();
           }
-          expect(selections, showDrama ? [0, 1, 2, 3] : [0, 2, 3]);
+          expect(selections, showDrama ? [0, 1, 2, 3, 4] : [0, 2, 3, 4]);
           expect(tester.takeException(), isNull);
         }
       }
@@ -144,7 +144,10 @@ void main() {
     expect(find.byIcon(Icons.movie_rounded), findsOneWidget);
     expect(find.byIcon(Icons.video_library_rounded), findsOneWidget);
     expect(find.byIcon(Icons.person_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.music_note_rounded), findsOneWidget);
     expect(find.byIcon(Icons.home_outlined), findsNothing);
+    expect(find.byIcon(Icons.music_note), findsNothing);
+    expect(find.byIcon(Icons.music_note_outlined), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
@@ -182,7 +185,7 @@ void main() {
         final plate = find.byKey(const ValueKey('theme-package-dock'));
         bounds.add(tester.getRect(plate));
         alpha.add(tester.widget<Material>(plate).color!.a);
-        for (final label in ['首页', '短剧', '书架', '我的']) {
+        for (final label in ['首页', '短剧', '书架', '我的', '音乐']) {
           final text = find.text(label);
           final richText = tester.widget<RichText>(
             find.descendant(of: text, matching: find.byType(RichText)),

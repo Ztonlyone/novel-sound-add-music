@@ -160,6 +160,31 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('music destination is the fifth desktop nav tab', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    try {
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      await tester.pumpWidget(
+        const MaterialApp(home: DesktopAppFrame(child: SizedBox.expand())),
+      );
+      await tester.pumpAndSettle();
+      final music = find.byKey(const ValueKey('desktop-nav-tab-4'));
+      expect(music, findsOneWidget);
+      expect(
+        find.descendant(of: music, matching: find.text('音乐')),
+        findsOneWidget,
+      );
+      await tester.tap(music);
+      await tester.pumpAndSettle();
+      expect(desktopTab.value, 4);
+      await tester.pumpWidget(const SizedBox.shrink());
+    } finally {
+      desktopTab.value = 0;
+      await tester.binding.setSurfaceSize(null);
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+
   testWidgets('shell hides search bar when active route is SearchPage', (
     tester,
   ) async {

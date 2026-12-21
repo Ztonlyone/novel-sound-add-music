@@ -95,6 +95,7 @@ class AppLocalizations {
   String get navDrama => lookup('navDrama');
   String get navBookshelf => lookup('navBookshelf');
   String get navMine => lookup('navMine');
+  String get navMusic => lookup('navMusic');
   String get settingsTitle => lookup('settingsTitle');
   String get settingsAppearanceTitle => lookup('settingsAppearanceTitle');
   String get settingsAppearanceSubtitle => lookup('settingsAppearanceSubtitle');
@@ -162,6 +163,7 @@ class AppLocalizations {
     'navDrama': '短剧',
     'navBookshelf': '书架',
     'navMine': '我的',
+    'navMusic': '音乐',
     'settingsTitle': '设置',
     'settingsAppearanceTitle': '外观与显示',
     'settingsAppearanceSubtitle': '主题风格、语言与显示效果',
@@ -224,6 +226,7 @@ class AppLocalizations {
     'navDrama': '短劇',
     'navBookshelf': '書架',
     'navMine': '我的',
+    'navMusic': '音樂',
     'settingsTitle': '設定',
     'settingsAppearanceTitle': '外觀與顯示',
     'settingsAppearanceSubtitle': '主題風格、語言與顯示效果',
@@ -286,6 +289,7 @@ class AppLocalizations {
     'navDrama': 'Drama',
     'navBookshelf': 'Bookshelf',
     'navMine': 'Mine',
+    'navMusic': 'Music',
     'settingsTitle': 'Settings',
     'settingsAppearanceTitle': 'Appearance & Display',
     'settingsAppearanceSubtitle': 'Themes, language, and display options',

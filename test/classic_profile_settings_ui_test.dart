@@ -149,7 +149,7 @@ void main() {
   );
 
   testWidgets(
-    'classic bottom navigation restores four destinations and selection',
+    'classic bottom navigation restores five destinations and selection',
     (tester) async {
       var selected = -1;
       await tester.pumpWidget(
@@ -167,10 +167,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(ClassicShellDock), findsOneWidget);
       expect(find.byType(GlassDock), findsNothing);
-      // 自定义 dock（不再用 M3 NavigationBar 的 64×32 icon pill）：四个入口
+      // 自定义 dock（不再用 M3 NavigationBar 的 64×32 icon pill）：五个入口
       // 齐全，选中高亮落在“书架”。
       expect(find.byType(NavigationBar), findsNothing);
-      for (final label in ['首页', '短剧', '书架', '我的']) {
+      for (final label in ['首页', '短剧', '书架', '我的', '音乐']) {
         expect(find.text(label), findsOneWidget);
       }
       final bar = tester.widget<SizedBox>(
@@ -204,6 +204,9 @@ void main() {
       await tester.tap(find.text('我的'));
       await tester.pumpAndSettle();
       expect(selected, 3);
+      await tester.tap(find.text('音乐'));
+      await tester.pumpAndSettle();
+      expect(selected, 4);
       expect(tester.takeException(), isNull);
     },
   );

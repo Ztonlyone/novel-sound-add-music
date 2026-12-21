@@ -15,6 +15,7 @@ import 'package:fqapp/pages/home_page.dart';
 import 'package:fqapp/pages/home_provider.dart';
 import 'package:fqapp/pages/library_page.dart';
 import 'package:fqapp/pages/mine_page.dart';
+import 'package:fqapp/pages/music_library_page.dart';
 import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/pages/settings_page.dart';
 import 'package:fqapp/pages/text_replacement_page.dart';
@@ -23,6 +24,7 @@ import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/desktop_platform.dart';
 import 'package:fqapp/services/drama_feature_preferences.dart';
 import 'package:fqapp/services/library_store.dart';
+import 'package:fqapp/services/music_library_store.dart';
 import 'package:fqapp/services/shelf_group_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/services/shelf_view_store.dart';
@@ -41,7 +43,7 @@ import 'support/fakes.dart';
 /// 移动端壳层的页面容器是 Stack + Offstage：当前 tab 是唯一 offstage=false
 /// 的页（替代原 LazyIndexedStack.index / PageController.page）。
 int rootTab(WidgetTester tester, {bool skipOffstage = true}) {
-  for (var i = 0; i < 4; i++) {
+  for (var i = 0; i < 5; i++) {
     final finder = find.byKey(
       ValueKey('root-tab-offstage-$i'),
       skipOffstage: skipOffstage,
@@ -67,10 +69,21 @@ void main() {
     await ShelfStore.instance.init();
     await ShelfGroupStore.instance.init();
     await ShelfViewStore.instance.load();
+    // The music tab's page reads the singleton store on initState; open its
+    // box outside the widget test's fake-async zone.
+    await MusicLibraryStore.instance.warmUp();
   });
 
   tearDown(() async {
-    await Hive.close();
+    try {
+      await Hive.close().timeout(
+        const Duration(seconds: 2),
+        onTimeout: () => <void>[],
+      );
+    } catch (_) {}
+    try {
+      await Hive.deleteBoxFromDisk(MusicLibraryStore.boxName);
+    } catch (_) {}
     if (hiveDirectory.existsSync()) {
       await hiveDirectory.delete(recursive: true);
     }
@@ -90,7 +103,9 @@ void main() {
         find.descendant(of: find.byType(HomePage), matching: find.text(label));
     final dock = find.byType(ShellDock);
     final dockDrama = find.descendant(of: dock, matching: find.text('短剧'));
+    final dockMusic = find.descendant(of: dock, matching: find.text('音乐'));
     expect(dockDrama, findsOneWidget);
+    expect(dockMusic, findsOneWidget);
     expect(homeTab('短剧'), findsOneWidget);
     expect(homeTab('漫剧'), findsOneWidget);
     await tester.tap(homeTab('短剧'));
@@ -99,6 +114,7 @@ void main() {
     await preferences.setEnabled(false);
     await pumpReaderAndSettle(tester);
     expect(dockDrama, findsNothing);
+    expect(dockMusic, findsOneWidget);
     expect(homeTab('短剧'), findsNothing);
     expect(homeTab('漫剧'), findsNothing);
     expect(homeTab('漫画'), findsOneWidget);
@@ -114,6 +130,62 @@ void main() {
     expect(dockDrama, findsOneWidget);
     expect(homeTab('短剧'), findsOneWidget);
     expect(homeTab('漫剧'), findsOneWidget);
+  });
+
+  testWidgets('音乐 dock destination opens the embedded music tab', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(400, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await pumpReaderWidget(
+      tester,
+      _withFakeHome(
+        FqApp(initializer: _isolatedStartup, backendStarter: () async {}),
+      ),
+    );
+    await pumpReaderAndSettle(tester);
+
+    final dock = find.byType(ShellDock);
+    final musicDockLabel = find.descendant(of: dock, matching: find.text('音乐'));
+    expect(musicDockLabel, findsOneWidget);
+    await tester.tap(musicDockLabel);
+    await pumpReaderAndSettle(tester);
+
+    expect(rootTab(tester), 4);
+    final musicPage = find.byType(MusicLibraryPage);
+    expect(musicPage, findsOneWidget);
+    expect(tester.widget<MusicLibraryPage>(musicPage).embeddedInShell, isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('音乐 dock destination maps to tab 4 with drama hidden', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(400, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final preferences = DramaFeaturePreferences.instance;
+    addTearDown(() => preferences.enabled.value = true);
+    await preferences.setEnabled(false);
+
+    await pumpReaderWidget(
+      tester,
+      _withFakeHome(
+        FqApp(initializer: _isolatedStartup, backendStarter: () async {}),
+      ),
+    );
+    await pumpReaderAndSettle(tester);
+
+    final dock = find.byType(ShellDock);
+    expect(find.descendant(of: dock, matching: find.text('短剧')), findsNothing);
+    final musicDockLabel = find.descendant(of: dock, matching: find.text('音乐'));
+    expect(musicDockLabel, findsOneWidget);
+    await tester.tap(musicDockLabel);
+    await pumpReaderAndSettle(tester);
+
+    expect(rootTab(tester), 4);
+    expect(find.byType(MusicLibraryPage), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('tablet navigation follows the preference and window width', (
@@ -149,6 +221,14 @@ void main() {
     expect(find.byType(ShellDock), findsNothing);
     final rail = find.byType(TabletNavigation);
     expect(rail, findsOneWidget);
+    expect(
+      find.descendant(of: rail, matching: find.text('音乐')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: rail, matching: find.text('我的')),
+      findsOneWidget,
+    );
     await tester.tap(find.descendant(of: rail, matching: find.text('书架')));
     await pumpReaderAndSettle(tester);
     expect(rootTab(tester), 2);
@@ -547,6 +627,7 @@ Future<void> _isolatedStartup() async {
   await ShelfStore.instance.init();
   await ShelfGroupStore.instance.init();
   await ShelfViewStore.instance.load();
+  await MusicLibraryStore.instance.warmUp();
 }
 
 Widget _withFakeHome(Widget child) => ProviderScope(

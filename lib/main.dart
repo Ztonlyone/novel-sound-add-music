@@ -34,6 +34,7 @@ import 'pages/cached_library_page.dart';
 import 'pages/drama_page.dart';
 import 'pages/library_page.dart';
 import 'pages/mine_page.dart';
+import 'pages/music_library_page.dart';
 import 'pages/plugin_source_pages.dart';
 import 'pages/theme_page.dart';
 import 'services/app_log.dart';
@@ -1081,6 +1082,8 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
               ? () => _selectTab(1)
               : null,
         );
+      case 4:
+        return const MusicLibraryPage(embeddedInShell: true);
       default:
         return const MinePage();
     }
@@ -1295,7 +1298,10 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
       return ValueListenableBuilder<int>(
         valueListenable: desktopTab,
         builder: (context, index, _) {
-          AudioFloatingRouteScope.configure(context, hidden: index == 1);
+          AudioFloatingRouteScope.configure(
+            context,
+            hidden: index == 1 || index == 4,
+          );
           return LazyIndexedStack(
             index: index,
             children: [
@@ -1311,6 +1317,7 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
                     : null,
               ),
               const MinePage(),
+              const MusicLibraryPage(embeddedInShell: true),
             ],
           );
         },
@@ -1320,7 +1327,7 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
     final showDrama = DramaFeaturePreferences.instance.enabled.value;
     AudioFloatingRouteScope.configure(
       context,
-      hidden: _index == 1,
+      hidden: _index == 1 || _index == 4,
       bottomInset: tablet ? 0 : null,
     );
     final palette = HomePalette.of(context);
@@ -1343,7 +1350,7 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
           extendBody: true,
           // 状态栏图标亮度挂在壳层、按选中 tab 切换：短剧页是黑底视频流（官方
           // SeriesMallFragment 的透明顶栏直接压在 feed 上），深色图标在黑底上
-          // 整条状态栏都看不见，必须浅色；其余三页浅色底用深色。样式放壳层而不是
+          // 整条状态栏都看不见，必须浅色；其余页面浅色底用深色。样式放壳层而不是
           // 各页内部，是因为 IndexedStack 里未选中的页不参与绘制，页内
           // AnnotatedRegion 切走后会残留上一个页的样式。
           body: AnnotatedRegion<SystemUiOverlayStyle>(
@@ -1397,7 +1404,7 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
                                 key: const ValueKey('root-page-stack'),
                                 fit: StackFit.expand,
                                 children: [
-                                  for (var i = 0; i < 4; i++)
+                                  for (var i = 0; i < 5; i++)
                                     if (_visitedTabs.contains(i))
                                       KeyedSubtree(
                                         key: ValueKey('root-tab-$i'),

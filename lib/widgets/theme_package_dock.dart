@@ -26,18 +26,26 @@ class ThemePackageDock extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final icons = switch (navigation.iconSet) {
-      'filled' => (Icons.home, Icons.movie, Icons.library_books, Icons.person),
+      'filled' => (
+        Icons.home,
+        Icons.movie,
+        Icons.library_books,
+        Icons.person,
+        Icons.music_note,
+      ),
       'rounded' => (
         Icons.home_rounded,
         Icons.movie_rounded,
         Icons.video_library_rounded,
         Icons.person_rounded,
+        Icons.music_note_rounded,
       ),
       _ => (
         Icons.home_outlined,
         Icons.movie_outlined,
         Icons.library_books_outlined,
         Icons.person_outline,
+        Icons.music_note_outlined,
       ),
     };
     final items = [
@@ -45,6 +53,7 @@ class ThemePackageDock extends StatelessWidget {
       if (showDrama) ('drama', icons.$2, '短剧'),
       ('shelf', icons.$3, '书架'),
       ('profile', icons.$4, '我的'),
+      ('music', icons.$5, '音乐'),
     ];
     final selected = !showDrama && selectedIndex > 0
         ? selectedIndex - 1

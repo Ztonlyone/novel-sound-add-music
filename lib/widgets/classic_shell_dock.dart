@@ -75,21 +75,23 @@ class _ClassicShellDockState extends State<ClassicShellDock> {
   /// 单步 dt 上限（秒）：帧间隔超过它时按它推进，长掉帧等效暂停。
   static const _maxSpringStep = 1 / 30;
 
-  /// 单项理想宽度与 dock 总宽上限：手机上内容区自然宽度就是
-  /// 4 × 90 + 8 = 368；平板 / 桌面封顶后居中，不再整行拉伸（对齐
+  /// 单项理想宽度与 dock 总宽上限：五项时内容区自然宽度就是
+  /// 5 × 90 + 8 = 458；平板 / 桌面封顶后居中，不再整行拉伸（对齐
   /// GlassDock 的固定宽度策略）。窄屏自适应收缩。
   static const _itemIdealWidth = 90.0;
-  static const _dockMaxWidth = _itemIdealWidth * 4 + _innerInset * 2;
+  static const _dockMaxWidth = _itemIdealWidth * 5 + _innerInset * 2;
 
   static const _allItems = [
     (LucideIcons.house, '首页'),
     (LucideIcons.clapperboard, '短剧'),
     (LucideIcons.library_big, '书架'),
     (LucideIcons.circle_user_round, '我的'),
+    (LucideIcons.audio_lines, '音乐'),
   ];
 
-  List<(IconData, String)> get _items =>
-      widget.showDrama ? _allItems : [_allItems[0], _allItems[2], _allItems[3]];
+  List<(IconData, String)> get _items => widget.showDrama
+      ? _allItems
+      : [_allItems[0], _allItems[2], _allItems[3], _allItems[4]];
 
   /// 背景块的连续项序号（欠阻尼弹簧驱动，松手回弹带过冲）。
   final ValueNotifier<double> _selection = ValueNotifier(0);
@@ -125,6 +127,7 @@ class _ClassicShellDockState extends State<ClassicShellDock> {
       '短剧' => l10n.navDrama,
       '书架' => l10n.navBookshelf,
       '我的' => l10n.navMine,
+      '音乐' => l10n.navMusic,
       _ => raw,
     };
   }

@@ -6,9 +6,12 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../l10n/app_localizations.dart';
+import '../services/desktop_platform.dart';
 import '../services/music_library_store.dart';
 import '../services/music_player.dart';
 import '../widgets/home/home_design.dart';
+import '../widgets/tablet_layout.dart';
+import '../widgets/wenku/src/dock_layout.dart';
 
 const List<String> _audioExtensions = <String>[
   'mp3',
@@ -27,7 +30,10 @@ const List<String> _audioExtensions = <String>[
 ];
 
 class MusicLibraryPage extends StatefulWidget {
-  const MusicLibraryPage({super.key});
+  const MusicLibraryPage({super.key, this.embeddedInShell = false});
+
+  /// 作为根壳层底部导航 tab 内嵌时，为浮动 dock 预留底部间距并隐藏返回按钮。
+  final bool embeddedInShell;
 
   @override
   State<MusicLibraryPage> createState() => _MusicLibraryPageState();
@@ -179,10 +185,18 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
     final l10n = AppLocalizations.of(context);
+    final embedded =
+        widget.embeddedInShell &&
+        !isWindowsDesktop &&
+        !TabletLayout.activeOf(context);
+    final bottomClearance = embedded
+        ? DockLayout.scrollPaddingOf(context) - 24.0
+        : 0.0;
     return Scaffold(
       backgroundColor: palette.canvas,
       appBar: AppBar(
         backgroundColor: palette.canvas,
+        automaticallyImplyLeading: !embedded,
         title: Text(l10n.settingsMusicTitle),
         actions: [
           if (_importing)
@@ -213,6 +227,7 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
           Expanded(child: _buildBody(palette, l10n)),
           if (_player.current != null)
             _MusicPlayerBar(player: _player, palette: palette),
+          if (bottomClearance > 0) SizedBox(height: bottomClearance),
         ],
       ),
     );

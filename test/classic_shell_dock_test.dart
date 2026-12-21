@@ -22,9 +22,11 @@ void main() {
   const inset = 4.0;
   const innerRadius = outerRadius - inset;
 
-  // 400 宽屏幕：dock 内容区宽 368 − 8 = 360，均分 4 项 = 90。
-  const itemWidth = 90.0;
-  // 项 i 的背景块 left = 16(页边) + 4(内缩) + i × 90。
+  // 400 宽屏幕：dock 内容区宽 368 − 8 = 360，均分 5 项 = 72。
+  const itemWidth = 72.0;
+  // 800 宽屏幕：dock 封顶 5 × 90 + 8 = 458，内容区 450 均分 5 项 = 90。
+  const wideItemWidth = 90.0;
+  // 项 i 的背景块 left = 16(页边) + 4(内缩) + i × itemWidth。
   double selectionLeft(int index) => 20 + index * itemWidth;
 
   Future<void> pumpDock(
@@ -159,7 +161,7 @@ void main() {
     );
 
     // 尾项贴边侧（右侧）同样内缩 4px。
-    await pumpDock(tester, selectedIndex: 3);
+    await pumpDock(tester, selectedIndex: 4);
     final lastRect = selectionRect(tester);
     expect(
       dockRect.right - lastRect.right,
@@ -306,11 +308,12 @@ void main() {
     await tester.pump(const Duration(milliseconds: 60)); // 仍在途中
     await tester.tap(find.text('我的')); // -> 3，弹簧活跃时再次 _settleTo
     await tester.pump(); // 若重复 start 活跃 Ticker，此处抛异常
+    await tester.tap(find.text('音乐')); // -> 4，活跃弹簧上再次重启
     await tester.pumpAndSettle();
-    expect(selected, 3);
+    expect(selected, 4);
     expect(
       selectionRect(tester).left,
-      moreOrLessEquals(selectionLeft(3), epsilon: 1),
+      moreOrLessEquals(selectionLeft(4), epsilon: 1),
     );
   });
 
@@ -346,16 +349,16 @@ void main() {
       onSelected: (i) => selected = i,
     );
 
-    // 从“书架”（项 2）实际中心起拖，左移 60px（> 半程 45）。
+    // 从“书架”（项 2）实际中心起拖，左移 60px（> 半程 36）。
     final gesture = await tester.startGesture(
       tester.getCenter(find.text('书架')),
     );
     await gesture.moveBy(const Offset(-60, 0));
     await tester.pump();
 
-    // 未松手：背景块精确跟手（中心 245 − 60 = 185），页面未切换。
+    // 未松手：背景块精确跟手，页面未切换。
     final tracking = selectionRect(tester);
-    expect(tracking.left, moreOrLessEquals(140, epsilon: 1));
+    expect(tracking.left, moreOrLessEquals(selectionLeft(2) - 60, epsilon: 1));
     expect(selected, 2);
 
     // 松手：跨过半程 → 切到项 1，背景块滑到位。
@@ -376,7 +379,7 @@ void main() {
       onSelected: (i) => selected = i,
     );
 
-    // 慢速小位移（< 半程 45、速度 < 600）：松手回弹，不切换。
+    // 慢速小位移（< 半程 36、速度 < 600）：松手回弹，不切换。
     final gesture = await tester.startGesture(
       tester.getCenter(find.text('书架')),
     );
@@ -486,18 +489,18 @@ void main() {
       onSelected: (i) => selected = i,
     );
 
-    // 位移仅 40px（< 半程 45）但甩动速度快：沿甩动方向至少前进一格。
+    // 位移仅 30px（< 半程 36）但甩动速度快：沿甩动方向至少前进一格。
     // widget 测试的事件默认时间戳全为 0，VelocityTracker 拟合不出速度；
     // 显式传递增时间戳才能产生真实甩动速度。
     final gesture = await tester.startGesture(
       tester.getCenter(find.text('书架')),
     );
     await gesture.moveBy(
-      const Offset(-20, 0),
+      const Offset(-15, 0),
       timeStamp: const Duration(milliseconds: 16),
     );
     await gesture.moveBy(
-      const Offset(-20, 0),
+      const Offset(-15, 0),
       timeStamp: const Duration(milliseconds: 32),
     );
     await gesture.up(timeStamp: const Duration(milliseconds: 32));
@@ -513,18 +516,18 @@ void main() {
     tester,
   ) async {
     // 平板宽屏：旧实现用 Expanded 均分整行，dock 被拉伸到 768 宽；
-    // 现在封顶 368 并水平居中，单项宽度与手机一致。
+    // 现在封顶 5 × 90 + 8 = 458 并水平居中，单项宽度保持 90。
     await pumpDock(tester, selectedIndex: 0, size: const Size(800, 900));
 
     final dockRect = tester.getRect(
       find.byKey(const ValueKey('classic-dock-surface')),
     );
-    expect(dockRect.width, moreOrLessEquals(368, epsilon: 0.01));
+    expect(dockRect.width, moreOrLessEquals(458, epsilon: 0.01));
     expect(dockRect.center.dx, moreOrLessEquals(400, epsilon: 0.01));
 
-    // 单项宽度保持手机的 90（背景块宽 = 均分项宽），同心内缩不变。
+    // 单项宽度 90（背景块宽 = 均分项宽），同心内缩不变。
     final bgRect = selectionRect(tester);
-    expect(bgRect.width, moreOrLessEquals(itemWidth, epsilon: 0.01));
+    expect(bgRect.width, moreOrLessEquals(wideItemWidth, epsilon: 0.01));
     expect(bgRect.left - dockRect.left, moreOrLessEquals(inset, epsilon: 0.01));
     expect(
       bgRect.center.dx,
@@ -583,7 +586,7 @@ void main() {
         onSelected: (index) => selected = index,
       );
 
-      const labels = ['首页', '短剧', '书架', '我的'];
+      const labels = ['首页', '短剧', '书架', '我的', '音乐'];
       for (final label in labels) {
         // widget 级：入口的 Semantics 必须显式持有 onTap。
         final semantics = tester.widget<Semantics>(

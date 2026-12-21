@@ -59,10 +59,13 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(find.text('短剧'), findsNothing);
+        expect(find.text('音乐'), findsOneWidget);
         await tester.tap(find.text('书架'));
         expect(selected, 2);
         await tester.tap(find.text('我的'));
         expect(selected, 3);
+        await tester.tap(find.text('音乐'));
+        expect(selected, 4);
       },
     );
   }
@@ -101,6 +104,7 @@ void main() {
     // 静止态：underlay 边缘模糊与胶囊实时折射都在。
     expect(find.byKey(const ValueKey('dock-underlay')), findsOneWidget);
     expect(find.byType(EasyGlassSurface), findsOneWidget);
+    expect(find.text('音乐'), findsOneWidget);
     final stateBefore = tester.state(find.byType(GlassDock));
 
     animating.value = true;

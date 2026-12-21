@@ -5,6 +5,47 @@
 
 ---
 
+## 2026-12-21（深夜）第 5 个底部 tab「本地音乐」上线 + 明日功能详细计划
+
+### 结论 / 决策
+
+- 第 5 个底部导航 tab（本地音乐，逻辑索引 4，dock 标签「音乐」/「音樂」/Music）已实现并接入全部导航形态：Wenku GlassDock、经典、极简、主题包 dock、平板 NavigationRail、桌面 DesktopAppFrame 侧栏。
+- `MusicLibraryPage` 新增 `embeddedInShell`（默认 false）：作为根壳层 tab 时隐藏返回按钮，并在非 Windows、非平板的移动端底部预留 `DockLayout.scrollPaddingOf(context) - 24` 的 dock 间距；从设置页/我的页 push 进入的旧路径保持不变。
+- `AudioFloatingRouteScope` 在 tab 4 隐藏；`showDrama` 关闭时逻辑 4 ↔ 显示 3 的映射沿用既有规则自动成立。
+- 测试全部更新并新增 `test/music_tab_navigation_test.dart`（13 项）；`flutter analyze --no-pub` 零 issue，回归批次 26 个测试文件 278 项全过，格式门禁通过。
+- 明日及后续功能的详细计划已写入外层仓库 `QQJT/后续功能详细计划-2026-12-22.md`（1232 行：导入链路加固、歌词、歌单/收藏、频谱/EQ、手尾项、依赖图与并行代理分工）。
+- 今日收尾时未重新构建 APK、未启动模拟器/真机验证第 5 个 tab；独立对抗审查 Workflow 在产出结论前已按用户要求停止。均留到明天。
+
+### 完成
+
+1. l10n：新增 `navMusic` — zh `音乐` / zh_TW `音樂` / en `Music`；三份 arb + 手写 `lib/l10n/app_localizations.dart`（getter 与三套消息表）同步。
+2. Docks：
+   - `lib/widgets/shell_dock.dart`：第 5 项 `GlassDockItem(CupertinoIcons.music_note, l10n.navMusic)`；`_buildDock` 按可用宽度动态计算 `itemWidth`（clamp `[48, DockLayout.itemWidth]`）传给 `GlassDock`，360dp 窄屏 5 项不溢出，宽屏仍为 61.33。
+   - `lib/widgets/classic_shell_dock.dart`：`_allItems` 追加 `(LucideIcons.audio_lines, '音乐')`；`showDrama=false` 保留 `[0, 2, 3, 4]`；`_dockMaxWidth = 90 × 5 + 8 = 458`；`_localizedLabel` 增加 `'音乐' => l10n.navMusic`。
+   - `lib/widgets/minimal_shell_dock.dart`：5 项列表与隐藏映射同步。
+   - `lib/widgets/theme_package_dock.dart`：图标 5 元组（filled / rounded / outlined 的 `music_note` 系），新增 `('music', ..., '音乐')` 项，`customIcons['music']` 槽位可用。
+   - `lib/widgets/tablet_layout.dart`：`destinations` 追加 `(LucideIcons.audio_lines, '音乐')`，`indexes = [0, if (showDrama) 1, 2, 3, 4]`。
+   - `lib/widgets/desktop_app_frame.dart`：`_destinations` 追加 `(icon: LucideIcons.audio_lines, label: '音乐')`。
+3. `lib/main.dart`：`_buildTabChild` 新增 `case 4: const MusicLibraryPage(embeddedInShell: true)`；移动端 Stack 循环 `i < 5`；桌面 `LazyIndexedStack` 追加第 5 个 child；桌面/移动 `AudioFloatingRouteScope.configure(hidden: index == 1 || index == 4)`；注释更新为「其余页面」。
+4. `lib/pages/music_library_page.dart`：新增 `const MusicLibraryPage({super.key, this.embeddedInShell = false})`；`embedded = embeddedInShell && !isWindowsDesktop && !TabletLayout.activeOf(context)`；AppBar `automaticallyImplyLeading: !embedded`；body Column 末追加 `SizedBox(height: DockLayout.scrollPaddingOf(context) - 24)`。
+5. 测试：更新 `app_ui_navigation_test`（rootTab 循环 <5、隔离 `MusicLibraryStore.warmUp()`、2 个音乐 tab 用例）、`classic_shell_dock_test`（400 宽 itemWidth 72、宽屏封顶 458、拖拽/甩动阈值、语义 5 项）、`classic_profile_settings_ui_test`（五入口并点击音乐→4）、`theme_selection_test`（labels/selections/rounded 图标）、`shell_dock_glass_test`（隐藏短剧仍保留音乐）、`desktop_app_frame_test`（desktop-nav-tab-4）；新增 `test/music_tab_navigation_test.dart` 13 项（四类 dock × showDrama 真/假、经典 dock selectedIndex 4 高亮末项、TabletNavigation 5 目的与索引、MusicLibraryPage 内嵌无返回键 + 底部留白 vs pushed 有返回键无额外留白）；`.github/workflows/music-verify.yml` 测试清单加入新文件（13→14 个文件）。
+
+### 验证结果
+
+- `flutter analyze --no-pub`：No issues found（3.8s）。
+- 回归批次 26 个测试文件 **278 passed**（1:40）：音乐 9 文件（player / metadata / fixtures / store / library_page / cover_ui / entry_points / page_theme / tab_navigation）+ 6 个修改过的壳层测试 + dock_eink_reveal / dock_shell_route_reveal / dock_auto_hide / renderer_capabilities / tab_swipe_area_pages / p0_startup_navigation / drama_page / app_localization / app_localizations / settings_home_reorg_visual / settings_visual_alignment。
+- 子代理分段结果（均 0 fail）：classic_shell_dock 16、classic_profile_settings_ui 5、theme_selection 16、shell_dock_glass 7、app_ui_navigation 6、desktop_app_frame 8、music_tab_navigation 13。
+- 格式：`scripts/format_all.sh --check --since fe079271` 通过（32 files, 0 changed）；另对 16 个改动/新增文件直接 `dart format --set-exit-if-changed` 0 changed。
+
+### 遗留 / 注意
+
+- 第 5 个 tab 尚未在模拟器/真机/新 APK 上实测；`build/app/outputs/flutter-apk/app-debug.apk` 仍是上一版（不含音乐 tab）。明天先重建 APK（普通 + 共存包）并验证 tab 切换、音乐内嵌布局与返回键行为。
+- 独立对抗审查 Workflow 被提前停止，未产出结论；需要时可在明天重跑（脚本 `review-music-tab-wf_c50c76da-bbd.js`）。
+- 后续功能计划见外层 `后续功能详细计划-2026-12-22.md`；本轮未实施其中任何功能。
+- 模拟器按用户要求保持停止；后台无运行中的子代理或任务。
+
+---
+
 ## 2026-12-21（晚）审查修复全部落地 + 模拟器端到端验证通过
 
 ### 结论 / 决策
