@@ -715,6 +715,28 @@ class _FakeLibrary implements MusicLibraryStore {
   @override
   Future<void> saveEqualizerConfig(Map<String, dynamic> config) async {}
 
+  // 外观配置（歌词样式/播放背景）与歌词加载无关：保持最小桩。
+  @override
+  Map<String, dynamic>? lyricsStyleConfig() => null;
+
+  @override
+  Future<void> saveLyricsStyleConfig(Map<String, dynamic> config) async {}
+
+  @override
+  Map<String, dynamic>? playerBackgroundConfig() => null;
+
+  @override
+  Future<void> savePlayerBackgroundConfig(Map<String, dynamic> config) async {}
+
+  @override
+  Future<String?> saveBackgroundImage(
+    List<int> bytes,
+    String extension,
+  ) async => null;
+
+  @override
+  Future<bool> deleteBackgroundImage(String path) async => false;
+
   // 歌单/收藏 API 与歌词加载无关，测试中未使用：保持最小桩。
   @override
   List<MusicPlaylist> playlists() => const <MusicPlaylist>[];

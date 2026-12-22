@@ -748,8 +748,9 @@ enum _SpectrumLocalNotice { none, permissionDenied, unavailable }
 
 /// 面板内的频谱区块：标题+开关、权限说明、状态文案与实时柱状画布。
 ///
-/// 仅在均衡器可用且非墨水屏时由 [MusicEqualizerSheet] 构建；卸载、切换
-/// spectrum 或应用切后台时主动调用 [MusicSpectrum.stop] 停止采集。
+/// 仅在均衡器可用且非墨水屏时由 [MusicEqualizerSheet] 构建。关闭面板或
+/// 切换 spectrum 不再由本区块调用 [MusicSpectrum.stop]（保持采集由曲库页
+/// 生命周期与显式开关负责）；独立挂载时应用切后台仍由本区块停止采集。
 class _SpectrumSection extends StatefulWidget {
   const _SpectrumSection({required this.spectrum, required this.palette});
 
@@ -786,7 +787,7 @@ class _SpectrumSectionState extends State<_SpectrumSection>
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.spectrum, widget.spectrum)) {
       oldWidget.spectrum.state.removeListener(_onSpectrumStateChanged);
-      unawaited(oldWidget.spectrum.stop());
+      // 切换实例只换监听并重置本地提示；不停止旧实例，避免误停仍在播放的频谱。
       _starting = false;
       _localNotice = _SpectrumLocalNotice.none;
       _syncFlags(widget.spectrum.state.value);
@@ -798,8 +799,6 @@ class _SpectrumSectionState extends State<_SpectrumSection>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     widget.spectrum.state.removeListener(_onSpectrumStateChanged);
-    // 关闭面板/区块即停止采集（隐私优先）。
-    unawaited(widget.spectrum.stop());
     super.dispose();
   }
 

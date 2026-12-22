@@ -62,10 +62,19 @@ void main() {
         expect(find.text('音乐'), findsOneWidget);
         await tester.tap(find.text('书架'));
         expect(selected, 2);
-        await tester.tap(find.text('我的'));
-        expect(selected, 3);
         await tester.tap(find.text('音乐'));
+        expect(selected, 3);
+        await tester.tap(find.text('我的'));
         expect(selected, 4);
+        // Music sits between bookshelf and profile.
+        expect(
+          tester.getCenter(find.text('书架')).dx,
+          lessThan(tester.getCenter(find.text('音乐')).dx),
+        );
+        expect(
+          tester.getCenter(find.text('音乐')).dx,
+          lessThan(tester.getCenter(find.text('我的')).dx),
+        );
       },
     );
   }

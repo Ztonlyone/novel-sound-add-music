@@ -170,7 +170,7 @@ void main() {
       // 自定义 dock（不再用 M3 NavigationBar 的 64×32 icon pill）：五个入口
       // 齐全，选中高亮落在“书架”。
       expect(find.byType(NavigationBar), findsNothing);
-      for (final label in ['首页', '短剧', '书架', '我的', '音乐']) {
+      for (final label in ['首页', '短剧', '书架', '音乐', '我的']) {
         expect(find.text(label), findsOneWidget);
       }
       final bar = tester.widget<SizedBox>(
@@ -201,10 +201,10 @@ void main() {
             .dx,
         moreOrLessEquals(tester.getRect(find.text('书架')).center.dx, epsilon: 1),
       );
-      await tester.tap(find.text('我的'));
+      await tester.tap(find.text('音乐'));
       await tester.pumpAndSettle();
       expect(selected, 3);
-      await tester.tap(find.text('音乐'));
+      await tester.tap(find.text('我的'));
       await tester.pumpAndSettle();
       expect(selected, 4);
       expect(tester.takeException(), isNull);

@@ -152,14 +152,14 @@ void main() {
     await tester.tap(musicDockLabel);
     await pumpReaderAndSettle(tester);
 
-    expect(rootTab(tester), 4);
+    expect(rootTab(tester), 3);
     final musicPage = find.byType(MusicLibraryPage);
     expect(musicPage, findsOneWidget);
     expect(tester.widget<MusicLibraryPage>(musicPage).embeddedInShell, isTrue);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('音乐 dock destination maps to tab 4 with drama hidden', (
+  testWidgets('音乐 dock destination maps to tab 3 with drama hidden', (
     tester,
   ) async {
     await tester.binding.setSurfaceSize(const Size(400, 800));
@@ -183,7 +183,7 @@ void main() {
     await tester.tap(musicDockLabel);
     await pumpReaderAndSettle(tester);
 
-    expect(rootTab(tester), 4);
+    expect(rootTab(tester), 3);
     expect(find.byType(MusicLibraryPage), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
@@ -295,7 +295,7 @@ void main() {
     expect(find.byType(MinePage), findsOneWidget);
     final mineState = tester.state(find.byType(MinePage));
     final currentTab = rootTab(tester);
-    expect(currentTab, 3);
+    expect(currentTab, 4);
 
     final chapterLoads = <String>[];
     Future<String> loadChapter(Chapter chapter) async {

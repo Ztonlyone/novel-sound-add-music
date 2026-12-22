@@ -72,7 +72,26 @@ internal class MusicPickerPlugin :
         var pendingOutcome: DocumentPickerBridge.Outcome? = null
     }
 
+    private class ActiveImagePick(
+        val result: MethodChannel.Result,
+    ) {
+        var bridgeToken: Int? = null
+        val cancelled = AtomicBoolean(false)
+        val outcomeReleased = AtomicBoolean(false)
+
+        @Volatile
+        var currentInput: InputStream? = null
+
+        @Volatile
+        var pendingOutcome: DocumentPickerBridge.Outcome? = null
+    }
+
     private class LyricsPickException(
+        val code: String,
+        message: String,
+    ) : Exception(message)
+
+    private class ImagePickException(
         val code: String,
         message: String,
     ) : Exception(message)
@@ -102,6 +121,7 @@ internal class MusicPickerPlugin :
     // Only touched on the main thread.
     private var activePick: ActivePick? = null
     private var activeLyricsPick: ActiveLyricsPick? = null
+    private var activeImagePick: ActiveImagePick? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val ioExecutor = Executors.newSingleThreadExecutor()
 
@@ -126,10 +146,29 @@ internal class MusicPickerPlugin :
     }
 
     override fun onDetachedFromActivity() {
-        // An in-flight copy does not depend on the Activity, and the picker UI
-        // lives in DocumentPickerActivity, so leave the active pick running;
-        // its method-channel reply is posted back on the main thread.
+        // An in-flight audio copy or lyrics read does not depend on the
+        // Activity, and the picker UI lives in DocumentPickerActivity, so leave
+        // activePick and activeLyricsPick running; their method-channel replies
+        // are posted back on the main thread.
         activityBinding = null
+        // Image picks require a live Activity binding; settle the pending call
+        // and release any open stream so the Dart future cannot hang forever.
+        val currentImage = activeImagePick
+        if (currentImage != null) {
+            activeImagePick = null
+            currentImage.cancelled.set(true)
+            currentImage.currentInput?.let { stream -> runCatching { stream.close() } }
+            DocumentPickerBridge.cancel(currentImage.bridgeToken)
+            currentImage.bridgeToken = null
+            currentImage.pendingOutcome?.let { pending ->
+                releaseOutcomeOnce(currentImage, pending)
+            }
+            if (engineAttached) {
+                runCatching {
+                    currentImage.result.error("NO_ACTIVITY", "图片选择器尚未就绪", null)
+                }
+            }
+        }
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
@@ -154,6 +193,17 @@ internal class MusicPickerPlugin :
                 releaseOutcomeOnce(currentLyrics, pending)
             }
         }
+        val currentImage = activeImagePick
+        activeImagePick = null
+        if (currentImage != null) {
+            currentImage.cancelled.set(true)
+            currentImage.currentInput?.let { stream -> runCatching { stream.close() } }
+            DocumentPickerBridge.cancel(currentImage.bridgeToken)
+            currentImage.bridgeToken = null
+            currentImage.pendingOutcome?.let { pending ->
+                releaseOutcomeOnce(currentImage, pending)
+            }
+        }
         eventChannel.setStreamHandler(null)
         eventSink = null
         methodChannel.setMethodCallHandler(null)
@@ -172,6 +222,7 @@ internal class MusicPickerPlugin :
         when (call.method) {
             "pickAudio" -> pickAudio(call, result)
             "pickLyrics" -> pickLyrics(call, result)
+            "pickImage" -> pickImage(call, result)
             "cancelImport" -> cancelImport(call, result)
             "discardStaged" -> discardStaged(call, result)
             "supportedExtensions" -> result.success(SUPPORTED_EXTENSIONS.toList())
@@ -180,7 +231,7 @@ internal class MusicPickerPlugin :
     }
 
     private fun pickAudio(call: MethodCall, result: MethodChannel.Result) {
-        if (activePick != null || activeLyricsPick != null) {
+        if (activePick != null || activeLyricsPick != null || activeImagePick != null) {
             result.error("PICKER_BUSY", "音频选择器正在使用", null)
             return
         }
@@ -229,7 +280,7 @@ internal class MusicPickerPlugin :
     }
 
     private fun pickLyrics(call: MethodCall, result: MethodChannel.Result) {
-        if (activePick != null || activeLyricsPick != null) {
+        if (activePick != null || activeLyricsPick != null || activeImagePick != null) {
             result.error("PICKER_BUSY", "选择器正在使用", null)
             return
         }
@@ -255,6 +306,162 @@ internal class MusicPickerPlugin :
             current.bridgeToken = null
             if (activeLyricsPick === current) activeLyricsPick = null
             result.error("PICKER_UNAVAILABLE", error.message ?: "无法打开歌词文件选择器", null)
+        }
+    }
+
+    private fun pickImage(call: MethodCall, result: MethodChannel.Result) {
+        if (activePick != null || activeLyricsPick != null || activeImagePick != null) {
+            result.error("PICKER_BUSY", "选择器正在使用", null)
+            return
+        }
+        val activity = activityBinding?.activity
+        if (activity == null) {
+            result.error("NO_ACTIVITY", "图片选择器尚未就绪", null)
+            return
+        }
+        val chooserTitle = call.argument<String>("chooserTitle")?.takeIf { it.isNotBlank() }
+        val current = ActiveImagePick(result = result)
+        activeImagePick = current
+        try {
+            current.bridgeToken = DocumentPickerBridge.launch(
+                activity = activity,
+                intents = DocumentPickerBridge.buildImagePickerIntents(),
+                chooserTitle = chooserTitle,
+                grantFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                persistable = false,
+            ) { outcome ->
+                handleImageOutcome(current, outcome)
+            }
+        } catch (error: Exception) {
+            current.bridgeToken = null
+            if (activeImagePick === current) activeImagePick = null
+            result.error("PICKER_UNAVAILABLE", error.message ?: "无法打开图片选择器", null)
+        }
+    }
+
+    private fun releaseOutcomeOnce(
+        current: ActiveImagePick,
+        outcome: DocumentPickerBridge.Outcome,
+    ) {
+        if (current.outcomeReleased.compareAndSet(false, true)) {
+            runCatching { outcome.release() }
+        }
+    }
+
+    private fun handleImageOutcome(current: ActiveImagePick, outcome: DocumentPickerBridge.Outcome) {
+        if (activeImagePick !== current) {
+            releaseOutcomeOnce(current, outcome)
+            return
+        }
+        current.bridgeToken = null
+        if (outcome.resultCode == DocumentPickerBridge.RESULT_LAUNCH_FAILED) {
+            activeImagePick = null
+            releaseOutcomeOnce(current, outcome)
+            current.result.error("PICKER_UNAVAILABLE", "无法打开图片选择器", null)
+            return
+        }
+        if (outcome.resultCode != Activity.RESULT_OK) {
+            activeImagePick = null
+            releaseOutcomeOnce(current, outcome)
+            current.result.success(null)
+            return
+        }
+        val data = outcome.data
+        if (data == null) {
+            activeImagePick = null
+            releaseOutcomeOnce(current, outcome)
+            current.result.success(null)
+            return
+        }
+        val extracted = runCatching { DocumentPickerBridge.extractSingleUri(data) }
+        if (extracted.isFailure) {
+            activeImagePick = null
+            releaseOutcomeOnce(current, outcome)
+            current.result.error("READ_FAILED", "无法解析所选图片", null)
+            return
+        }
+        val uri = extracted.getOrNull()
+        if (uri == null) {
+            activeImagePick = null
+            releaseOutcomeOnce(current, outcome)
+            current.result.success(null)
+            return
+        }
+        current.pendingOutcome = outcome
+        val targetUri: Uri = uri
+        try {
+            ioExecutor.execute {
+                val read = runCatching {
+                    try {
+                        readImage(current, targetUri)
+                    } finally {
+                        releaseOutcomeOnce(current, outcome)
+                    }
+                }
+                mainHandler.post {
+                    if (activeImagePick !== current) return@post
+                    activeImagePick = null
+                    if (!engineAttached) return@post
+                    read.fold(
+                        onSuccess = { payload -> current.result.success(payload) },
+                        onFailure = { error ->
+                            val code = (error as? ImagePickException)?.code ?: "READ_FAILED"
+                            val fallback =
+                                if (code == "IMAGE_TOO_LARGE") "图片文件过大" else "无法读取图片文件"
+                            current.result.error(code, error.message ?: fallback, null)
+                        },
+                    )
+                }
+            }
+        } catch (error: Exception) {
+            activeImagePick = null
+            releaseOutcomeOnce(current, outcome)
+            runCatching {
+                current.result.error("READ_FAILED", error.message ?: "无法读取图片文件", null)
+            }
+        }
+    }
+
+    private fun readImage(current: ActiveImagePick, uri: Uri): Map<String, Any> {
+        if (current.cancelled.get()) {
+            throw ImagePickException("READ_FAILED", "图片读取已取消")
+        }
+        val resolver = appContext.contentResolver
+        val name = queryImageName(resolver, uri)
+        val opened = try {
+            resolver.openInputStream(uri)
+        } catch (error: Exception) {
+            throw ImagePickException("READ_FAILED", error.message ?: "无法打开图片文件")
+        }
+        val input = opened ?: throw ImagePickException("READ_FAILED", "无法打开图片文件")
+        current.currentInput = input
+        try {
+            val out = ByteArrayOutputStream()
+            val buffer = ByteArray(IMAGE_BUFFER_BYTES)
+            var total = 0
+            while (true) {
+                if (current.cancelled.get()) {
+                    throw ImagePickException("READ_FAILED", "图片读取已取消")
+                }
+                val remaining = MAX_IMAGE_BYTES + 1 - total
+                val requested = minOf(buffer.size, remaining)
+                val count = input.read(buffer, 0, requested)
+                if (count < 0) break
+                if (count == 0) continue
+                total += count
+                if (total > MAX_IMAGE_BYTES) {
+                    throw ImagePickException("IMAGE_TOO_LARGE", "图片文件过大")
+                }
+                out.write(buffer, 0, count)
+            }
+            return mapOf<String, Any>("name" to name, "bytes" to out.toByteArray())
+        } catch (error: ImagePickException) {
+            throw error
+        } catch (error: Exception) {
+            throw ImagePickException("READ_FAILED", error.message ?: "无法读取图片文件")
+        } finally {
+            if (current.currentInput === input) current.currentInput = null
+            runCatching { input.close() }
         }
     }
 
@@ -384,7 +591,11 @@ internal class MusicPickerPlugin :
         }
     }
 
-    private fun queryLyricsName(resolver: ContentResolver, uri: Uri): String {
+    private fun queryDisplayName(
+        resolver: ContentResolver,
+        uri: Uri,
+        fallback: String,
+    ): String {
         var displayName: String? = null
         runCatching {
             resolver.query(
@@ -404,8 +615,14 @@ internal class MusicPickerPlugin :
         }
         return sanitizeName(displayName)
             ?: sanitizeName(runCatching { uri.lastPathSegment }.getOrNull())
-            ?: DEFAULT_LYRICS_NAME
+            ?: fallback
     }
+
+    private fun queryLyricsName(resolver: ContentResolver, uri: Uri): String =
+        queryDisplayName(resolver, uri, DEFAULT_LYRICS_NAME)
+
+    private fun queryImageName(resolver: ContentResolver, uri: Uri): String =
+        queryDisplayName(resolver, uri, DEFAULT_IMAGE_NAME)
 
     private fun releaseOutcomeOnce(current: ActivePick, outcome: DocumentPickerBridge.Outcome) {
         if (current.outcomeReleased.compareAndSet(false, true)) {
@@ -887,6 +1104,9 @@ internal class MusicPickerPlugin :
         const val MAX_LYRICS_BYTES = 512 * 1024
         const val LYRICS_BUFFER_BYTES = 8 * 1024
         const val DEFAULT_LYRICS_NAME = "lyrics.lrc"
+        const val MAX_IMAGE_BYTES = 8 * 1024 * 1024
+        const val IMAGE_BUFFER_BYTES = 64 * 1024
+        const val DEFAULT_IMAGE_NAME = "image.jpg"
         val SUPPORTED_EXTENSIONS = listOf(
             "mp3",
             "flac",

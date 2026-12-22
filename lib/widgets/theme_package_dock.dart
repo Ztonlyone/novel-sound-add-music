@@ -52,8 +52,8 @@ class ThemePackageDock extends StatelessWidget {
       ('home', icons.$1, '首页'),
       if (showDrama) ('drama', icons.$2, '短剧'),
       ('shelf', icons.$3, '书架'),
-      ('profile', icons.$4, '我的'),
       ('music', icons.$5, '音乐'),
+      ('profile', icons.$4, '我的'),
     ];
     final selected = !showDrama && selectedIndex > 0
         ? selectedIndex - 1

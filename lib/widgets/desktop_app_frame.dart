@@ -18,8 +18,8 @@ class DesktopAppFrame extends StatefulWidget {
     (icon: LucideIcons.house, label: '首页'),
     (icon: LucideIcons.clapperboard, label: '短剧'),
     (icon: LucideIcons.library_big, label: '书架'),
-    (icon: LucideIcons.circle_user_round, label: '我的'),
     (icon: LucideIcons.audio_lines, label: '音乐'),
+    (icon: LucideIcons.circle_user_round, label: '我的'),
   ];
 
   @override

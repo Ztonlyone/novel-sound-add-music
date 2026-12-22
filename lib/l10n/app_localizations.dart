@@ -236,6 +236,57 @@ class AppLocalizations {
       lookup('musicSpectrumPermissionDenied');
   String get musicSpectrumUnavailable => lookup('musicSpectrumUnavailable');
 
+  String get musicNowPlayingTitle => lookup('musicNowPlayingTitle');
+  String get musicNowPlayingOpen => lookup('musicNowPlayingOpen');
+  String get musicNowPlayingClose => lookup('musicNowPlayingClose');
+  String get musicNowPlayingBackground => lookup('musicNowPlayingBackground');
+  String get musicNowPlayingBackgroundTitle =>
+      lookup('musicNowPlayingBackgroundTitle');
+  String get musicNowPlayingBackgroundAurora =>
+      lookup('musicNowPlayingBackgroundAurora');
+  String get musicNowPlayingBackgroundDusk =>
+      lookup('musicNowPlayingBackgroundDusk');
+  String get musicNowPlayingBackgroundOcean =>
+      lookup('musicNowPlayingBackgroundOcean');
+  String get musicNowPlayingBackgroundCover =>
+      lookup('musicNowPlayingBackgroundCover');
+  String get musicNowPlayingBackgroundCustom =>
+      lookup('musicNowPlayingBackgroundCustom');
+  String get musicNowPlayingBackgroundPickFailed =>
+      lookup('musicNowPlayingBackgroundPickFailed');
+  String get musicNowPlayingBackgroundTooLarge =>
+      lookup('musicNowPlayingBackgroundTooLarge');
+  String get musicNowPlayingStyleTitle => lookup('musicNowPlayingStyleTitle');
+  String get musicNowPlayingStyleFontSize =>
+      lookup('musicNowPlayingStyleFontSize');
+  String get musicNowPlayingStyleSizeSmall =>
+      lookup('musicNowPlayingStyleSizeSmall');
+  String get musicNowPlayingStyleSizeMedium =>
+      lookup('musicNowPlayingStyleSizeMedium');
+  String get musicNowPlayingStyleSizeLarge =>
+      lookup('musicNowPlayingStyleSizeLarge');
+  String get musicNowPlayingStyleBaseColor =>
+      lookup('musicNowPlayingStyleBaseColor');
+  String get musicNowPlayingStyleHighlightColor =>
+      lookup('musicNowPlayingStyleHighlightColor');
+  String get musicNowPlayingStyleKaraoke =>
+      lookup('musicNowPlayingStyleKaraoke');
+  String get musicNowPlayingStyleKaraokeHint =>
+      lookup('musicNowPlayingStyleKaraokeHint');
+  String get musicNowPlayingStyleReset => lookup('musicNowPlayingStyleReset');
+  String get musicNowPlayingNoLyricsHint =>
+      lookup('musicNowPlayingNoLyricsHint');
+  String get musicNowPlayingColorAuto => lookup('musicNowPlayingColorAuto');
+  String get musicNowPlayingColorWhite => lookup('musicNowPlayingColorWhite');
+  String get musicNowPlayingColorPink => lookup('musicNowPlayingColorPink');
+  String get musicNowPlayingColorRed => lookup('musicNowPlayingColorRed');
+  String get musicNowPlayingColorOrange => lookup('musicNowPlayingColorOrange');
+  String get musicNowPlayingColorYellow => lookup('musicNowPlayingColorYellow');
+  String get musicNowPlayingColorGreen => lookup('musicNowPlayingColorGreen');
+  String get musicNowPlayingColorCyan => lookup('musicNowPlayingColorCyan');
+  String get musicNowPlayingColorBlue => lookup('musicNowPlayingColorBlue');
+  String get musicNowPlayingColorPurple => lookup('musicNowPlayingColorPurple');
+
   static const Map<String, String> _zhMessages = <String, String>{
     'appTitle': '什锦铺',
     'navHome': '首页',
@@ -358,6 +409,39 @@ class AppLocalizations {
     'musicSpectrumRequesting': '等待授权…',
     'musicSpectrumPermissionDenied': '未获得麦克风权限，无法显示频谱；可在系统设置中开启「录音」权限',
     'musicSpectrumUnavailable': '当前设备不支持频谱显示',
+    'musicNowPlayingTitle': '正在播放',
+    'musicNowPlayingOpen': '打开播放页',
+    'musicNowPlayingClose': '返回',
+    'musicNowPlayingBackground': '播放背景',
+    'musicNowPlayingBackgroundTitle': '选择播放背景',
+    'musicNowPlayingBackgroundAurora': '极光',
+    'musicNowPlayingBackgroundDusk': '暮色',
+    'musicNowPlayingBackgroundOcean': '海洋',
+    'musicNowPlayingBackgroundCover': '歌曲封面',
+    'musicNowPlayingBackgroundCustom': '从相册选择…',
+    'musicNowPlayingBackgroundPickFailed': '无法读取所选图片',
+    'musicNowPlayingBackgroundTooLarge': '图片过大（上限 8 MB）',
+    'musicNowPlayingStyleTitle': '歌词样式',
+    'musicNowPlayingStyleFontSize': '字号',
+    'musicNowPlayingStyleSizeSmall': '小',
+    'musicNowPlayingStyleSizeMedium': '标准',
+    'musicNowPlayingStyleSizeLarge': '大',
+    'musicNowPlayingStyleBaseColor': '歌词颜色',
+    'musicNowPlayingStyleHighlightColor': '高亮颜色',
+    'musicNowPlayingStyleKaraoke': '逐字渐变',
+    'musicNowPlayingStyleKaraokeHint': '当前歌词从左到右渐变填充',
+    'musicNowPlayingStyleReset': '恢复默认',
+    'musicNowPlayingNoLyricsHint': '这首歌还没有歌词，导入 .lrc 后即可在此全屏显示',
+    'musicNowPlayingColorAuto': '跟随主题',
+    'musicNowPlayingColorWhite': '白色',
+    'musicNowPlayingColorPink': '粉色',
+    'musicNowPlayingColorRed': '红色',
+    'musicNowPlayingColorOrange': '橙色',
+    'musicNowPlayingColorYellow': '黄色',
+    'musicNowPlayingColorGreen': '绿色',
+    'musicNowPlayingColorCyan': '青色',
+    'musicNowPlayingColorBlue': '蓝色',
+    'musicNowPlayingColorPurple': '紫色',
   };
 
   static const Map<String, String> _zhHantMessages = <String, String>{
@@ -482,6 +566,39 @@ class AppLocalizations {
     'musicSpectrumRequesting': '等待授權…',
     'musicSpectrumPermissionDenied': '未取得麥克風權限，無法顯示頻譜；可在系統設定中開啟「錄音」權限',
     'musicSpectrumUnavailable': '目前裝置不支援頻譜顯示',
+    'musicNowPlayingTitle': '正在播放',
+    'musicNowPlayingOpen': '開啟播放頁',
+    'musicNowPlayingClose': '返回',
+    'musicNowPlayingBackground': '播放背景',
+    'musicNowPlayingBackgroundTitle': '選擇播放背景',
+    'musicNowPlayingBackgroundAurora': '極光',
+    'musicNowPlayingBackgroundDusk': '暮色',
+    'musicNowPlayingBackgroundOcean': '海洋',
+    'musicNowPlayingBackgroundCover': '歌曲封面',
+    'musicNowPlayingBackgroundCustom': '從相簿選擇…',
+    'musicNowPlayingBackgroundPickFailed': '無法讀取所選圖片',
+    'musicNowPlayingBackgroundTooLarge': '圖片過大（上限 8 MB）',
+    'musicNowPlayingStyleTitle': '歌詞樣式',
+    'musicNowPlayingStyleFontSize': '字號',
+    'musicNowPlayingStyleSizeSmall': '小',
+    'musicNowPlayingStyleSizeMedium': '標準',
+    'musicNowPlayingStyleSizeLarge': '大',
+    'musicNowPlayingStyleBaseColor': '歌詞顏色',
+    'musicNowPlayingStyleHighlightColor': '高亮顏色',
+    'musicNowPlayingStyleKaraoke': '逐字漸變',
+    'musicNowPlayingStyleKaraokeHint': '目前歌詞由左至右漸變填色',
+    'musicNowPlayingStyleReset': '恢復預設',
+    'musicNowPlayingNoLyricsHint': '這首歌還沒有歌詞，匯入 .lrc 後即可在此全螢幕顯示',
+    'musicNowPlayingColorAuto': '跟隨主題',
+    'musicNowPlayingColorWhite': '白色',
+    'musicNowPlayingColorPink': '粉色',
+    'musicNowPlayingColorRed': '紅色',
+    'musicNowPlayingColorOrange': '橙色',
+    'musicNowPlayingColorYellow': '黃色',
+    'musicNowPlayingColorGreen': '綠色',
+    'musicNowPlayingColorCyan': '青色',
+    'musicNowPlayingColorBlue': '藍色',
+    'musicNowPlayingColorPurple': '紫色',
   };
 
   static const Map<String, String> _enMessages = <String, String>{
@@ -615,6 +732,41 @@ class AppLocalizations {
     'musicSpectrumPermissionDenied':
         'Microphone permission was denied. Enable it in system settings to show the spectrum.',
     'musicSpectrumUnavailable': 'Spectrum is not supported on this device',
+    'musicNowPlayingTitle': 'Now Playing',
+    'musicNowPlayingOpen': 'Open player',
+    'musicNowPlayingClose': 'Back',
+    'musicNowPlayingBackground': 'Background',
+    'musicNowPlayingBackgroundTitle': 'Choose background',
+    'musicNowPlayingBackgroundAurora': 'Aurora',
+    'musicNowPlayingBackgroundDusk': 'Dusk',
+    'musicNowPlayingBackgroundOcean': 'Ocean',
+    'musicNowPlayingBackgroundCover': 'Track cover',
+    'musicNowPlayingBackgroundCustom': 'Choose image…',
+    'musicNowPlayingBackgroundPickFailed': 'Could not read the selected image',
+    'musicNowPlayingBackgroundTooLarge': 'Image is too large (8 MB max)',
+    'musicNowPlayingStyleTitle': 'Lyrics style',
+    'musicNowPlayingStyleFontSize': 'Font size',
+    'musicNowPlayingStyleSizeSmall': 'Small',
+    'musicNowPlayingStyleSizeMedium': 'Standard',
+    'musicNowPlayingStyleSizeLarge': 'Large',
+    'musicNowPlayingStyleBaseColor': 'Lyrics color',
+    'musicNowPlayingStyleHighlightColor': 'Highlight color',
+    'musicNowPlayingStyleKaraoke': 'Karaoke gradient',
+    'musicNowPlayingStyleKaraokeHint':
+        'Fills the current line from left to right',
+    'musicNowPlayingStyleReset': 'Reset',
+    'musicNowPlayingNoLyricsHint':
+        'No lyrics yet. Import an .lrc file to show them here in full screen.',
+    'musicNowPlayingColorAuto': 'Theme',
+    'musicNowPlayingColorWhite': 'White',
+    'musicNowPlayingColorPink': 'Pink',
+    'musicNowPlayingColorRed': 'Red',
+    'musicNowPlayingColorOrange': 'Orange',
+    'musicNowPlayingColorYellow': 'Yellow',
+    'musicNowPlayingColorGreen': 'Green',
+    'musicNowPlayingColorCyan': 'Cyan',
+    'musicNowPlayingColorBlue': 'Blue',
+    'musicNowPlayingColorPurple': 'Purple',
   };
 }
 

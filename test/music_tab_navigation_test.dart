@@ -84,7 +84,7 @@ Widget _dockApp({
 );
 
 void _expectMusicDestination({required bool showDrama}) {
-  for (final label in ['首页', '书架', '我的', '音乐']) {
+  for (final label in ['首页', '书架', '音乐', '我的']) {
     expect(find.text(label), findsOneWidget, reason: label);
   }
   if (showDrama) {
@@ -92,6 +92,32 @@ void _expectMusicDestination({required bool showDrama}) {
   } else {
     expect(find.text('短剧'), findsNothing);
   }
+}
+
+/// Left-to-right slot order: 首页 / 短剧? / 书架 / 音乐 / 我的.
+void _expectDockOrder(WidgetTester tester, {required bool showDrama}) {
+  double dx(String label) => tester.getCenter(find.text(label)).dx;
+  if (showDrama) {
+    expect(dx('首页'), lessThan(dx('短剧')));
+    expect(dx('短剧'), lessThan(dx('书架')));
+  } else {
+    expect(dx('首页'), lessThan(dx('书架')));
+  }
+  expect(dx('书架'), lessThan(dx('音乐')));
+  expect(dx('音乐'), lessThan(dx('我的')));
+}
+
+/// Top-to-bottom rail order: 首页 / 短剧? / 书架 / 音乐 / 我的.
+void _expectRailOrder(WidgetTester tester, {required bool showDrama}) {
+  double dy(String label) => tester.getCenter(find.text(label)).dy;
+  if (showDrama) {
+    expect(dy('首页'), lessThan(dy('短剧')));
+    expect(dy('短剧'), lessThan(dy('书架')));
+  } else {
+    expect(dy('首页'), lessThan(dy('书架')));
+  }
+  expect(dy('书架'), lessThan(dy('音乐')));
+  expect(dy('音乐'), lessThan(dy('我的')));
 }
 
 void main() {
@@ -114,7 +140,7 @@ void main() {
         AppThemeStyle.minimal,
         AppThemeStyle.archive,
       ]) {
-        testWidgets('${style.name} dock exposes 音乐 and selects logical 4 '
+        testWidgets('${style.name} dock exposes 音乐 and selects logical 3 '
             '(showDrama=$showDrama)', (tester) async {
           final selections = <int>[];
           await tester.pumpWidget(
@@ -137,14 +163,15 @@ void main() {
               fail('unhandled style');
           }
           _expectMusicDestination(showDrama: showDrama);
+          _expectDockOrder(tester, showDrama: showDrama);
           await tester.tap(find.text('音乐'));
           await tester.pumpAndSettle();
-          expect(selections, [4]);
+          expect(selections, [3]);
           expect(tester.takeException(), isNull);
         });
       }
 
-      testWidgets('theme package dock exposes 音乐 and selects logical 4 '
+      testWidgets('theme package dock exposes 音乐 and selects logical 3 '
           '(showDrama=$showDrama)', (tester) async {
         final selections = <int>[];
         final package = _presentationPackage(
@@ -163,15 +190,59 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byType(ThemePackageDock), findsOneWidget);
         _expectMusicDestination(showDrama: showDrama);
+        _expectDockOrder(tester, showDrama: showDrama);
         await tester.tap(find.text('音乐'));
         await tester.pumpAndSettle();
-        expect(selections, [4]);
+        expect(selections, [3]);
         expect(tester.takeException(), isNull);
       });
     }
   });
 
-  testWidgets('classic dock highlights the last slot when selectedIndex is 4', (
+  testWidgets('classic dock highlights 音乐 between 书架 and 我的 at index 3', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(400, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      _app(
+        home: MediaQuery(
+          data: const MediaQueryData(
+            size: Size(400, 900),
+            disableAnimations: true,
+          ),
+          child: Scaffold(
+            body: const SizedBox.expand(),
+            bottomNavigationBar: ClassicShellDock(
+              selectedIndex: 3,
+              onSelected: (_) {},
+              overVideo: false,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('音乐'), findsOneWidget);
+    final dock = tester.getRect(
+      find.byKey(const ValueKey('classic-dock-surface')),
+    );
+    final selection = tester.getRect(
+      find.byKey(const ValueKey('classic-dock-selection')),
+    );
+    final shelf = tester.getRect(find.text('书架'));
+    final music = tester.getRect(find.text('音乐'));
+    final mine = tester.getRect(find.text('我的'));
+    expect(shelf.center.dx, lessThan(music.center.dx));
+    expect(music.center.dx, lessThan(mine.center.dx));
+    expect(selection.center.dx, moreOrLessEquals(music.center.dx, epsilon: 1));
+    expect(selection.right, lessThanOrEqualTo(dock.right - 4 + 0.01));
+    expect(selection.left, greaterThan(dock.left + 4));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('classic dock highlights the last slot 我的 when index is 4', (
     tester,
   ) async {
     await tester.binding.setSurfaceSize(const Size(400, 900));
@@ -196,16 +267,15 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('音乐'), findsOneWidget);
     final dock = tester.getRect(
       find.byKey(const ValueKey('classic-dock-surface')),
     );
     final selection = tester.getRect(
       find.byKey(const ValueKey('classic-dock-selection')),
     );
-    final music = tester.getRect(find.text('音乐'));
-    expect(selection.center.dx, moreOrLessEquals(music.center.dx, epsilon: 1));
-    expect(selection.right, lessThanOrEqualTo(dock.right - 4 + 0.01));
+    final mine = tester.getRect(find.text('我的'));
+    expect(selection.center.dx, moreOrLessEquals(mine.center.dx, epsilon: 1));
+    expect(selection.right, moreOrLessEquals(dock.right - 4, epsilon: 0.01));
     expect(selection.left, greaterThan(dock.left + 4));
     expect(tester.takeException(), isNull);
   });
@@ -229,7 +299,7 @@ void main() {
       ),
     );
 
-    testWidgets('showDrama true exposes five destinations and selects 4', (
+    testWidgets('showDrama true exposes five destinations and selects 3', (
       tester,
     ) async {
       final selections = <int>[];
@@ -240,12 +310,13 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      for (final label in ['首页', '短剧', '书架', '我的', '音乐']) {
+      for (final label in ['首页', '短剧', '书架', '音乐', '我的']) {
         expect(find.text(label), findsOneWidget, reason: label);
       }
+      _expectRailOrder(tester, showDrama: true);
       await tester.tap(find.text('音乐'));
       await tester.pumpAndSettle();
-      expect(selections, [4]);
+      expect(selections, [3]);
       expect(tester.takeException(), isNull);
     });
 
@@ -260,13 +331,14 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      for (final label in ['首页', '书架', '我的', '音乐']) {
+      for (final label in ['首页', '书架', '音乐', '我的']) {
         expect(find.text(label), findsOneWidget, reason: label);
       }
       expect(find.text('短剧'), findsNothing);
-      await tester.tap(find.text('我的'));
-      await tester.pumpAndSettle();
+      _expectRailOrder(tester, showDrama: false);
       await tester.tap(find.text('音乐'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('我的'));
       await tester.pumpAndSettle();
       expect(selections, [3, 4]);
       expect(tester.takeException(), isNull);

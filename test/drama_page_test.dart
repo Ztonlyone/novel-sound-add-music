@@ -1288,10 +1288,12 @@ void main() {
     final home = tester.getCenter(navLabel('首页')).dx;
     final drama = tester.getCenter(navLabel('短剧')).dx;
     final library = tester.getCenter(navLabel('书架')).dx;
+    final music = tester.getCenter(navLabel('音乐')).dx;
     final mine = tester.getCenter(navLabel('我的')).dx;
     expect(home, lessThan(drama));
     expect(drama, lessThan(library));
-    expect(library, lessThan(mine));
+    expect(library, lessThan(music));
+    expect(music, lessThan(mine));
 
     // The destination is lazy: nothing of the 短剧 feed is built before a tap.
     expect(find.byType(DramaPage), findsNothing);

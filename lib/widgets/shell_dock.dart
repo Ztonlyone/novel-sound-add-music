@@ -14,7 +14,7 @@ import 'wenku/src/easy_glass.dart';
 import 'wenku/wenku_ui.dart';
 
 /// 主壳层底部导航：上游 Wenku8 `HomeShell` 的 `GlassDock` + `DockUnderlay`，
-/// 入口换成 fqapp 的首页 / 短剧 / 书架 / 我的 / 音乐。
+/// 入口换成 fqapp 的首页 / 短剧 / 书架 / 音乐 / 我的。
 class ShellDock extends StatelessWidget {
   const ShellDock({
     super.key,
@@ -59,8 +59,8 @@ class ShellDock extends StatelessWidget {
         l10n.navBookshelf,
         symbol: ArchiveSymbol.shelf,
       ),
-      GlassDockItem(CupertinoIcons.person_crop_circle, l10n.navMine),
       GlassDockItem(CupertinoIcons.music_note, l10n.navMusic),
+      GlassDockItem(CupertinoIcons.person_crop_circle, l10n.navMine),
     ];
   }
 

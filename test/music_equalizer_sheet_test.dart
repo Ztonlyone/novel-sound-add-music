@@ -2046,7 +2046,7 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('关闭面板（关闭按钮与直接卸载）调用 stop 释放频谱采集', (tester) async {
+    testWidgets('关闭面板与直接卸载不 stop：active 保持，重新打开显示开关 on + 画布', (tester) async {
       final fake = _FakeSpectrum();
       final fx = _FakeAudioFx()..loadResult = _availableState();
       await _mountSheet(tester, fx, spectrum: fake, size: const Size(390, 900));
@@ -2062,24 +2062,30 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('music-eq-close')));
       await tester.pumpAndSettle();
       expect(find.byType(MusicEqualizerSheet), findsNothing);
-      expect(fake.stopCalls, 1);
+      // 面板关闭不再停止采集，state 保持 active。
+      expect(fake.stopCalls, 0);
+      expect(fake.state.value.active, isTrue);
 
-      // 再次打开：重新 start；直接卸载面板同样触发 stop。
+      // 再次打开：不重新 start，由 state 驱动显示开关 on + 画布。
       await tester.tap(find.byKey(const ValueKey('open-eq-sheet')));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('music-eq-spectrum-toggle')));
-      await tester.pumpAndSettle();
-      expect(fake.startCalls, 2);
+      expect(fake.startCalls, 1);
+      expect(_spectrumToggle(tester).value, isTrue);
       expect(
         find.byKey(const ValueKey('music-eq-spectrum-canvas')),
         findsOneWidget,
       );
+      expect(_spectrumPainter(tester).bars, hasLength(kSpectrumBarCount));
+
+      // 直接卸载同样不 stop，采集保持 active。
       await _unmount(tester);
-      expect(fake.stopCalls, 2);
+      expect(fake.stopCalls, 0);
+      expect(fake.state.value.active, isTrue);
+      expect(fake.calls, <String>['start']);
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('等待授权中卸载面板也调用 stop 取消在途请求，迟到结果不抛异常', (tester) async {
+    testWidgets('等待授权中卸载面板不调用 stop，迟到结果正常生效不抛异常', (tester) async {
       final fake = _FakeSpectrum();
       final gate = Completer<MusicSpectrumStartOutcome>();
       fake.startGate = gate;
@@ -2094,18 +2100,18 @@ void main() {
       expect(fake.stopCalls, 0);
 
       await _unmount(tester);
-      expect(fake.stopCalls, 1);
+      expect(fake.stopCalls, 0);
       gate.complete(MusicSpectrumStartOutcome.started);
       await tester.pump();
-      // 对齐真实服务 generation：stop 后迟到的 start 结果被丢弃，不置 active。
-      expect(fake.state.value.active, isFalse);
+      // 未 stop，因此在途 start 正常置 active；面板已卸载不抛异常。
+      expect(fake.state.value.active, isTrue);
       expect(fake.state.value.requesting, isFalse);
-      expect(fake.calls, <String>['start', 'stop']);
+      expect(fake.calls, <String>['start']);
       expect(tester.takeException(), isNull);
     });
 
     testWidgets(
-      '切后台 paused/hidden/detached 调用 stop，inactive 不停止，resumed 后不自动重启',
+      '独立挂载区块：后台 paused/hidden/detached 调用 stop，inactive 不停，dispose 不 stop',
       (tester) async {
         final fake = _FakeSpectrum();
         final fx = _FakeAudioFx()..loadResult = _availableState();
@@ -2129,48 +2135,62 @@ void main() {
         await tester.pumpAndSettle();
         expect(fake.state.value.active, isTrue);
         expect(canvasFinder, findsOneWidget);
+        expect(fake.startCalls, 1);
+        expect(fake.stopCalls, 0);
 
         // inactive（尚未进入后台）不停止采集。
         tester.binding.handleAppLifecycleStateChanged(
           AppLifecycleState.inactive,
         );
+        await tester.pump();
         expect(fake.stopCalls, 0);
+        expect(fake.state.value.active, isTrue);
         expect(canvasFinder, findsOneWidget);
         tester.binding.handleAppLifecycleStateChanged(
           AppLifecycleState.resumed,
         );
-        await tester.pumpAndSettle();
+        await tester.pump();
 
-        var expectedStarts = 1;
+        var expectedStops = 0;
         for (final lifecycle in const <AppLifecycleState>[
           AppLifecycleState.paused,
           AppLifecycleState.hidden,
           AppLifecycleState.detached,
         ]) {
-          // 每轮从 active 开始（上一轮 stop 已复位，重新开启开关）。
           if (!fake.state.value.active) {
             await tester.tap(toggleFinder);
             await tester.pumpAndSettle();
-            expectedStarts++;
           }
           expect(fake.state.value.active, isTrue, reason: '$lifecycle');
           expect(canvasFinder, findsOneWidget, reason: '$lifecycle');
-          final stopsBefore = fake.stopCalls;
-
           tester.binding.handleAppLifecycleStateChanged(lifecycle);
-          expect(fake.stopCalls, stopsBefore + 1, reason: '$lifecycle');
+          await tester.pump();
+          expectedStops++;
+          expect(fake.stopCalls, expectedStops, reason: '$lifecycle');
           expect(fake.state.value.active, isFalse, reason: '$lifecycle');
-
           tester.binding.handleAppLifecycleStateChanged(
             AppLifecycleState.resumed,
           );
-          await tester.pumpAndSettle();
+          await tester.pump();
+          // 恢复前台后不自动重启。
+          expect(fake.state.value.active, isFalse, reason: '$lifecycle');
           expect(canvasFinder, findsNothing, reason: '$lifecycle');
-          final sw = _spectrumToggle(tester);
-          expect(sw.value, isFalse, reason: '$lifecycle');
-          expect(sw.onChanged, isNotNull, reason: '$lifecycle');
-          expect(fake.startCalls, expectedStarts, reason: '$lifecycle');
+          expect(_spectrumToggle(tester).value, isFalse, reason: '$lifecycle');
+          expect(
+            _spectrumToggle(tester).onChanged,
+            isNotNull,
+            reason: '$lifecycle',
+          );
         }
+
+        // 再次开启后直接卸载：dispose 不 stop，采集保持 active。
+        await tester.tap(toggleFinder);
+        await tester.pumpAndSettle();
+        expect(fake.state.value.active, isTrue);
+        expect(fake.stopCalls, expectedStops);
+        await _unmount(tester);
+        expect(fake.stopCalls, expectedStops);
+        expect(fake.state.value.active, isTrue);
         expect(tester.takeException(), isNull);
       },
     );
@@ -2366,7 +2386,7 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('加载异常/不可用态不构建频谱区块；可用态转不可用时停止频谱', (tester) async {
+    testWidgets('加载异常/不可用态不构建频谱区块；可用态转不可用时不停止频谱', (tester) async {
       // load 抛异常 → 不可用态：无频谱区块、不 start/stop。
       final errorFake = _FakeSpectrum();
       final errorFx = _FakeAudioFx()..loadError = StateError('probe failed');
@@ -2409,7 +2429,7 @@ void main() {
       expect(unavailableFake.stopCalls, 0);
       await _unmount(tester);
 
-      // 可用态激活频谱后转不可用：区块卸载并调用 stop。
+      // 可用态激活频谱后转不可用：区块卸载但不 stop，采集保持 active。
       final fake = _FakeSpectrum();
       final fx = _FakeAudioFx()..loadResult = _availableState();
       await _mountSheet(tester, fx, spectrum: fake, size: const Size(390, 900));
@@ -2423,8 +2443,8 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('频谱'), findsNothing);
-      expect(fake.stopCalls, 1);
-      expect(fake.state.value.active, isFalse);
+      expect(fake.stopCalls, 0);
+      expect(fake.state.value.active, isTrue);
       expect(tester.takeException(), isNull);
     });
 
@@ -2554,7 +2574,7 @@ void main() {
       }
     });
 
-    testWidgets('didUpdateWidget 更换 spectrum：换监听、停止旧频谱并展示新频谱画布', (
+    testWidgets('didUpdateWidget 更换 spectrum：换监听、不停止旧频谱并展示新频谱画布', (
       tester,
     ) async {
       final fakeA = _FakeSpectrum();
@@ -2578,7 +2598,9 @@ void main() {
 
       await tester.pumpWidget(_directHost(fx, spectrum: fakeB));
       await tester.pumpAndSettle();
-      expect(fakeA.stopCalls, 1);
+      // 只换监听：旧实例不 stop，保持 active。
+      expect(fakeA.stopCalls, 0);
+      expect(fakeA.state.value.active, isTrue);
       expect(canvasFinder, findsNothing);
       expect(_spectrumToggle(tester).value, isFalse);
 
@@ -2600,8 +2622,8 @@ void main() {
       expect(_spectrumToggle(tester).value, isTrue);
 
       await _unmount(tester);
-      expect(fakeA.stopCalls, 1);
-      expect(fakeB.stopCalls, 1);
+      expect(fakeA.stopCalls, 0);
+      expect(fakeB.stopCalls, 0);
       expect(tester.takeException(), isNull);
     });
 
@@ -2697,7 +2719,9 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('换 spectrum 后在途 start 迟到完成不覆盖新频谱的本地提示与状态', (tester) async {
+    testWidgets('换 spectrum 后在途 start 迟到完成不覆盖新频谱的本地提示与状态（旧频谱不 stop）', (
+      tester,
+    ) async {
       final fakeA = _FakeSpectrum();
       final gateA = Completer<MusicSpectrumStartOutcome>();
       fakeA.startGate = gateA;
@@ -2724,10 +2748,10 @@ void main() {
       expect(fakeA.startCalls, 1);
       expect(_spectrumStatus(tester), '等待授权…');
 
-      // 在途时换到 B：A 被 stop，区块重置为 B 的 idle 状态。
+      // 在途时换到 B：A 不被 stop，区块重置为 B 的 idle 状态。
       await tester.pumpWidget(_directHost(fx, spectrum: fakeB));
       await tester.pumpAndSettle();
-      expect(fakeA.stopCalls, 1);
+      expect(fakeA.stopCalls, 0);
       expect(_spectrumStatus(tester), isNull);
       expect(_spectrumToggle(tester).value, isFalse);
       expect(_spectrumToggle(tester).onChanged, isNotNull);
@@ -2740,10 +2764,12 @@ void main() {
       expect(_spectrumToggle(tester).value, isFalse);
       expect(_spectrumToggle(tester).onChanged, isNotNull);
 
-      // A 的迟到结果完成：不得覆盖 B 的提示/状态，也不得卡住 B 的开关。
+      // A 的迟到结果完成：旧实例未被 stop 因而自身变为 active，但不得覆盖
+      // B 的提示/状态，也不得卡住 B 的开关。
       gateA.complete(MusicSpectrumStartOutcome.started);
       await tester.pumpAndSettle();
-      expect(fakeA.state.value.active, isFalse, reason: 'stop 后迟到 start 不生效');
+      expect(fakeA.state.value.active, isTrue);
+      expect(fakeB.state.value.active, isFalse);
       expect(_spectrumStatus(tester), '未获得麦克风权限，无法显示频谱；可在系统设置中开启「录音」权限');
       expect(_spectrumToggle(tester).value, isFalse);
       expect(_spectrumToggle(tester).onChanged, isNotNull);
@@ -2762,7 +2788,7 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('真实 MusicSpectrum + fake 通道：拒绝文案 → 授权帧画布 → 关闭面板 stop', (
+    testWidgets('真实 MusicSpectrum + fake 通道：拒绝文案 → 授权帧画布 → 关闭面板不 stop', (
       tester,
     ) async {
       final channel = _RecordingSpectrumChannel()
@@ -2837,13 +2863,13 @@ void main() {
       expect(framePainter.bars, spectrum.state.value.bars);
       expect(spectrum.state.value.samplingRate, 44100);
 
-      // 关闭面板：dispose 调 stop → 通道记录 stop，service 复位并取消事件订阅。
+      // 关闭面板：不再 stop 通道/复位服务，事件订阅保持（由曲库页生命周期负责）。
       await tester.tap(find.byKey(const ValueKey('music-eq-close')));
       await tester.pumpAndSettle();
       expect(find.byType(MusicEqualizerSheet), findsNothing);
-      expect(channel.calls, <String>['start', 'start', 'stop']);
-      expect(spectrum.state.value.active, isFalse);
-      expect(events.controller.hasListener, isFalse);
+      expect(channel.calls, <String>['start', 'start']);
+      expect(spectrum.state.value.active, isTrue);
+      expect(events.controller.hasListener, isTrue);
       expect(tester.takeException(), isNull);
     });
   });

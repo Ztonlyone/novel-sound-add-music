@@ -42,6 +42,7 @@ import 'services/chinese_render_binding.dart';
 import 'services/logging/application_exit_info.dart';
 import 'services/frame_stats.dart';
 import 'services/shell_visibility.dart';
+import 'services/shell_dock_state.dart';
 import 'services/app_theme.dart';
 import 'services/app_theme_style.dart';
 import 'services/appearance_prewarm.dart';
@@ -1082,8 +1083,9 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
               ? () => _selectTab(1)
               : null,
         );
-      case 4:
+      case 3:
         return const MusicLibraryPage(embeddedInShell: true);
+      case 4:
       default:
         return const MinePage();
     }
@@ -1106,6 +1108,9 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
       desktopTab.value = _index;
     }
     shellVisibleTab.value = _index;
+    // Embedded pages collapse their bottom clearance when the dock auto-hides.
+    _dockAutoHide.addListener(_onDockAutoHideChanged);
+    shellDockHidden.value = _dockAutoHide.hidden;
     DramaFeaturePreferences.instance.enabled.addListener(
       _onDramaFeatureChanged,
     );
@@ -1154,6 +1159,10 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
 
   void _onDramaChromeChanged() {
     if (mounted) setState(() {});
+  }
+
+  void _onDockAutoHideChanged() {
+    shellDockHidden.value = _dockAutoHide.hidden;
   }
 
   void _onEinkModeChanged() {
@@ -1280,6 +1289,8 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
     );
     _dockReveal.detach();
     _homeScroll.dispose();
+    _dockAutoHide.removeListener(_onDockAutoHideChanged);
+    shellDockHidden.value = false;
     _dockAutoHide.dispose();
     _pageMotion.dispose();
     super.dispose();
@@ -1300,7 +1311,7 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
         builder: (context, index, _) {
           AudioFloatingRouteScope.configure(
             context,
-            hidden: index == 1 || index == 4,
+            hidden: index == 1 || index == 3,
           );
           return LazyIndexedStack(
             index: index,
@@ -1316,8 +1327,8 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
                     ? () => desktopTab.value = 1
                     : null,
               ),
-              const MinePage(),
               const MusicLibraryPage(embeddedInShell: true),
+              const MinePage(),
             ],
           );
         },
@@ -1327,7 +1338,7 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
     final showDrama = DramaFeaturePreferences.instance.enabled.value;
     AudioFloatingRouteScope.configure(
       context,
-      hidden: _index == 1 || _index == 4,
+      hidden: _index == 1 || _index == 3,
       bottomInset: tablet ? 0 : null,
     );
     final palette = HomePalette.of(context);

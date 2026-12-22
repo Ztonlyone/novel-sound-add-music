@@ -306,9 +306,9 @@ void main() {
     await tester.tap(find.text('书架')); // -> 2，启动弹簧
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 60)); // 仍在途中
-    await tester.tap(find.text('我的')); // -> 3，弹簧活跃时再次 _settleTo
+    await tester.tap(find.text('音乐')); // -> 3，弹簧活跃时再次 _settleTo
     await tester.pump(); // 若重复 start 活跃 Ticker，此处抛异常
-    await tester.tap(find.text('音乐')); // -> 4，活跃弹簧上再次重启
+    await tester.tap(find.text('我的')); // -> 4，活跃弹簧上再次重启
     await tester.pumpAndSettle();
     expect(selected, 4);
     expect(
@@ -586,7 +586,7 @@ void main() {
         onSelected: (index) => selected = index,
       );
 
-      const labels = ['首页', '短剧', '书架', '我的', '音乐'];
+      const labels = ['首页', '短剧', '书架', '音乐', '我的'];
       for (final label in labels) {
         // widget 级：入口的 Semantics 必须显式持有 onTap。
         final semantics = tester.widget<Semantics>(

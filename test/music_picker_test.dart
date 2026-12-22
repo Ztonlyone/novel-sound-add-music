@@ -58,6 +58,7 @@ void main() {
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     eventChannelCalls = <MethodCall>[];
     MusicPicker.debugForPlatformOverride = null;
+    MusicImagePicker.debugForPlatformOverride = null;
     // Mock the EventChannel's outgoing `listen`/`cancel` control calls so the
     // plugin never reaches a real platform channel.
     messenger.setMockMethodCallHandler(_eventChannel, (call) async {
@@ -69,6 +70,7 @@ void main() {
   tearDown(() {
     debugDefaultTargetPlatformOverride = null;
     MusicPicker.debugForPlatformOverride = null;
+    MusicImagePicker.debugForPlatformOverride = null;
     messenger.setMockMethodCallHandler(_methodChannel, null);
     messenger.setMockMethodCallHandler(_eventChannel, null);
     messenger.setMockMethodCallHandler(_fileSelectorChannel, null);
@@ -1895,6 +1897,565 @@ void main() {
       },
     );
   });
+
+  group('MusicImagePick / MusicImagePicker.forPlatform', () {
+    test('MusicImagePick exposes name and bytes', () {
+      final bytes = Uint8List.fromList(<int>[1, 2, 3]);
+      final pick = MusicImagePick(name: 'cover.png', bytes: bytes);
+      expect(pick.name, 'cover.png');
+      expect(pick.bytes, same(bytes));
+      expect(kMaxMusicImageBytes, 8 * 1024 * 1024);
+    });
+
+    test('forPlatform returns AndroidMusicImagePicker on Android', () {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      expect(MusicImagePicker.forPlatform(), isA<AndroidMusicImagePicker>());
+    });
+
+    test(
+      'forPlatform returns FileSelectorMusicImagePicker on other platforms',
+      () {
+        for (final platform in [
+          TargetPlatform.windows,
+          TargetPlatform.macOS,
+          TargetPlatform.linux,
+          TargetPlatform.iOS,
+        ]) {
+          debugDefaultTargetPlatformOverride = platform;
+          expect(
+            MusicImagePicker.forPlatform(),
+            isA<FileSelectorMusicImagePicker>(),
+            reason: 'expected file_selector image picker on $platform',
+          );
+        }
+      },
+    );
+
+    test('forPlatform honors debugForPlatformOverride', () {
+      final fake = _FakeMusicImagePicker();
+      MusicImagePicker.debugForPlatformOverride = fake;
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      expect(MusicImagePicker.forPlatform(), same(fake));
+    });
+
+    test(
+      'forPlatform routes Android through an injected method channel',
+      () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        const customChannel = MethodChannel('test/music_image_custom');
+        final calls = <MethodCall>[];
+        messenger.setMockMethodCallHandler(customChannel, (call) async {
+          calls.add(call);
+          if (call.method == 'pickImage') {
+            return <String, Object?>{
+              'name': 'bg.jpg',
+              'bytes': <int>[1, 2],
+            };
+          }
+          return null;
+        });
+        addTearDown(
+          () => messenger.setMockMethodCallHandler(customChannel, null),
+        );
+
+        final picker = MusicImagePicker.forPlatform(
+          methodChannel: customChannel,
+        );
+        expect(picker, isA<AndroidMusicImagePicker>());
+        final pick = await picker.pickImage(chooserTitle: '选择背景');
+        expect(calls.single.method, 'pickImage');
+        expect(pick, isNotNull);
+        expect(pick!.name, 'bg.jpg');
+        expect(pick.bytes, <int>[1, 2]);
+      },
+    );
+  });
+
+  group('AndroidMusicImagePicker.pickImage', () {
+    test('parses name and bytes with method and args', () async {
+      final calls = <MethodCall>[];
+      final expectedBytes = Uint8List.fromList(<int>[137, 80, 78, 71, 0, 255]);
+      messenger.setMockMethodCallHandler(_methodChannel, (call) async {
+        calls.add(call);
+        if (call.method == 'pickImage') {
+          return <String, Object?>{'name': '背景.png', 'bytes': expectedBytes};
+        }
+        return null;
+      });
+
+      final pick = await AndroidMusicImagePicker().pickImage(
+        chooserTitle: '选择背景',
+      );
+
+      expect(calls, hasLength(1));
+      expect(calls.single.method, 'pickImage');
+      final args = calls.single.arguments as Map;
+      expect(args.keys, <String>['chooserTitle']);
+      expect(args['chooserTitle'], '选择背景');
+      expect(eventChannelCalls, isEmpty);
+
+      expect(pick, isNotNull);
+      expect(pick!.name, '背景.png');
+      expect(pick.bytes, isA<Uint8List>());
+      expect(pick.bytes, expectedBytes);
+    });
+
+    test('omitted chooser title is sent as a null argument', () async {
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(_methodChannel, (call) async {
+        calls.add(call);
+        return <String, Object?>{
+          'name': 'a.webp',
+          'bytes': <int>[7],
+        };
+      });
+
+      final pick = await AndroidMusicImagePicker().pickImage();
+
+      final args = calls.single.arguments as Map;
+      expect(calls.single.method, 'pickImage');
+      expect(args.containsKey('chooserTitle'), isTrue);
+      expect(args['chooserTitle'], isNull);
+      expect(pick!.name, 'a.webp');
+      expect(pick.bytes, <int>[7]);
+    });
+
+    test('accepts plain integer lists and ByteData payloads', () async {
+      messenger.setMockMethodCallHandler(_methodChannel, (call) async {
+        return <String, Object?>{
+          'name': 'list.jpg',
+          'bytes': <int>[1, 2, 3],
+        };
+      });
+      final fromList = await AndroidMusicImagePicker().pickImage();
+      expect(fromList, isNotNull);
+      expect(fromList!.bytes, <int>[1, 2, 3]);
+
+      final raw = Uint8List.fromList(<int>[9, 1, 2, 250, 9]);
+      final view = ByteData.sublistView(raw, 1, 4);
+      final channel = _StubMethodChannel(
+        (call) async => <String, Object?>{'name': 'data.png', 'bytes': view},
+      );
+      final fromByteData = await AndroidMusicImagePicker(
+        methodChannel: channel,
+      ).pickImage();
+      expect(channel.calls.single.method, 'pickImage');
+      expect(fromByteData, isNotNull);
+      expect(fromByteData!.name, 'data.png');
+      expect(fromByteData.bytes, <int>[1, 2, 250]);
+    });
+
+    test('copies Uint8List bytes so later mutations cannot leak', () async {
+      final source = Uint8List.fromList(<int>[4, 5, 6]);
+      messenger.setMockMethodCallHandler(_methodChannel, (call) async {
+        return <String, Object?>{'name': 'copy.jpg', 'bytes': source};
+      });
+
+      final pick = await AndroidMusicImagePicker().pickImage();
+
+      expect(pick, isNotNull);
+      expect(pick!.bytes, <int>[4, 5, 6]);
+      expect(identical(pick.bytes, source), isFalse);
+      source[0] = 99;
+      expect(pick.bytes, <int>[4, 5, 6]);
+    });
+
+    test('defaults missing or blank names to image.jpg', () async {
+      for (final rawName in <Object?>[null, '', '   ', 123, true]) {
+        messenger.setMockMethodCallHandler(_methodChannel, (call) async {
+          return <String, Object?>{
+            'name': rawName,
+            'bytes': <int>[1, 2],
+          };
+        });
+
+        final pick = await AndroidMusicImagePicker().pickImage();
+
+        expect(pick, isNotNull, reason: '$rawName');
+        expect(pick!.name, 'image.jpg', reason: '$rawName');
+        expect(pick.bytes, <int>[1, 2], reason: '$rawName');
+      }
+    });
+
+    test('null or non-map channel results map to a cancelled pick', () async {
+      for (final result in <Object?>[
+        null,
+        'not-a-map',
+        42,
+        <int>[1, 2],
+      ]) {
+        messenger.setMockMethodCallHandler(
+          _methodChannel,
+          (call) async => result,
+        );
+
+        final pick = await AndroidMusicImagePicker().pickImage();
+
+        expect(pick, isNull, reason: '$result');
+      }
+    });
+
+    test('empty or malformed bytes throw READ_FAILED', () async {
+      for (final rawBytes in <Object?>[
+        <int>[],
+        null,
+        'not-bytes',
+        42,
+        <Object?>[1, -1, 3],
+        <Object?>[1, 256],
+      ]) {
+        messenger.setMockMethodCallHandler(_methodChannel, (call) async {
+          return <String, Object?>{'name': 'x.jpg', 'bytes': rawBytes};
+        });
+
+        Object? caught;
+        try {
+          await AndroidMusicImagePicker().pickImage();
+        } catch (error) {
+          caught = error;
+        }
+
+        expect(caught, isA<PlatformException>(), reason: '$rawBytes');
+        expect(
+          (caught! as PlatformException).code,
+          'READ_FAILED',
+          reason: '$rawBytes',
+        );
+      }
+    });
+
+    test('propagates PlatformException codes from the native picker', () async {
+      const codes = <String>[
+        'IMAGE_TOO_LARGE',
+        'READ_FAILED',
+        'PICKER_BUSY',
+        'NO_ACTIVITY',
+        'PICKER_UNAVAILABLE',
+      ];
+      for (final code in codes) {
+        messenger.setMockMethodCallHandler(_methodChannel, (call) async {
+          throw PlatformException(code: code, message: 'native failure');
+        });
+
+        Object? caught;
+        try {
+          await AndroidMusicImagePicker().pickImage();
+        } catch (error) {
+          caught = error;
+        }
+
+        expect(caught, isA<PlatformException>(), reason: code);
+        final exception = caught! as PlatformException;
+        expect(exception.code, code);
+        expect(exception.message, 'native failure');
+      }
+    });
+
+    test('pickImage does not disturb a pending pickAudio token', () async {
+      final calls = <MethodCall>[];
+      final pendingAudio = Completer<Object?>();
+      messenger.setMockMethodCallHandler(_methodChannel, (call) async {
+        calls.add(call);
+        if (call.method == 'pickAudio') return pendingAudio.future;
+        if (call.method == 'pickImage') {
+          return <String, Object?>{
+            'name': 'bg.png',
+            'bytes': <int>[1, 2],
+          };
+        }
+        return null;
+      });
+
+      final imagePicker = AndroidMusicImagePicker();
+      final audioPicker = AndroidMusicPicker();
+      final audioFuture = audioPicker.pickAudio(chooserTitle: '导入音频');
+      await _waitFor(
+        () => calls.any((call) => call.method == 'pickAudio'),
+        reason: 'pickAudio should reach the method channel',
+      );
+      final audioToken =
+          (calls.firstWhere((call) => call.method == 'pickAudio').arguments
+              as Map)['token'];
+      expect(audioToken, isA<String>());
+      expect((audioToken as String), isNotEmpty);
+
+      final imagePick = await imagePicker.pickImage(chooserTitle: '选择背景');
+      expect(imagePick, isNotNull);
+      expect(imagePick!.name, 'bg.png');
+      expect(imagePick.bytes, <int>[1, 2]);
+
+      // cancelCurrent still targets the pending audio pick's token; the image
+      // pick carries no cancel token of its own.
+      await audioPicker.cancelCurrent();
+      final cancelCalls = calls
+          .where((call) => call.method == 'cancelImport')
+          .toList();
+      expect(cancelCalls, hasLength(1));
+      expect((cancelCalls.single.arguments as Map)['token'], audioToken);
+
+      pendingAudio.complete(<String, Object?>{
+        'files': <Object?>[],
+        'rejected': <Object?>[],
+        'cancelled': true,
+      });
+      final outcome = await audioFuture;
+      expect(outcome.cancelled, isTrue);
+    });
+
+    test(
+      'cancelCurrent stays a no-op after a completed pickAudio then pickImage',
+      () async {
+        final calls = <MethodCall>[];
+        final audioTokens = <String>[];
+        messenger.setMockMethodCallHandler(_methodChannel, (call) async {
+          calls.add(call);
+          if (call.method == 'pickAudio') {
+            audioTokens.add((call.arguments as Map)['token'] as String);
+            return <String, Object?>{
+              'files': <Object?>[],
+              'rejected': <Object?>[],
+              'cancelled': true,
+            };
+          }
+          if (call.method == 'pickImage') {
+            return <String, Object?>{
+              'name': 'bg.jpg',
+              'bytes': <int>[9],
+            };
+          }
+          return null;
+        });
+
+        final picker = AndroidMusicPicker();
+        final audioOutcome = await picker.pickAudio(chooserTitle: '导入音频');
+        expect(audioOutcome.cancelled, isTrue);
+        expect(audioTokens, hasLength(1));
+        expect(audioTokens.single, isNotEmpty);
+
+        // The settled audio pick cleared its client token; a following image
+        // pick on the same channel must neither inherit nor disturb it.
+        final image = await AndroidMusicImagePicker().pickImage();
+        expect(image, isNotNull);
+        expect(image!.name, 'bg.jpg');
+        expect(image.bytes, <int>[9]);
+
+        await picker.cancelCurrent();
+
+        expect(calls.map((call) => call.method), <String>[
+          'pickAudio',
+          'pickImage',
+        ]);
+        expect(calls.where((call) => call.method == 'cancelImport'), isEmpty);
+      },
+    );
+  });
+
+  group('FileSelectorMusicImagePicker', () {
+    late Directory tempDir;
+
+    setUp(() async {
+      tempDir = await Directory.systemTemp.createTemp('fqapp-music-image-');
+    });
+
+    tearDown(() async {
+      await deleteTempDir(tempDir);
+    });
+
+    File writeImage(String name, List<int> bytes) {
+      final file = File(p.join(tempDir.path, name));
+      file.writeAsBytesSync(bytes, flush: true);
+      return file;
+    }
+
+    test('pickImage reads a picked image with its name and bytes', () async {
+      final content = <int>[137, 80, 78, 71, 13, 10, 26, 10];
+      final image = writeImage('cover.png', content);
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(_fileSelectorChannel, (call) async {
+        calls.add(call);
+        if (call.method == 'openFile') return <String>[image.path];
+        return null;
+      });
+
+      final pick = await FileSelectorMusicImagePicker().pickImage(
+        chooserTitle: '选择背景',
+      );
+
+      expect(calls, hasLength(1));
+      expect(calls.single.method, 'openFile');
+      final args = calls.single.arguments as Map;
+      expect(args['multiple'], isFalse);
+      final groups = args['acceptedTypeGroups'] as List;
+      expect(groups, hasLength(1));
+      final group = groups.single as Map;
+      expect(group['label'], '选择背景');
+      expect(group['extensions'], <String>['jpg', 'jpeg', 'png', 'webp']);
+      expect(group['mimeTypes'], isNull);
+      expect(group['uniformTypeIdentifiers'], <String>['public.image']);
+      expect(args['confirmButtonText'], '选择背景');
+
+      expect(pick, isNotNull);
+      expect(pick!.name, 'cover.png');
+      expect(pick.bytes, isA<Uint8List>());
+      expect(pick.bytes, content);
+    });
+
+    test('pickImage returns null on cancel with default Image label', () async {
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(_fileSelectorChannel, (call) async {
+        calls.add(call);
+        return null;
+      });
+
+      final pick = await FileSelectorMusicImagePicker().pickImage();
+
+      expect(pick, isNull);
+      expect(calls, hasLength(1));
+      final args = calls.single.arguments as Map;
+      expect(args['confirmButtonText'], isNull);
+      final group = (args['acceptedTypeGroups'] as List).single as Map;
+      expect(group['label'], 'Image');
+      expect(group['extensions'], <String>['jpg', 'jpeg', 'png', 'webp']);
+      expect(group['uniformTypeIdentifiers'], <String>['public.image']);
+    });
+
+    test('pickImage accepts a file exactly at the 8 MiB boundary', () async {
+      final image = writeImage('max.jpg', Uint8List(kMaxMusicImageBytes));
+      final original = FileSelectorPlatform.instance;
+      final fake = _FakeFileSelectorPlatform(() async => XFile(image.path));
+      FileSelectorPlatform.instance = fake;
+      addTearDown(() => FileSelectorPlatform.instance = original);
+
+      final pick = await FileSelectorMusicImagePicker().pickImage();
+
+      expect(fake.openFileCalls, 1);
+      expect(pick, isNotNull);
+      expect(pick!.name, 'max.jpg');
+      expect(pick.bytes, hasLength(kMaxMusicImageBytes));
+    });
+
+    test('pickImage rejects files larger than 8 MiB', () async {
+      final original = FileSelectorPlatform.instance;
+      final fake = _FakeFileSelectorPlatform(
+        () async => XFile.fromData(
+          Uint8List(kMaxMusicImageBytes + 1),
+          name: 'too_big.png',
+        ),
+      );
+      FileSelectorPlatform.instance = fake;
+      addTearDown(() => FileSelectorPlatform.instance = original);
+
+      await expectLater(
+        FileSelectorMusicImagePicker().pickImage(),
+        throwsA(
+          isA<PlatformException>().having(
+            (error) => error.code,
+            'code',
+            'IMAGE_TOO_LARGE',
+          ),
+        ),
+      );
+    });
+
+    test('pickImage treats empty files as READ_FAILED', () async {
+      final original = FileSelectorPlatform.instance;
+      final fake = _FakeFileSelectorPlatform(
+        () async => XFile.fromData(Uint8List(0), name: 'empty.png'),
+      );
+      FileSelectorPlatform.instance = fake;
+      addTearDown(() => FileSelectorPlatform.instance = original);
+
+      Object? caught;
+      try {
+        await FileSelectorMusicImagePicker().pickImage();
+      } catch (error) {
+        caught = error;
+      }
+
+      expect(caught, isA<PlatformException>());
+      final exception = caught! as PlatformException;
+      expect(exception.code, 'READ_FAILED');
+      expect(exception.message, isNotNull);
+      expect(exception.message, isNotEmpty);
+    });
+
+    test('pickImage wraps unreadable files as READ_FAILED', () async {
+      final missing = p.join(tempDir.path, 'missing.png');
+      messenger.setMockMethodCallHandler(_fileSelectorChannel, (call) async {
+        return <String>[missing];
+      });
+
+      Object? caught;
+      try {
+        await FileSelectorMusicImagePicker().pickImage();
+      } catch (error) {
+        caught = error;
+      }
+
+      expect(caught, isA<PlatformException>());
+      final exception = caught! as PlatformException;
+      expect(exception.code, 'READ_FAILED');
+      expect(exception.message, isNotNull);
+      expect(exception.message, isNotEmpty);
+    });
+
+    test('pickImage maps file_selector errors to READ_FAILED', () async {
+      messenger.setMockMethodCallHandler(_fileSelectorChannel, (call) async {
+        throw PlatformException(code: 'picker_unavailable', message: 'boom');
+      });
+
+      await expectLater(
+        FileSelectorMusicImagePicker().pickImage(),
+        throwsA(
+          isA<PlatformException>()
+              .having((error) => error.code, 'code', 'READ_FAILED')
+              .having((error) => error.message, 'message', 'boom'),
+        ),
+      );
+    });
+
+    test('pickImage maps ArgumentError from openFile to READ_FAILED', () async {
+      final original = FileSelectorPlatform.instance;
+      final fake = _FakeFileSelectorPlatform(
+        () async => throw ArgumentError('type group needs a filter'),
+      );
+      FileSelectorPlatform.instance = fake;
+      addTearDown(() => FileSelectorPlatform.instance = original);
+
+      Object? caught;
+      try {
+        await FileSelectorMusicImagePicker().pickImage();
+      } catch (error) {
+        caught = error;
+      }
+
+      expect(fake.openFileCalls, 1);
+      expect(caught, isA<PlatformException>());
+      final exception = caught! as PlatformException;
+      expect(exception.code, 'READ_FAILED');
+      expect(exception.message, contains('type group needs a filter'));
+    });
+
+    test(
+      'pickImage falls back to image.jpg when XFile.name is empty',
+      () async {
+        final original = FileSelectorPlatform.instance;
+        final fake = _FakeFileSelectorPlatform(
+          () async =>
+              XFile.fromData(Uint8List.fromList(<int>[1, 2, 3]), name: ''),
+        );
+        FileSelectorPlatform.instance = fake;
+        addTearDown(() => FileSelectorPlatform.instance = original);
+
+        final pick = await FileSelectorMusicImagePicker().pickImage();
+
+        expect(fake.openFileCalls, 1);
+        expect(pick, isNotNull);
+        expect(pick!.name, 'image.jpg');
+        expect(pick.bytes, <int>[1, 2, 3]);
+      },
+    );
+  });
 }
 
 class _StubMethodChannel extends MethodChannel {
@@ -1910,6 +2471,11 @@ class _StubMethodChannel extends MethodChannel {
     final result = await _onCall(call);
     return result as T?;
   }
+}
+
+class _FakeMusicImagePicker implements MusicImagePicker {
+  @override
+  Future<MusicImagePick?> pickImage({String? chooserTitle}) async => null;
 }
 
 class _FakeFileSelectorPlatform extends FileSelectorPlatform {

@@ -77,6 +77,8 @@ jobs:
             test/music_audio_fx_test.dart
             test/music_equalizer_sheet_test.dart
             test/music_spectrum_test.dart
+            test/music_appearance_test.dart
+            test/music_now_playing_page_test.dart
             test/music_metadata_test.dart
             test/music_metadata_fixtures_test.dart
             test/music_player_test.dart

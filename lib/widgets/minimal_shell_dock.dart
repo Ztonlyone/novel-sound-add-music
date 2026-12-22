@@ -28,8 +28,8 @@ class MinimalShellDock extends StatelessWidget {
       (LucideIcons.house, l10n.navHome),
       (LucideIcons.clapperboard, l10n.navDrama),
       (LucideIcons.library_big, l10n.navBookshelf),
-      (LucideIcons.circle_user_round, l10n.navMine),
       (LucideIcons.audio_lines, l10n.navMusic),
+      (LucideIcons.circle_user_round, l10n.navMine),
     ];
     return showDrama ? all : [all[0], all[2], all[3], all[4]];
   }

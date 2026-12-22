@@ -1,0 +1,3437 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:ui' show Shader, Tristate;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/semantics.dart'
+    show SemanticsAction, SemanticsActionEvent, SemanticsNode;
+import 'package:flutter/services.dart';
+import 'package:flutter_lucide/flutter_lucide.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'package:fqapp/l10n/app_localizations.dart';
+import 'package:fqapp/pages/music_now_playing_page.dart';
+import 'package:fqapp/services/app_theme.dart';
+import 'package:fqapp/services/app_theme_style.dart';
+import 'package:fqapp/services/music_appearance.dart';
+import 'package:fqapp/services/music_library_store.dart';
+import 'package:fqapp/services/music_lyrics.dart';
+import 'package:fqapp/services/music_lyrics_store.dart';
+import 'package:fqapp/services/music_picker.dart';
+import 'package:fqapp/services/music_player.dart';
+import 'package:fqapp/widgets/home/home_design.dart';
+
+/// 1x1 透明 PNG，供自定义/封面背景落盘解码使用。
+final Uint8List _testPng = base64Decode(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+);
+
+/// 可驱动的 [MusicPlayer] 测试替身：位置 / 状态 / 队列能力手动设置。
+class _FakePlayer extends ChangeNotifier implements MusicPlayer {
+  _FakePlayer({
+    MusicTrack? current,
+    Duration position = Duration.zero,
+    Duration duration = const Duration(minutes: 3, seconds: 20),
+    bool playing = false,
+    bool hasPrevious = false,
+    bool hasNext = false,
+  }) {
+    _current = current;
+    _position = position;
+    _duration = duration;
+    _playing = playing;
+    _hasPrevious = hasPrevious;
+    _hasNext = hasNext;
+  }
+
+  MusicTrack? _current;
+  Duration _position = Duration.zero;
+  Duration _duration = const Duration(minutes: 3, seconds: 20);
+  bool _playing = false;
+  bool _hasPrevious = false;
+  bool _hasNext = false;
+
+  final List<Duration> seeks = <Duration>[];
+  int toggleCalls = 0;
+  int nextCalls = 0;
+  int previousCalls = 0;
+
+  void setPosition(Duration position) {
+    _position = position;
+    notifyListeners();
+  }
+
+  void setCurrent(MusicTrack? track, {Duration position = Duration.zero}) {
+    _current = track;
+    _position = position;
+    notifyListeners();
+  }
+
+  void setPlaying(bool value) {
+    _playing = value;
+    notifyListeners();
+  }
+
+  void setDuration(Duration value) {
+    _duration = value;
+    notifyListeners();
+  }
+
+  void setNavigable({bool? hasPrevious, bool? hasNext}) {
+    if (hasPrevious != null) _hasPrevious = hasPrevious;
+    if (hasNext != null) _hasNext = hasNext;
+    notifyListeners();
+  }
+
+  @override
+  MusicTrack? get current => _current;
+
+  @override
+  List<MusicTrack> get queue =>
+      _current == null ? const <MusicTrack>[] : <MusicTrack>[_current!];
+
+  @override
+  Duration get position => _position;
+
+  @override
+  Duration get duration => _duration;
+
+  @override
+  bool get playing => _playing;
+
+  @override
+  bool get hasPrevious => _hasPrevious;
+
+  @override
+  bool get hasNext => _hasNext;
+
+  @override
+  Object? get error => null;
+
+  @override
+  Future<void> playQueue(List<MusicTrack> tracks, int index) async {
+    if (tracks.isEmpty) return;
+    _current = tracks[index.clamp(0, tracks.length - 1)];
+    _position = Duration.zero;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> restore() async {}
+
+  @override
+  Future<void> toggle() async {
+    toggleCalls++;
+    _playing = !_playing;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> resume() async {
+    _playing = true;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> pause() async {
+    _playing = false;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> next() async {
+    nextCalls++;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> previous() async {
+    previousCalls++;
+    notifyListeners();
+  }
+
+  /// 非空时 [seek] 在更新位置前等待该闸门，用于模拟慢 seek。
+  Completer<void>? seekGate;
+
+  @override
+  Future<void> seek(Duration position) async {
+    seeks.add(position);
+    final gate = seekGate;
+    if (gate != null) {
+      await gate.future;
+    }
+    _position = position;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> stop() async {
+    _playing = false;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> stopIfTrack(String id) async {
+    if (_current?.id != id) return;
+    _current = null;
+    _position = Duration.zero;
+    notifyListeners();
+  }
+}
+
+/// 内存曲库替身：不触碰 Hive / 磁盘，外观配置与背景图写入存内存。
+class _FakeLibraryStore extends MusicLibraryStore {
+  _FakeLibraryStore({
+    List<MusicTrack> tracks = const <MusicTrack>[],
+    this.styleConfig,
+    this.backgroundConfig,
+  }) : _tracks = List<MusicTrack>.of(tracks);
+
+  final List<MusicTrack> _tracks;
+
+  /// 模拟曲目在列表中可见、但按 id 查询时已被并发删除。
+  bool hideTracksFromById = false;
+
+  Map<String, dynamic>? styleConfig;
+  Map<String, dynamic>? backgroundConfig;
+  final List<Map<String, dynamic>> savedStyles = <Map<String, dynamic>>[];
+  final List<Map<String, dynamic>> savedBackgrounds = <Map<String, dynamic>>[];
+  final List<({List<int> bytes, String extension})> savedImages =
+      <({List<int> bytes, String extension})>[];
+  String? nextSavedPath;
+  Object? saveImageError;
+
+  void replaceTrack(MusicTrack track) {
+    final index = _tracks.indexWhere((item) => item.id == track.id);
+    if (index >= 0) _tracks[index] = track;
+  }
+
+  @override
+  bool get isReady => true;
+
+  @override
+  Future<void> warmUp() async {}
+
+  @override
+  List<MusicTrack> tracks() => List<MusicTrack>.unmodifiable(_tracks);
+
+  @override
+  MusicTrack? trackById(String id) {
+    if (hideTracksFromById) return null;
+    for (final track in _tracks) {
+      if (track.id == id) return track;
+    }
+    return null;
+  }
+
+  @override
+  Map<String, dynamic>? lyricsStyleConfig() =>
+      styleConfig == null ? null : Map<String, dynamic>.of(styleConfig!);
+
+  @override
+  Future<void> saveLyricsStyleConfig(Map<String, dynamic> config) async {
+    savedStyles.add(Map<String, dynamic>.of(config));
+    styleConfig = Map<String, dynamic>.of(config);
+  }
+
+  @override
+  Map<String, dynamic>? playerBackgroundConfig() => backgroundConfig == null
+      ? null
+      : Map<String, dynamic>.of(backgroundConfig!);
+
+  @override
+  Future<void> savePlayerBackgroundConfig(Map<String, dynamic> config) async {
+    savedBackgrounds.add(Map<String, dynamic>.of(config));
+    backgroundConfig = Map<String, dynamic>.of(config);
+  }
+
+  @override
+  Future<String?> saveBackgroundImage(List<int> bytes, String extension) async {
+    savedImages.add((bytes: List<int>.of(bytes), extension: extension));
+    final error = saveImageError;
+    if (error != null) throw error;
+    return nextSavedPath;
+  }
+}
+
+/// 内存歌词门面替身：文档存内存，`attachBytes` 记录写入并更新文档。
+class _FakeLyricsStore implements MusicLyricsStore {
+  final Map<String, LrcDocument> documents = <String, LrcDocument>{};
+  final Map<String, Completer<LrcDocument?>> pendingLoads =
+      <String, Completer<LrcDocument?>>{};
+
+  @override
+  final ValueNotifier<int> changes = ValueNotifier<int>(0);
+
+  final List<String> loadCalls = <String>[];
+  final List<({String trackId, List<int> bytes})> attached =
+      <({String trackId, List<int> bytes})>[];
+  Object? attachError;
+  bool attachReturnsNull = false;
+
+  @override
+  Future<LrcDocument?> load(MusicTrack track) async {
+    loadCalls.add(track.id);
+    final pending = pendingLoads[track.id];
+    if (pending != null) return pending.future;
+    return documents[track.id];
+  }
+
+  @override
+  Future<MusicTrack?> attachBytes(MusicTrack track, List<int> bytes) async {
+    attached.add((trackId: track.id, bytes: List<int>.of(bytes)));
+    final error = attachError;
+    if (error != null) throw error;
+    if (attachReturnsNull) return null;
+    final document = LrcParser.parseBytes(bytes);
+    if (document.isEmpty) return null;
+    documents[track.id] = document;
+    changes.value++;
+    return track;
+  }
+
+  @override
+  Future<MusicTrack?> attachText(MusicTrack track, String text) async {
+    final document = LrcParser.parse(text);
+    if (document.isEmpty) return null;
+    documents[track.id] = document;
+    changes.value++;
+    return track;
+  }
+
+  @override
+  Future<MusicTrack?> importSidecar(MusicTrack track, String lrcPath) async =>
+      null;
+
+  @override
+  void invalidate(String trackId) {
+    documents.remove(trackId);
+    changes.value++;
+  }
+
+  @override
+  void dispose() {
+    changes.dispose();
+  }
+}
+
+class _FakePicker implements MusicPicker {
+  MusicLyricsPick? lyricsPick;
+  Object? lyricsPickError;
+  Completer<MusicLyricsPick?>? pendingLyricsPick;
+  int lyricsPickCalls = 0;
+  final List<String?> lyricsChooserTitles = <String?>[];
+
+  @override
+  Future<MusicLyricsPick?> pickLyrics({String? chooserTitle}) async {
+    lyricsPickCalls++;
+    lyricsChooserTitles.add(chooserTitle);
+    final pending = pendingLyricsPick;
+    if (pending != null) return pending.future;
+    final error = lyricsPickError;
+    if (error != null) throw error;
+    return lyricsPick;
+  }
+
+  @override
+  Future<MusicPickOutcome> pickAudio({String? chooserTitle}) async =>
+      const MusicPickOutcome(cancelled: true);
+
+  @override
+  Stream<MusicImportProgress> get progress =>
+      const Stream<MusicImportProgress>.empty();
+
+  @override
+  Future<void> cancelCurrent() async {}
+
+  @override
+  Future<void> discardStaged(Iterable<MusicPickedFile> files) async {}
+}
+
+class _FakeImagePicker implements MusicImagePicker {
+  MusicImagePick? imagePick;
+  Object? imagePickError;
+  Completer<MusicImagePick?>? pendingImagePick;
+  int imagePickCalls = 0;
+  final List<String?> chooserTitles = <String?>[];
+
+  @override
+  Future<MusicImagePick?> pickImage({String? chooserTitle}) async {
+    imagePickCalls++;
+    chooserTitles.add(chooserTitle);
+    final pending = pendingImagePick;
+    if (pending != null) return pending.future;
+    final error = imagePickError;
+    if (error != null) throw error;
+    return imagePick;
+  }
+}
+
+MusicTrack _track(
+  String id, {
+  String? title,
+  String? sourceName,
+  String artist = '',
+  String album = '',
+  String lyricsPath = '',
+  String coverPath = '',
+  int durationMs = 200000,
+}) => MusicTrack(
+  id: id,
+  title: title ?? '曲目$id',
+  artist: artist,
+  album: album,
+  filePath: '/tmp/$id.mp3',
+  sourceName: sourceName ?? '$id.mp3',
+  sizeBytes: 4,
+  addedAt: 1,
+  durationMs: durationMs,
+  lyricsPath: lyricsPath,
+  coverPath: coverPath,
+);
+
+MusicLyricsPick _pick(String name, String content) => MusicLyricsPick(
+  name: name,
+  bytes: Uint8List.fromList(utf8.encode(content)),
+);
+
+MusicLyricsPick _pickBytes(String name, List<int> bytes) =>
+    MusicLyricsPick(name: name, bytes: Uint8List.fromList(bytes));
+
+String _syncedLines(int count, {String prefix = '第'}) {
+  return <String>[
+    for (var i = 0; i < count; i++)
+      '[${(i * 2 ~/ 60).toString().padLeft(2, '0')}:${(i * 2 % 60).toString().padLeft(2, '0')}.00]$prefix$i行',
+  ].join('\n');
+}
+
+Widget _app(
+  Widget home, {
+  bool disableAnimations = false,
+  bool eink = false,
+  double textScale = 1.0,
+}) => MaterialApp(
+  theme: AppTheme.createTheme(
+    Brightness.light,
+    style: AppThemeStyle.classic,
+    einkMode: eink,
+  ),
+  themeAnimationDuration: Duration.zero,
+  locale: const Locale('zh', 'CN'),
+  supportedLocales: AppLocalizations.supportedLocales,
+  localizationsDelegates: const [
+    AppLocalizations.delegate,
+    ...GlobalMaterialLocalizations.delegates,
+  ],
+  builder: (context, child) => MediaQuery(
+    data: MediaQuery.of(context).copyWith(
+      disableAnimations: disableAnimations,
+      textScaler: TextScaler.linear(textScale),
+    ),
+    child: child!,
+  ),
+  home: home,
+);
+
+Future<void> _pumpPage(
+  WidgetTester tester, {
+  required _FakePlayer player,
+  required _FakeLibraryStore store,
+  required _FakeLyricsStore lyricsStore,
+  _FakePicker? picker,
+  _FakeImagePicker? imagePicker,
+  MusicAppearanceStore? appearance,
+  bool disableAnimations = false,
+  bool eink = false,
+  double textScale = 1.0,
+  Size size = const Size(390, 640),
+}) async {
+  await tester.binding.setSurfaceSize(size);
+  addTearDown(() => tester.binding.setSurfaceSize(null));
+  addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+  einkModeNotifier.value = eink;
+  await tester.pumpWidget(
+    _app(
+      MusicNowPlayingPage(
+        player: player,
+        store: store,
+        lyricsStore: lyricsStore,
+        picker: picker ?? _FakePicker(),
+        imagePicker: imagePicker ?? _FakeImagePicker(),
+        appearance: appearance,
+      ),
+      disableAnimations: disableAnimations,
+      eink: eink,
+      textScale: textScale,
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
+Text _lineText(WidgetTester tester, int index) => tester.widget<Text>(
+  find.descendant(
+    of: find.byKey(ValueKey('music-now-playing-line-$index')),
+    matching: find.byType(Text),
+  ),
+);
+
+SemanticsNode _lineSemantics(WidgetTester tester, int index) =>
+    tester.getSemantics(find.byKey(ValueKey('music-now-playing-line-$index')));
+
+ScrollPosition _lyricsScroll(WidgetTester tester) {
+  final scrollable = find.ancestor(
+    of: find.byKey(const ValueKey('music-now-playing-line-0')),
+    matching: find.byType(Scrollable),
+  );
+  return tester.state<ScrollableState>(scrollable.first).position;
+}
+
+/// 页面背景层的 `Image.file`（底部封面缩略图会被 `ResizeImage` 包裹，
+/// 直接持有 `FileImage` 的只有背景层）。
+Image? _backgroundFileImage(WidgetTester tester) {
+  for (final widget in tester.widgetList<Image>(find.byType(Image))) {
+    if (widget.image is FileImage) return widget;
+  }
+  return null;
+}
+
+/// 页面背景层的 `Image.asset`（面板关闭时页面只有背景一张资产图）。
+Image? _backgroundAssetImage(WidgetTester tester) {
+  for (final widget in tester.widgetList<Image>(find.byType(Image))) {
+    if (widget.image is AssetImage) return widget;
+  }
+  return null;
+}
+
+Finder _feedbackText(String message) => find.descendant(
+  of: find.byKey(const ValueKey('music-now-playing-feedback')),
+  matching: find.text(message),
+);
+
+Future<void> _openStyleSheet(WidgetTester tester) async {
+  await tester.tap(find.byKey(const ValueKey('music-now-playing-style')));
+  await tester.pumpAndSettle();
+  expect(
+    find.byKey(const ValueKey('music-lyrics-style-sheet')),
+    findsOneWidget,
+  );
+}
+
+Future<void> _openBackgroundSheet(WidgetTester tester) async {
+  await tester.tap(find.byKey(const ValueKey('music-now-playing-background')));
+  await tester.pumpAndSettle();
+  expect(find.byKey(const ValueKey('music-background-sheet')), findsOneWidget);
+}
+
+Finder _inPreset(String presetId, Finder matching) => find.descendant(
+  of: find.byKey(ValueKey('music-background-preset-$presetId')),
+  matching: matching,
+);
+
+Directory _tempDir(String prefix) {
+  final dir = Directory.systemTemp.createTempSync(prefix);
+  addTearDown(() {
+    if (dir.existsSync()) dir.deleteSync(recursive: true);
+  });
+  return dir;
+}
+
+File _tempPng(Directory dir, String name) {
+  final file = File('${dir.path}${Platform.pathSeparator}$name');
+  file.writeAsBytesSync(_testPng);
+  return file;
+}
+
+final Color _baseAuto = Colors.white.withValues(alpha: 0.56);
+const Color _red = Color(0xFFFF6B6B);
+const Color _pink = Color(0xFFFF8FB1);
+const Color _cyan = Color(0xFF62E0E6);
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  setUp(() {
+    einkModeNotifier.value = false;
+    oledModeNotifier.value = false;
+  });
+
+  tearDown(() {
+    einkModeNotifier.value = false;
+    oledModeNotifier.value = false;
+  });
+
+  testWidgets('基础渲染：默认极光背景、scrim、顶栏、空态与底部控制', (tester) async {
+    final track = _track(
+      't1',
+      title: '夜曲',
+      sourceName: '夜曲.mp3',
+      artist: '周杰伦',
+      album: '十一月的萧邦',
+    );
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore();
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+    );
+
+    expect(find.byKey(const ValueKey('music-now-playing-page')), findsOne);
+    expect(find.byType(Scaffold), findsOne);
+    expect(
+      tester
+          .widget<Scaffold>(
+            find.byKey(const ValueKey('music-now-playing-page')),
+          )
+          .backgroundColor,
+      Colors.black,
+    );
+    // 顶栏。
+    expect(find.text('正在播放'), findsOneWidget);
+    expect(
+      tester
+          .widget<IconButton>(
+            find.byKey(const ValueKey('music-now-playing-close')),
+          )
+          .tooltip,
+      '返回',
+    );
+    expect(
+      tester
+          .widget<IconButton>(
+            find.byKey(const ValueKey('music-now-playing-background')),
+          )
+          .tooltip,
+      '播放背景',
+    );
+    expect(
+      tester
+          .widget<IconButton>(
+            find.byKey(const ValueKey('music-now-playing-style')),
+          )
+          .tooltip,
+      '歌词样式',
+    );
+    // 背景：默认极光 + 深色 scrim。
+    final background = _backgroundAssetImage(tester);
+    expect(background, isNotNull);
+    expect(
+      (background!.image as AssetImage).assetName,
+      'assets/music/backgrounds/aurora.jpg',
+    );
+    final scrims = tester
+        .widgetList<DecoratedBox>(find.byType(DecoratedBox))
+        .where((box) {
+          final decoration = box.decoration;
+          return decoration is BoxDecoration &&
+              decoration.gradient is LinearGradient;
+        })
+        .map(
+          (box) => (box.decoration as BoxDecoration).gradient as LinearGradient,
+        )
+        .where((gradient) => gradient.colors.length == 3)
+        .toList();
+    expect(scrims, hasLength(1));
+    expect(scrims.single.stops, <double>[0.0, 0.5, 1.0]);
+    expect(scrims.single.colors, <Color>[
+      Colors.black.withValues(alpha: 0.28),
+      Colors.black.withValues(alpha: 0.30),
+      Colors.black.withValues(alpha: 0.78),
+    ]);
+    // 空态。
+    expect(find.text('暂无歌词'), findsOneWidget);
+    expect(find.text('这首歌还没有歌词，导入 .lrc 后即可在此全屏显示'), findsOneWidget);
+    expect(find.byKey(const ValueKey('music-now-playing-import')), findsOne);
+    expect(find.byIcon(LucideIcons.audio_lines), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    // 底部信息与时间。
+    expect(find.text('夜曲'), findsOneWidget);
+    expect(find.text('周杰伦 · 十一月的萧邦'), findsOneWidget);
+    expect(find.text('00:00'), findsOneWidget);
+    expect(find.text('03:20'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('music-now-playing-progress')),
+      findsOneWidget,
+    );
+    expect(
+      tester
+          .widget<Slider>(
+            find.byKey(const ValueKey('music-now-playing-progress')),
+          )
+          .value,
+      0.0,
+    );
+    expect(
+      tester
+          .widget<IconButton>(
+            find.byKey(const ValueKey('music-now-playing-play-toggle')),
+          )
+          .tooltip,
+      '播放',
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('加载态显示静态文案无进度圈，完成后显示空态', (tester) async {
+    final track = _track('t1', title: '夜曲', sourceName: '夜曲.mp3');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final pending = Completer<LrcDocument?>();
+    final lyricsStore = _FakeLyricsStore()..pendingLoads['t1'] = pending;
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+    );
+
+    expect(find.text('加载中…'), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(find.text('暂无歌词'), findsNothing);
+    expect(lyricsStore.loadCalls, ['t1']);
+
+    pending.complete(null);
+    await tester.pumpAndSettle();
+    expect(find.text('加载中…'), findsNothing);
+    expect(find.text('暂无歌词'), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('空态导入取消：无变化无提示', (tester) async {
+    final track = _track('t1', title: '夜曲', sourceName: '夜曲.mp3');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore();
+    final picker = _FakePicker();
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      picker: picker,
+    );
+
+    await tester.tap(find.byKey(const ValueKey('music-now-playing-import')));
+    await tester.pumpAndSettle();
+    expect(picker.lyricsPickCalls, 1);
+    expect(picker.lyricsChooserTitles, ['导入歌词']);
+    expect(lyricsStore.attached, isEmpty);
+    expect(
+      find.byKey(const ValueKey('music-now-playing-feedback')),
+      findsNothing,
+    );
+    expect(find.byType(SnackBar), findsNothing);
+    expect(find.text('暂无歌词'), findsOneWidget);
+    expect(
+      tester
+          .widget<OutlinedButton>(
+            find.byKey(const ValueKey('music-now-playing-import')),
+          )
+          .onPressed,
+      isNotNull,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('导入唯一命中当前曲目：自动绑定并刷新全屏歌词', (tester) async {
+    final track = _track('t1', title: '夜曲', sourceName: '夜曲.mp3');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore();
+    final picker = _FakePicker()
+      ..lyricsPick = _pick('夜曲.lrc', '[00:01.00]第一句\n[00:03.00]第二句');
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      picker: picker,
+    );
+
+    await tester.tap(find.byKey(const ValueKey('music-now-playing-import')));
+    await tester.pumpAndSettle();
+
+    expect(picker.lyricsPickCalls, 1);
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(lyricsStore.attached, hasLength(1));
+    expect(lyricsStore.attached.single.trackId, 't1');
+    expect(find.text('暂无歌词'), findsNothing);
+    expect(find.text('第一句'), findsOneWidget);
+    expect(find.text('第二句'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('music-now-playing-line-0')),
+      findsOneWidget,
+    );
+    expect(_feedbackText('歌词已导入'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('music-now-playing-feedback')),
+      findsOneWidget,
+    );
+    expect(find.byType(SnackBar), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('导入命中多首弹选曲对话框：取消无操作，选定后绑定', (tester) async {
+    final t1 = _track('t1', title: '夜曲', sourceName: '夜曲.mp3');
+    final t2 = _track('t2', title: '夜曲', sourceName: '夜曲.flac');
+    final t3 = _track('t3', title: '晴天', sourceName: '晴天.mp3');
+    final player = _FakePlayer(current: t1);
+    final store = _FakeLibraryStore(tracks: [t1, t2, t3]);
+    final lyricsStore = _FakeLyricsStore();
+    final picker = _FakePicker()..lyricsPick = _pick('夜曲.lrc', '[00:02.00]新歌词');
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      picker: picker,
+    );
+
+    await tester.tap(find.byKey(const ValueKey('music-now-playing-import')));
+    await tester.pumpAndSettle();
+    expect(find.text('选择歌曲'), findsOneWidget);
+    expect(find.byKey(const ValueKey('music-lyrics-pick-t1')), findsOneWidget);
+    expect(find.byKey(const ValueKey('music-lyrics-pick-t2')), findsOneWidget);
+    expect(find.byKey(const ValueKey('music-lyrics-pick-t3')), findsNothing);
+    expect(lyricsStore.attached, isEmpty);
+
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(lyricsStore.attached, isEmpty);
+    expect(
+      find.byKey(const ValueKey('music-now-playing-feedback')),
+      findsNothing,
+    );
+    expect(find.text('暂无歌词'), findsOneWidget);
+
+    // 再次导入并选择非当前曲目 t2：写入 t2，当前 t1 仍空态，提示已导入。
+    await tester.tap(find.byKey(const ValueKey('music-now-playing-import')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('music-lyrics-pick-t2')));
+    await tester.pumpAndSettle();
+    expect(lyricsStore.attached, hasLength(1));
+    expect(lyricsStore.attached.single.trackId, 't2');
+    expect(_feedbackText('歌词已导入'), findsOneWidget);
+    expect(find.text('暂无歌词'), findsOneWidget);
+    expect(find.text('新歌词'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('导入无匹配曲目：列出全部曲目，选择当前曲目后刷新', (tester) async {
+    final t1 = _track('t1', title: '晴天', sourceName: '晴天.mp3');
+    final t2 = _track('t2', title: '七里香', sourceName: '七里香.flac');
+    final player = _FakePlayer(current: t1);
+    final store = _FakeLibraryStore(tracks: [t1, t2]);
+    final lyricsStore = _FakeLyricsStore();
+    final picker = _FakePicker()
+      ..lyricsPick = _pick('未匹配.lrc', '[00:00.00]未匹配歌词');
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      picker: picker,
+    );
+
+    await tester.tap(find.byKey(const ValueKey('music-now-playing-import')));
+    await tester.pumpAndSettle();
+    expect(find.text('选择歌曲'), findsOneWidget);
+    expect(find.byKey(const ValueKey('music-lyrics-pick-t1')), findsOneWidget);
+    expect(find.byKey(const ValueKey('music-lyrics-pick-t2')), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('music-lyrics-pick-t1')));
+    await tester.pumpAndSettle();
+    expect(lyricsStore.attached.single.trackId, 't1');
+    expect(find.text('未匹配歌词'), findsOneWidget);
+    expect(find.text('暂无歌词'), findsNothing);
+    expect(_feedbackText('歌词已导入'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('导入进行中按钮禁用且不重复触发选择器', (tester) async {
+    final track = _track('t1', title: '夜曲', sourceName: '夜曲.mp3');
+    final pending = Completer<MusicLyricsPick?>();
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore();
+    final picker = _FakePicker()..pendingLyricsPick = pending;
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      picker: picker,
+    );
+
+    final button = find.byKey(const ValueKey('music-now-playing-import'));
+    await tester.tap(button);
+    await tester.pump();
+    expect(picker.lyricsPickCalls, 1);
+    expect(tester.widget<OutlinedButton>(button).onPressed, isNull);
+
+    await tester.tap(button, warnIfMissed: false);
+    await tester.pump();
+    expect(picker.lyricsPickCalls, 1);
+
+    pending.complete(null);
+    await tester.pumpAndSettle();
+    expect(tester.widget<OutlinedButton>(button).onPressed, isNotNull);
+    expect(
+      find.byKey(const ValueKey('music-now-playing-feedback')),
+      findsNothing,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('导入失败：LYRICS_TOO_LARGE 映射为歌词文件过大', (tester) async {
+    final track = _track('t1', title: '夜曲', sourceName: '夜曲.mp3');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore();
+    final picker = _FakePicker()
+      ..lyricsPickError = PlatformException(
+        code: 'LYRICS_TOO_LARGE',
+        message: 'too big',
+      );
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      picker: picker,
+    );
+
+    await tester.tap(find.byKey(const ValueKey('music-now-playing-import')));
+    await tester.pumpAndSettle();
+    expect(_feedbackText('导入歌词失败：歌词文件过大'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('music-now-playing-feedback')),
+      findsOneWidget,
+    );
+    expect(find.byType(SnackBar), findsNothing);
+    expect(lyricsStore.attached, isEmpty);
+    expect(find.text('暂无歌词'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('导入失败：PlatformException 使用 message，无 message 回退 code', (
+    tester,
+  ) async {
+    final track = _track('t1', title: '夜曲', sourceName: '夜曲.mp3');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore();
+    final picker = _FakePicker()
+      ..lyricsPickError = PlatformException(
+        code: 'READ_FAILED',
+        message: '磁盘错误',
+      );
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      picker: picker,
+    );
+
+    final button = find.byKey(const ValueKey('music-now-playing-import'));
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(_feedbackText('导入歌词失败：磁盘错误'), findsOneWidget);
+
+    picker.lyricsPickError = PlatformException(code: 'PICKER_BUSY');
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(_feedbackText('导入歌词失败：PICKER_BUSY'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('导入失败：缺插件与其他异常同样提示且不写入', (tester) async {
+    final track = _track('t1', title: '夜曲', sourceName: '夜曲.mp3');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore();
+    final picker = _FakePicker()
+      ..lyricsPickError = MissingPluginException('no picker');
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      picker: picker,
+    );
+
+    final button = find.byKey(const ValueKey('music-now-playing-import'));
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(_feedbackText('导入歌词失败：无法打开文件选择器'), findsOneWidget);
+
+    picker.lyricsPickError = StateError('boom');
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(_feedbackText('导入歌词失败：Bad state: boom'), findsOneWidget);
+    expect(lyricsStore.attached, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('导入空文档与超过 512 KiB 文本失败且不写入', (tester) async {
+    final track = _track('t1', title: '夜曲', sourceName: '夜曲.mp3');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore();
+    final picker = _FakePicker()..lyricsPick = _pick('夜曲.lrc', '  \n \n');
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      picker: picker,
+    );
+
+    final button = find.byKey(const ValueKey('music-now-playing-import'));
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(_feedbackText('导入歌词失败：暂无歌词'), findsOneWidget);
+    expect(lyricsStore.attached, isEmpty);
+
+    picker.lyricsPick = _pickBytes(
+      '夜曲.lrc',
+      List<int>.filled(LrcParser.maxFileBytes + 1, 0x61),
+    );
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(_feedbackText('导入歌词失败：歌词文件过大'), findsOneWidget);
+    expect(lyricsStore.attached, isEmpty);
+    expect(find.text('暂无歌词'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('曲库为空与选曲后曲目已不存在时提示失败', (tester) async {
+    final track = _track('t1', title: '夜曲', sourceName: '夜曲.mp3');
+    final player = _FakePlayer(current: track);
+    final emptyStore = _FakeLibraryStore();
+    final lyricsStore = _FakeLyricsStore();
+    final picker = _FakePicker()..lyricsPick = _pick('夜曲.lrc', '[00:00.00]第一句');
+    await _pumpPage(
+      tester,
+      player: player,
+      store: emptyStore,
+      lyricsStore: lyricsStore,
+      picker: picker,
+    );
+
+    var button = find.byKey(const ValueKey('music-now-playing-import'));
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(_feedbackText('导入歌词失败：曲库为空，请先导入音乐'), findsOneWidget);
+    expect(find.text('选择歌曲'), findsNothing);
+    expect(lyricsStore.attached, isEmpty);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    final hiddenStore = _FakeLibraryStore(tracks: [track])
+      ..hideTracksFromById = true;
+    final hiddenLyrics = _FakeLyricsStore();
+    await _pumpPage(
+      tester,
+      player: player,
+      store: hiddenStore,
+      lyricsStore: hiddenLyrics,
+      picker: picker,
+    );
+    button = find.byKey(const ValueKey('music-now-playing-import'));
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(_feedbackText('导入歌词失败：曲目已不存在'), findsOneWidget);
+    expect(hiddenLyrics.attached, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('attachBytes 返回 null 或抛异常时提示失败', (tester) async {
+    final track = _track('t1', title: '夜曲', sourceName: '夜曲.mp3');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..attachReturnsNull = true;
+    final picker = _FakePicker()..lyricsPick = _pick('夜曲.lrc', '[00:00.00]第一句');
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      picker: picker,
+    );
+
+    final button = find.byKey(const ValueKey('music-now-playing-import'));
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(_feedbackText('导入歌词失败：曲目已不存在'), findsOneWidget);
+    expect(lyricsStore.attached, hasLength(1));
+
+    lyricsStore.attachReturnsNull = false;
+    lyricsStore.attachError = PlatformException(code: 'IO', message: '写盘失败');
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(_feedbackText('导入歌词失败：写盘失败'), findsOneWidget);
+    expect(lyricsStore.attached, hasLength(2));
+    expect(find.text('暂无歌词'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('内联反馈 4 秒后自动清除，重复提示重置计时', (tester) async {
+    final track = _track('t1', title: '夜曲', sourceName: '夜曲.mp3');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore();
+    final picker = _FakePicker()
+      ..lyricsPickError = PlatformException(
+        code: 'LYRICS_TOO_LARGE',
+        message: 'too big',
+      );
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      picker: picker,
+    );
+
+    final button = find.byKey(const ValueKey('music-now-playing-import'));
+    const message = '导入歌词失败：歌词文件过大';
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(_feedbackText(message), findsOneWidget);
+
+    await tester.pump(const Duration(seconds: 2));
+    expect(_feedbackText(message), findsOneWidget);
+
+    // 再次触发同文案：计时重置，2 秒后仍可见。
+    await tester.tap(button);
+    await tester.pump();
+    expect(_feedbackText(message), findsOneWidget);
+    await tester.pump(const Duration(seconds: 2));
+    expect(_feedbackText(message), findsOneWidget);
+
+    await tester.pump(const Duration(seconds: 3));
+    expect(_feedbackText(message), findsNothing);
+    expect(
+      find.byKey(const ValueKey('music-now-playing-feedback')),
+      findsNothing,
+    );
+    expect(find.byType(SnackBar), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('同步歌词默认样式与高亮随播放位置切换', (tester) async {
+    final document = LrcParser.parse(_syncedLines(24));
+    final track = _track('t1', title: '同步曲', artist: '歌手');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+    );
+
+    // 位置 0s：第 0 行高亮（字号 18 / w600），渐变进度 0 用基础色。
+    var active = _lineText(tester, 0);
+    expect(active.style?.fontSize, 18);
+    expect(active.style?.fontWeight, FontWeight.w600);
+    expect(active.style?.color, _baseAuto);
+    var other = _lineText(tester, 1);
+    expect(other.style?.fontSize, 16);
+    expect(other.style?.fontWeight, FontWeight.w400);
+    expect(other.style?.color, _baseAuto);
+    expect(find.byType(ShaderMask), findsNothing);
+
+    // 位置 1s：第 0 行仍在行内，进度 0.5 → 渐变生效。
+    player.setPosition(const Duration(seconds: 1));
+    await tester.pump();
+    expect(
+      find.byKey(const ValueKey('music-now-playing-gradient-0')),
+      findsOneWidget,
+    );
+    expect(_lineText(tester, 0).style?.fontSize, 18);
+    expect(_lineText(tester, 0).style?.fontWeight, FontWeight.w600);
+    expect(_lineText(tester, 0).style?.color, Colors.white);
+
+    // 位置 37s：第 18 行（36s 起）高亮，第 0 行恢复普通样式。
+    player.setPosition(const Duration(seconds: 37));
+    await tester.pumpAndSettle();
+    active = _lineText(tester, 18);
+    expect(active.style?.fontSize, 18);
+    expect(active.style?.fontWeight, FontWeight.w600);
+    other = _lineText(tester, 0);
+    expect(other.style?.fontSize, 16);
+    expect(other.style?.fontWeight, FontWeight.w400);
+    expect(other.style?.color, _baseAuto);
+    expect(
+      find.byKey(const ValueKey('music-now-playing-gradient-18')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('music-now-playing-gradient-0')),
+      findsNothing,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('播放 tick 仅重建活动行与底部控制，非活动歌词行保持不动', (tester) async {
+    final document = LrcParser.parse(_syncedLines(6));
+    final track = _track('t1', title: '夜曲');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+    );
+
+    Text lineTextWidget(int index) => tester.widget<Text>(
+      find.descendant(
+        of: find.byKey(ValueKey('music-now-playing-line-$index')),
+        matching: find.byType(Text),
+      ),
+    );
+    final inactiveText = lineTextWidget(1);
+    final inactiveElement = tester.element(
+      find.descendant(
+        of: find.byKey(const ValueKey('music-now-playing-line-1')),
+        matching: find.byType(Text),
+      ),
+    );
+    final activeBefore = lineTextWidget(0);
+    final titleBefore = tester.widget<Text>(find.text('夜曲'));
+
+    // 位置 1s：活动行仍为第 0 行，进度变化只驱动该行渐变。
+    player.setPosition(const Duration(seconds: 1));
+    await tester.pump();
+
+    expect(
+      find.byKey(const ValueKey('music-now-playing-gradient-0')),
+      findsOneWidget,
+    );
+    expect(identical(lineTextWidget(0), activeBefore), isFalse);
+    expect(identical(lineTextWidget(1), inactiveText), isTrue);
+    expect(
+      identical(
+        tester.element(
+          find.descendant(
+            of: find.byKey(const ValueKey('music-now-playing-line-1')),
+            matching: find.byType(Text),
+          ),
+        ),
+        inactiveElement,
+      ),
+      isTrue,
+    );
+    // 底部控制由 AnimatedBuilder 刷新（新 Text 实例）。
+    expect(
+      identical(tester.widget<Text>(find.text('夜曲')), titleBefore),
+      isFalse,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('同步歌词自动滚动居中并在回到开头时滚回顶部', (tester) async {
+    final document = LrcParser.parse(_syncedLines(24));
+    final track = _track('t1');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+    );
+
+    // 第 15 行（30s 起）位于列表中部，有足够滚动余量可居中。
+    player.setPosition(const Duration(seconds: 31));
+    await tester.pumpAndSettle();
+    expect(_lyricsScroll(tester).pixels, greaterThan(0));
+    final lineRect = tester.getRect(
+      find.byKey(const ValueKey('music-now-playing-line-15')),
+    );
+    final lineScrollView = find
+        .ancestor(
+          of: find.byKey(const ValueKey('music-now-playing-line-0')),
+          matching: find.byType(SingleChildScrollView),
+        )
+        .first;
+    final viewport = tester.getRect(lineScrollView);
+    expect(lineRect.top, greaterThanOrEqualTo(viewport.top - 0.5));
+    expect(lineRect.bottom, lessThanOrEqualTo(viewport.bottom + 0.5));
+    expect(lineRect.center.dy, closeTo(viewport.center.dy, 2.0));
+
+    player.setPosition(Duration.zero);
+    await tester.pumpAndSettle();
+    expect(_lyricsScroll(tester).pixels, 0);
+    expect(_lineText(tester, 0).style?.fontWeight, FontWeight.w600);
+    expect(_lineText(tester, 15).style?.fontWeight, FontWeight.w400);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('点击同步行 seek；负时间行与空行不 seek 且空行不高亮', (tester) async {
+    final document = LrcParser.parse(
+      '[offset:2000]\n'
+      '[00:01.00]负时间行\n'
+      '[00:04.00]第二行\n'
+      '[00:06.00]\n'
+      '[00:08.00]第四行',
+    );
+    expect(document.lines[0].timestamp, const Duration(seconds: -1));
+    expect(document.lines[2].isBlank, isTrue);
+    final track = _track('t1');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+    );
+
+    expect(_lineText(tester, 0).style?.fontWeight, FontWeight.w600);
+    await tester.tap(find.byKey(const ValueKey('music-now-playing-line-0')));
+    await tester.pump();
+    expect(player.seeks, isEmpty);
+
+    await tester.tap(find.byKey(const ValueKey('music-now-playing-line-1')));
+    await tester.pump();
+    expect(player.seeks, [const Duration(seconds: 2)]);
+    expect(_lineText(tester, 1).style?.fontWeight, FontWeight.w600);
+
+    // 空行占位不可点、不 seek、不参与高亮。
+    await tester.tap(
+      find.byKey(const ValueKey('music-now-playing-line-2')),
+      warnIfMissed: false,
+    );
+    await tester.pump();
+    expect(player.seeks, hasLength(1));
+    expect(_lineText(tester, 2).style?.fontWeight, isNot(FontWeight.w600));
+    expect(_lineText(tester, 1).style?.fontWeight, FontWeight.w600);
+
+    await tester.tap(find.byKey(const ValueKey('music-now-playing-line-3')));
+    await tester.pump();
+    expect(player.seeks, [
+      const Duration(seconds: 2),
+      const Duration(seconds: 6),
+    ]);
+    expect(_lineText(tester, 3).style?.fontWeight, FontWeight.w600);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('非同步纯文本歌词静态展示：不高亮、不 seek、不滚动', (tester) async {
+    final plain = <String>[for (var i = 0; i < 30; i++) '纯文本第$i行'].join('\n');
+    final document = LrcParser.parse(plain);
+    expect(document.synced, isFalse);
+    final track = _track('t1');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+    );
+
+    for (var i = 0; i < document.lines.length; i++) {
+      final text = _lineText(tester, i);
+      expect(text.style?.fontSize, 16, reason: 'line $i');
+      expect(text.style?.fontWeight, FontWeight.w400, reason: 'line $i');
+      expect(text.style?.color, _baseAuto, reason: 'line $i');
+    }
+    expect(find.byType(ShaderMask), findsNothing);
+    expect(
+      tester.widget(find.byKey(const ValueKey('music-now-playing-line-0'))),
+      isNot(isA<InkWell>()),
+    );
+
+    player.setPosition(const Duration(seconds: 120));
+    await tester.pumpAndSettle();
+    expect(_lyricsScroll(tester).pixels, 0);
+    expect(_lineText(tester, 0).style?.fontSize, 16);
+    expect(_lineText(tester, 0).style?.fontWeight, FontWeight.w400);
+    expect(_lineText(tester, 0).style?.color, _baseAuto);
+    expect(find.byType(ShaderMask), findsNothing);
+
+    await tester.tap(
+      find.byKey(const ValueKey('music-now-playing-line-0')),
+      warnIfMissed: false,
+    );
+    await tester.pump();
+    expect(player.seeks, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('禁用动画时位置变化单帧跳转滚动', (tester) async {
+    final document = LrcParser.parse(_syncedLines(24));
+    final track = _track('t1');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      disableAnimations: true,
+    );
+
+    player.setPosition(const Duration(seconds: 36));
+    await tester.pump();
+    expect(_lyricsScroll(tester).pixels, greaterThan(0));
+    expect(_lineText(tester, 18).style?.fontWeight, FontWeight.w600);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('墨水屏：白底黑字、无背景图、隐藏背景按钮、无 ShaderMask', (tester) async {
+    final document = LrcParser.parse(_syncedLines(3));
+    final track = _track('t1', title: '夜曲', coverPath: '/tmp/cover.png');
+    final player = _FakePlayer(
+      current: track,
+      position: const Duration(seconds: 1),
+    );
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      eink: true,
+    );
+
+    final pageContext = tester.element(
+      find.byKey(const ValueKey('music-now-playing-page')),
+    );
+    expect(HomePalette.of(pageContext).eink, isTrue);
+    expect(
+      tester
+          .widget<Scaffold>(
+            find.byKey(const ValueKey('music-now-playing-page')),
+          )
+          .backgroundColor,
+      Colors.white,
+    );
+    expect(find.byType(Image), findsNothing);
+    expect(
+      find.byKey(const ValueKey('music-now-playing-background')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey('music-now-playing-style')),
+      findsOneWidget,
+    );
+    expect(
+      tester
+          .widget<Icon>(
+            find.descendant(
+              of: find.byKey(const ValueKey('music-now-playing-style')),
+              matching: find.byType(Icon),
+            ),
+          )
+          .color,
+      Colors.black,
+    );
+    expect(
+      tester
+          .widget<Icon>(
+            find.descendant(
+              of: find.byKey(const ValueKey('music-now-playing-close')),
+              matching: find.byType(Icon),
+            ),
+          )
+          .color,
+      Colors.black,
+    );
+    // 非零进度也不出现 ShaderMask；文字保持黑色。
+    expect(find.byType(ShaderMask), findsNothing);
+    final active = _lineText(tester, 0);
+    expect(active.style?.fontSize, 18);
+    expect(active.style?.fontWeight, FontWeight.w600);
+    expect(active.style?.color, Colors.black);
+    final other = _lineText(tester, 1);
+    expect(other.style?.fontSize, 16);
+    expect(other.style?.fontWeight, FontWeight.w400);
+    expect(other.style?.color, Colors.black);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('墨水屏样式面板可改字号但渲染仍黑白、始终无 ShaderMask', (tester) async {
+    final document = LrcParser.parse(_syncedLines(3));
+    final track = _track('t1');
+    final player = _FakePlayer(
+      current: track,
+      position: const Duration(seconds: 1),
+    );
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    final appearance = MusicAppearanceStore(
+      library: store,
+      initialStyle: const MusicLyricsStyle(),
+    );
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: appearance,
+      eink: true,
+    );
+
+    await _openStyleSheet(tester);
+    await tester.tap(find.byKey(const ValueKey('music-style-size-large')));
+    await tester.pump();
+    expect(appearance.lyricsStyle.value.fontSize, MusicLyricFontSize.large);
+    expect(store.savedStyles.last['fontSize'], 'large');
+
+    // 逐字渐变开关可切换并保存，但页面始终不出现 ShaderMask。
+    await tester.tap(find.byKey(const ValueKey('music-style-karaoke-toggle')));
+    await tester.pump();
+    expect(appearance.lyricsStyle.value.karaokeGradient, isFalse);
+    await tester.tap(find.byKey(const ValueKey('music-style-karaoke-toggle')));
+    await tester.pump();
+    expect(appearance.lyricsStyle.value.karaokeGradient, isTrue);
+    expect(find.byType(ShaderMask), findsNothing);
+
+    await tester.tap(find.byKey(const ValueKey('music-style-close')));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('music-lyrics-style-sheet')),
+      findsNothing,
+    );
+    expect(find.byType(ShaderMask), findsNothing);
+    final active = _lineText(tester, 0);
+    expect(active.style?.fontSize, 22);
+    expect(active.style?.fontWeight, FontWeight.w600);
+    expect(active.style?.color, Colors.black);
+    expect(_lineText(tester, 1).style?.color, Colors.black);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('逐字渐变 ShaderMask 在 0<p<1 出现，进度 0 用基础色、≥1 用高亮色', (tester) async {
+    final document = LrcParser.parse(
+      '[00:00.00]甲句\n[00:10.00]乙句\n[00:20.00]丙句',
+    );
+    final track = _track('t1');
+    final player = _FakePlayer(
+      current: track,
+      duration: const Duration(seconds: 30),
+    );
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+    );
+
+    // 位置 0：进度 0 → 基础色，无渐变。
+    expect(find.byType(ShaderMask), findsNothing);
+    expect(_lineText(tester, 0).style?.color, _baseAuto);
+    expect(_lineText(tester, 0).style?.fontSize, 18);
+    expect(_lineText(tester, 0).style?.fontWeight, FontWeight.w600);
+
+    // 位置 5s：第 0 行进度 0.5 → ShaderMask(srcIn)。
+    player.setPosition(const Duration(seconds: 5));
+    await tester.pump();
+    final maskFinder = find.byKey(
+      const ValueKey('music-now-playing-gradient-0'),
+    );
+    expect(maskFinder, findsOneWidget);
+    final mask = tester.widget<ShaderMask>(maskFinder);
+    expect(mask.blendMode, BlendMode.srcIn);
+    expect(mask.shaderCallback(Rect.fromLTWH(0, 0, 120, 24)), isA<Shader>());
+    expect(_lineText(tester, 0).style?.color, Colors.white);
+    expect(_lineText(tester, 0).style?.fontSize, 18);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('music-now-playing-line-1')),
+        matching: find.byType(ShaderMask),
+      ),
+      findsNothing,
+    );
+
+    // 位置 9.5s：仍在行内。
+    player.setPosition(const Duration(milliseconds: 9500));
+    await tester.pump();
+    expect(maskFinder, findsOneWidget);
+
+    // 位置 10s：第 1 行开始，进度 0 → 渐变消失，用基础色。
+    player.setPosition(const Duration(seconds: 10));
+    await tester.pump();
+    expect(
+      find.byKey(const ValueKey('music-now-playing-gradient-0')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey('music-now-playing-gradient-1')),
+      findsNothing,
+    );
+    expect(_lineText(tester, 1).style?.color, _baseAuto);
+    expect(_lineText(tester, 0).style?.fontWeight, FontWeight.w400);
+
+    // 位置 15s：第 1 行进度 0.5。
+    player.setPosition(const Duration(seconds: 15));
+    await tester.pump();
+    expect(
+      find.byKey(const ValueKey('music-now-playing-gradient-1')),
+      findsOneWidget,
+    );
+
+    // 位置 30s：末行进度 1 → 高亮色，无渐变。
+    player.setPosition(const Duration(seconds: 30));
+    await tester.pump();
+    expect(find.byType(ShaderMask), findsNothing);
+    expect(_lineText(tester, 2).style?.color, Colors.white);
+    expect(_lineText(tester, 2).style?.fontWeight, FontWeight.w600);
+    expect(_lineText(tester, 2).style?.fontSize, 18);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('样式面板关闭逐字渐变后 ShaderMask 消失且高亮用高亮色', (tester) async {
+    final document = LrcParser.parse(
+      '[00:00.00]甲句\n[00:10.00]乙句\n[00:20.00]丙句',
+    );
+    final track = _track('t1');
+    final player = _FakePlayer(
+      current: track,
+      position: const Duration(seconds: 5),
+    );
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    final appearance = MusicAppearanceStore(library: store);
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: appearance,
+    );
+
+    expect(
+      find.byKey(const ValueKey('music-now-playing-gradient-0')),
+      findsOneWidget,
+    );
+    // 仅 active 行有 ShaderMask。
+    for (final i in <int>[1, 2]) {
+      expect(
+        find.descendant(
+          of: find.byKey(ValueKey('music-now-playing-line-$i')),
+          matching: find.byType(ShaderMask),
+        ),
+        findsNothing,
+      );
+    }
+
+    await _openStyleSheet(tester);
+    await tester.tap(find.byKey(const ValueKey('music-style-karaoke-toggle')));
+    await tester.pump();
+    expect(appearance.lyricsStyle.value.karaokeGradient, isFalse);
+    expect(store.savedStyles.last['karaokeGradient'], false);
+    expect(find.byType(ShaderMask), findsNothing);
+    expect(_lineText(tester, 0).style?.color, Colors.white);
+    expect(_lineText(tester, 0).style?.fontSize, 18);
+    expect(_lineText(tester, 0).style?.fontWeight, FontWeight.w600);
+
+    await tester.tap(find.byKey(const ValueKey('music-style-karaoke-toggle')));
+    await tester.pump();
+    expect(appearance.lyricsStyle.value.karaokeGradient, isTrue);
+    expect(store.savedStyles.last['karaokeGradient'], true);
+    expect(
+      find.byKey(const ValueKey('music-now-playing-gradient-0')),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.byKey(const ValueKey('music-style-close')));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('music-now-playing-gradient-0')),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('样式面板内容与初始选中态', (tester) async {
+    final document = LrcParser.parse(_syncedLines(2));
+    final track = _track('t1');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    final appearance = MusicAppearanceStore(library: store);
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: appearance,
+    );
+    await _openStyleSheet(tester);
+
+    expect(find.text('歌词样式'), findsOneWidget);
+    expect(find.text('字号'), findsOneWidget);
+    expect(find.text('小'), findsOneWidget);
+    expect(find.text('标准'), findsOneWidget);
+    expect(find.text('大'), findsOneWidget);
+    expect(find.text('歌词颜色'), findsOneWidget);
+    expect(find.text('高亮颜色'), findsOneWidget);
+    expect(find.text('逐字渐变'), findsOneWidget);
+    expect(find.text('当前歌词从左到右渐变填充'), findsOneWidget);
+    expect(find.text('恢复默认'), findsOneWidget);
+    for (final size in MusicLyricFontSize.values) {
+      expect(
+        find.byKey(ValueKey('music-style-size-${size.name}')),
+        findsOneWidget,
+      );
+    }
+    for (final color in MusicLyricColor.values) {
+      expect(
+        find.byKey(ValueKey('music-style-base-${color.name}')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(ValueKey('music-style-highlight-${color.name}')),
+        findsOneWidget,
+      );
+    }
+    expect(
+      tester
+          .widget<ChoiceChip>(
+            find.byKey(const ValueKey('music-style-size-medium')),
+          )
+          .selected,
+      isTrue,
+    );
+    expect(
+      tester
+          .widget<ChoiceChip>(
+            find.byKey(const ValueKey('music-style-size-large')),
+          )
+          .selected,
+      isFalse,
+    );
+    expect(
+      tester
+          .widget<SwitchListTile>(
+            find.byKey(const ValueKey('music-style-karaoke-toggle')),
+          )
+          .value,
+      isTrue,
+    );
+    // 基础与高亮各有一个 auto 色块被选中（主题色 + check）。
+    expect(find.byIcon(LucideIcons.check), findsNWidgets(2));
+    expect(find.byKey(const ValueKey('music-style-reset')), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('music-style-close')));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('music-lyrics-style-sheet')),
+      findsNothing,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('样式面板切换字号三档实时更新主页面并保存', (tester) async {
+    final document = LrcParser.parse(_syncedLines(4));
+    final track = _track('t1');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    final appearance = MusicAppearanceStore(library: store);
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: appearance,
+    );
+    expect(_lineText(tester, 0).style?.fontSize, 18);
+    expect(_lineText(tester, 1).style?.fontSize, 16);
+    await _openStyleSheet(tester);
+
+    await tester.tap(find.byKey(const ValueKey('music-style-size-small')));
+    await tester.pump();
+    expect(appearance.lyricsStyle.value.fontSize, MusicLyricFontSize.small);
+    expect(store.savedStyles.last['fontSize'], 'small');
+    expect(_lineText(tester, 0).style?.fontSize, 15);
+    expect(_lineText(tester, 1).style?.fontSize, 14);
+    expect(
+      tester
+          .widget<ChoiceChip>(
+            find.byKey(const ValueKey('music-style-size-small')),
+          )
+          .selected,
+      isTrue,
+    );
+
+    await tester.tap(find.byKey(const ValueKey('music-style-size-large')));
+    await tester.pump();
+    expect(appearance.lyricsStyle.value.fontSize, MusicLyricFontSize.large);
+    expect(store.savedStyles.last['fontSize'], 'large');
+    expect(_lineText(tester, 0).style?.fontSize, 22);
+    expect(_lineText(tester, 1).style?.fontSize, 18);
+
+    await tester.tap(find.byKey(const ValueKey('music-style-size-medium')));
+    await tester.pump();
+    expect(appearance.lyricsStyle.value.fontSize, MusicLyricFontSize.medium);
+    expect(_lineText(tester, 0).style?.fontSize, 18);
+    expect(_lineText(tester, 1).style?.fontSize, 16);
+
+    await tester.tap(find.byKey(const ValueKey('music-style-close')));
+    await tester.pumpAndSettle();
+    expect(_lineText(tester, 0).style?.fontSize, 18);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('样式面板基础颜色：选红并回到跟随主题，实时更新并保存', (tester) async {
+    final document = LrcParser.parse(_syncedLines(2));
+    final track = _track('t1');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    final appearance = MusicAppearanceStore(library: store);
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: appearance,
+    );
+    await _openStyleSheet(tester);
+
+    await tester.tap(find.byKey(const ValueKey('music-style-base-red')));
+    await tester.pump();
+    expect(appearance.lyricsStyle.value.baseColor, MusicLyricColor.red);
+    expect(store.savedStyles.last['baseColor'], 'red');
+    expect(_lineText(tester, 1).style?.color, _red);
+    // 位置 0、进度 0 的 active 行也用基础色。
+    expect(_lineText(tester, 0).style?.color, _red);
+    expect(_lineText(tester, 0).style?.fontWeight, FontWeight.w600);
+
+    await tester.tap(find.byKey(const ValueKey('music-style-base-auto')));
+    await tester.pump();
+    expect(appearance.lyricsStyle.value.baseColor, MusicLyricColor.auto);
+    expect(store.savedStyles.last['baseColor'], 'auto');
+    expect(_lineText(tester, 1).style?.color, _baseAuto);
+    expect(_lineText(tester, 0).style?.color, _baseAuto);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('样式面板高亮颜色：选粉并回到跟随主题，实时更新并保存', (tester) async {
+    final document = LrcParser.parse(_syncedLines(2));
+    final track = _track('t1');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    final appearance = MusicAppearanceStore(
+      library: store,
+      initialStyle: const MusicLyricsStyle(karaokeGradient: false),
+    );
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: appearance,
+    );
+    expect(_lineText(tester, 0).style?.color, Colors.white);
+    await _openStyleSheet(tester);
+
+    await tester.tap(find.byKey(const ValueKey('music-style-highlight-pink')));
+    await tester.pump();
+    expect(appearance.lyricsStyle.value.highlightColor, MusicLyricColor.pink);
+    expect(store.savedStyles.last['highlightColor'], 'pink');
+    expect(_lineText(tester, 0).style?.color, _pink);
+    expect(_lineText(tester, 0).style?.fontWeight, FontWeight.w600);
+    expect(_lineText(tester, 1).style?.color, _baseAuto);
+
+    await tester.tap(find.byKey(const ValueKey('music-style-highlight-auto')));
+    await tester.pump();
+    expect(appearance.lyricsStyle.value.highlightColor, MusicLyricColor.auto);
+    expect(_lineText(tester, 0).style?.color, Colors.white);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('样式面板恢复默认：样式、选中态与主页面全部还原', (tester) async {
+    final document = LrcParser.parse(_syncedLines(2));
+    final track = _track('t1');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    final appearance = MusicAppearanceStore(
+      library: store,
+      initialStyle: const MusicLyricsStyle(
+        fontSize: MusicLyricFontSize.large,
+        baseColor: MusicLyricColor.red,
+        highlightColor: MusicLyricColor.cyan,
+        karaokeGradient: false,
+      ),
+    );
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: appearance,
+    );
+    expect(_lineText(tester, 0).style?.fontSize, 22);
+    expect(_lineText(tester, 0).style?.color, _cyan);
+    expect(_lineText(tester, 1).style?.fontSize, 18);
+    expect(_lineText(tester, 1).style?.color, _red);
+    await _openStyleSheet(tester);
+    expect(
+      tester
+          .widget<ChoiceChip>(
+            find.byKey(const ValueKey('music-style-size-large')),
+          )
+          .selected,
+      isTrue,
+    );
+    expect(
+      tester
+          .widget<SwitchListTile>(
+            find.byKey(const ValueKey('music-style-karaoke-toggle')),
+          )
+          .value,
+      isFalse,
+    );
+
+    await tester.tap(find.byKey(const ValueKey('music-style-reset')));
+    await tester.pump();
+    expect(appearance.lyricsStyle.value, const MusicLyricsStyle());
+    expect(store.savedStyles.last, <String, dynamic>{
+      'fontSize': 'medium',
+      'baseColor': 'auto',
+      'highlightColor': 'auto',
+      'karaokeGradient': true,
+    });
+    expect(
+      tester
+          .widget<ChoiceChip>(
+            find.byKey(const ValueKey('music-style-size-medium')),
+          )
+          .selected,
+      isTrue,
+    );
+    expect(
+      tester
+          .widget<ChoiceChip>(
+            find.byKey(const ValueKey('music-style-size-large')),
+          )
+          .selected,
+      isFalse,
+    );
+    expect(
+      tester
+          .widget<SwitchListTile>(
+            find.byKey(const ValueKey('music-style-karaoke-toggle')),
+          )
+          .value,
+      isTrue,
+    );
+    expect(_lineText(tester, 1).style?.fontSize, 16);
+    expect(_lineText(tester, 1).style?.color, _baseAuto);
+    expect(_lineText(tester, 0).style?.fontSize, 18);
+    expect(_lineText(tester, 0).style?.color, _baseAuto);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('从存储加载样式与背景：自建外观与注入外观均生效', (tester) async {
+    final document = LrcParser.parse(_syncedLines(2));
+    final track = _track('t1');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(
+      tracks: [track],
+      styleConfig: <String, dynamic>{
+        'fontSize': 'large',
+        'baseColor': 'red',
+        'highlightColor': 'cyan',
+        'karaokeGradient': false,
+      },
+      backgroundConfig: <String, dynamic>{
+        'kind': 'preset',
+        'presetId': 'ocean',
+        'customPath': '',
+      },
+    );
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+
+    // 自建 appearance：页面加载存储中的外观配置并渲染。
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+    );
+    expect(
+      (_backgroundAssetImage(tester)!.image as AssetImage).assetName,
+      'assets/music/backgrounds/ocean.jpg',
+    );
+    expect(_lineText(tester, 0).style?.fontSize, 22);
+    expect(_lineText(tester, 0).style?.color, _cyan);
+    expect(_lineText(tester, 1).style?.fontSize, 18);
+    expect(_lineText(tester, 1).style?.color, _red);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    // 注入 appearance：页面不调用 load，由调用方负责；未 load 前保持初始值。
+    final appearance = MusicAppearanceStore(library: store);
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: appearance,
+    );
+    expect(appearance.lyricsStyle.value, const MusicLyricsStyle());
+    expect(appearance.background.value, const MusicBackground());
+    expect(
+      (_backgroundAssetImage(tester)!.image as AssetImage).assetName,
+      'assets/music/backgrounds/aurora.jpg',
+    );
+    expect(_lineText(tester, 0).style?.fontSize, 18);
+    expect(_lineText(tester, 1).style?.fontSize, 16);
+    expect(_lineText(tester, 1).style?.color, _baseAuto);
+
+    // 调用方显式 load 后，注入实例携带存储配置生效。
+    await tester.pumpWidget(const SizedBox.shrink());
+    await appearance.load();
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: appearance,
+    );
+    expect(
+      appearance.lyricsStyle.value,
+      const MusicLyricsStyle(
+        fontSize: MusicLyricFontSize.large,
+        baseColor: MusicLyricColor.red,
+        highlightColor: MusicLyricColor.cyan,
+        karaokeGradient: false,
+      ),
+    );
+    expect(
+      appearance.background.value,
+      const MusicBackground(
+        kind: MusicBackgroundKind.preset,
+        presetId: 'ocean',
+      ),
+    );
+    expect(
+      (_backgroundAssetImage(tester)!.image as AssetImage).assetName,
+      'assets/music/backgrounds/ocean.jpg',
+    );
+    expect(_lineText(tester, 0).style?.fontSize, 22);
+    expect(_lineText(tester, 0).style?.color, _cyan);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('背景面板内容与当前选中标记，关闭生效', (tester) async {
+    final track = _track('t1');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore();
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+    );
+    await _openBackgroundSheet(tester);
+
+    expect(find.text('选择播放背景'), findsOneWidget);
+    expect(find.text('极光'), findsOneWidget);
+    expect(find.text('暮色'), findsOneWidget);
+    expect(find.text('海洋'), findsOneWidget);
+    expect(find.text('歌曲封面'), findsOneWidget);
+    expect(find.text('从相册选择…'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('music-background-preset-aurora')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('music-background-preset-dusk')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('music-background-preset-ocean')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('music-background-cover')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('music-background-custom')),
+      findsOneWidget,
+    );
+    expect(_inPreset('aurora', find.byIcon(Icons.check)), findsOneWidget);
+    expect(_inPreset('dusk', find.byIcon(Icons.check)), findsNothing);
+    expect(_inPreset('ocean', find.byIcon(Icons.check)), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('music-background-cover')),
+        matching: find.byIcon(Icons.check),
+      ),
+      findsNothing,
+    );
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('music-background-custom')),
+        matching: find.byIcon(Icons.check),
+      ),
+      findsNothing,
+    );
+
+    await tester.tap(find.byKey(const ValueKey('music-background-close')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('music-background-sheet')), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('背景面板切换预设：更新外观、落盘、弹回并迁移选中标记', (tester) async {
+    final track = _track('t1');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore();
+    final appearance = MusicAppearanceStore(library: store);
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: appearance,
+    );
+    await _openBackgroundSheet(tester);
+
+    await tester.tap(
+      find.byKey(const ValueKey('music-background-preset-dusk')),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      appearance.background.value,
+      const MusicBackground(kind: MusicBackgroundKind.preset, presetId: 'dusk'),
+    );
+    expect(store.savedBackgrounds.last, <String, dynamic>{
+      'kind': 'preset',
+      'presetId': 'dusk',
+      'customPath': '',
+    });
+    expect(find.byKey(const ValueKey('music-background-sheet')), findsNothing);
+    expect(
+      (_backgroundAssetImage(tester)!.image as AssetImage).assetName,
+      'assets/music/backgrounds/dusk.jpg',
+    );
+
+    await _openBackgroundSheet(tester);
+    expect(_inPreset('dusk', find.byIcon(Icons.check)), findsOneWidget);
+    expect(_inPreset('aurora', find.byIcon(Icons.check)), findsNothing);
+    await tester.tap(
+      find.byKey(const ValueKey('music-background-preset-ocean')),
+    );
+    await tester.pumpAndSettle();
+    expect(appearance.background.value.presetId, 'ocean');
+    expect(store.savedBackgrounds.last['presetId'], 'ocean');
+    expect(find.byKey(const ValueKey('music-background-sheet')), findsNothing);
+    expect(
+      (_backgroundAssetImage(tester)!.image as AssetImage).assetName,
+      'assets/music/backgrounds/ocean.jpg',
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('背景面板切换歌曲封面：更新外观、落盘、弹回并渲染封面', (tester) async {
+    final dir = _tempDir('np-cover-');
+    final cover = _tempPng(dir, 'cover.png');
+    final track = _track('t1', coverPath: cover.path);
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore();
+    final appearance = MusicAppearanceStore(library: store);
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: appearance,
+    );
+    await _openBackgroundSheet(tester);
+    await tester.tap(find.byKey(const ValueKey('music-background-cover')));
+    await tester.pumpAndSettle();
+
+    expect(
+      appearance.background.value,
+      const MusicBackground(
+        kind: MusicBackgroundKind.cover,
+        presetId: 'aurora',
+      ),
+    );
+    expect(store.savedBackgrounds.last, <String, dynamic>{
+      'kind': 'cover',
+      'presetId': 'aurora',
+      'customPath': '',
+    });
+    expect(find.byKey(const ValueKey('music-background-sheet')), findsNothing);
+    final background = _backgroundFileImage(tester);
+    expect(background, isNotNull);
+    expect((background!.image as FileImage).file.path, cover.path);
+
+    await _openBackgroundSheet(tester);
+    expect(_inPreset('aurora', find.byIcon(Icons.check)), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('music-background-cover')),
+        matching: find.byIcon(Icons.check),
+      ),
+      findsOneWidget,
+    );
+    // 再切回预设恢复选中标记。
+    await tester.tap(
+      find.byKey(const ValueKey('music-background-preset-ocean')),
+    );
+    await tester.pumpAndSettle();
+    expect(appearance.background.value.kind, MusicBackgroundKind.preset);
+    expect(appearance.background.value.presetId, 'ocean');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('背景面板自定义图片成功：写入存储、应用并弹回', (tester) async {
+    final dir = _tempDir('np-custom-');
+    final saved = _tempPng(dir, 'bg_saved.png');
+    final track = _track('t1');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track])
+      ..nextSavedPath = saved.path;
+    final lyricsStore = _FakeLyricsStore();
+    final appearance = MusicAppearanceStore(library: store);
+    final imagePicker = _FakeImagePicker()
+      ..imagePick = MusicImagePick(name: 'photo.PNG', bytes: _testPng);
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: appearance,
+      imagePicker: imagePicker,
+    );
+    await _openBackgroundSheet(tester);
+    await tester.tap(find.byKey(const ValueKey('music-background-custom')));
+    await tester.pumpAndSettle();
+
+    expect(imagePicker.imagePickCalls, 1);
+    expect(imagePicker.chooserTitles, ['从相册选择…']);
+    expect(store.savedImages, hasLength(1));
+    expect(store.savedImages.single.bytes, _testPng);
+    expect(store.savedImages.single.extension, 'png');
+    expect(
+      appearance.background.value,
+      MusicBackground(
+        kind: MusicBackgroundKind.custom,
+        presetId: 'aurora',
+        customPath: saved.path,
+      ),
+    );
+    expect(store.savedBackgrounds.last, <String, dynamic>{
+      'kind': 'custom',
+      'presetId': 'aurora',
+      'customPath': saved.path,
+    });
+    expect(find.byKey(const ValueKey('music-background-sheet')), findsNothing);
+    final background = _backgroundFileImage(tester);
+    expect(background, isNotNull);
+    expect((background!.image as FileImage).file.path, saved.path);
+
+    await _openBackgroundSheet(tester);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('music-background-custom')),
+        matching: find.byIcon(Icons.check),
+      ),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('背景面板自定义取消：无变化无提示且面板保留', (tester) async {
+    final track = _track('t1');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore();
+    final appearance = MusicAppearanceStore(library: store);
+    final imagePicker = _FakeImagePicker();
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: appearance,
+      imagePicker: imagePicker,
+    );
+    await _openBackgroundSheet(tester);
+    await tester.tap(find.byKey(const ValueKey('music-background-custom')));
+    await tester.pumpAndSettle();
+
+    expect(imagePicker.imagePickCalls, 1);
+    expect(appearance.background.value, const MusicBackground());
+    expect(store.savedImages, isEmpty);
+    expect(store.savedBackgrounds, isEmpty);
+    expect(
+      find.byKey(const ValueKey('music-background-feedback')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey('music-background-sheet')),
+      findsOneWidget,
+    );
+
+    // 取消后可再次触发。
+    await tester.tap(find.byKey(const ValueKey('music-background-custom')));
+    await tester.pumpAndSettle();
+    expect(imagePicker.imagePickCalls, 2);
+    expect(appearance.background.value, const MusicBackground());
+    expect(store.savedImages, isEmpty);
+    await tester.tap(find.byKey(const ValueKey('music-background-close')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('music-background-sheet')), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('背景面板自定义过大与 IMAGE_TOO_LARGE 提示图片过大', (tester) async {
+    final track = _track('t1');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore();
+    final appearance = MusicAppearanceStore(library: store);
+    final imagePicker = _FakeImagePicker()
+      ..imagePick = MusicImagePick(
+        name: 'big.jpg',
+        bytes: Uint8List(kMaxMusicBackgroundBytes + 1),
+      );
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: appearance,
+      imagePicker: imagePicker,
+    );
+    await _openBackgroundSheet(tester);
+    await tester.tap(find.byKey(const ValueKey('music-background-custom')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('图片过大（上限 8 MB）'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('music-background-feedback')),
+      findsOneWidget,
+    );
+    expect(store.savedImages, isEmpty);
+    expect(appearance.background.value, const MusicBackground());
+    expect(
+      find.byKey(const ValueKey('music-background-sheet')),
+      findsOneWidget,
+    );
+
+    imagePicker.imagePickError = PlatformException(
+      code: 'IMAGE_TOO_LARGE',
+      message: 'too big',
+    );
+    await tester.tap(find.byKey(const ValueKey('music-background-custom')));
+    await tester.pumpAndSettle();
+    expect(imagePicker.imagePickCalls, 2);
+    expect(find.text('图片过大（上限 8 MB）'), findsOneWidget);
+    expect(store.savedImages, isEmpty);
+    expect(appearance.background.value, const MusicBackground());
+    expect(
+      find.byKey(const ValueKey('music-background-sheet')),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('背景面板自定义失败映射：读取失败与存储失败提示，随后可成功', (tester) async {
+    final dir = _tempDir('np-fail-');
+    final saved = _tempPng(dir, 'after.png');
+    final track = _track('t1');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore();
+    final appearance = MusicAppearanceStore(library: store);
+    final imagePicker = _FakeImagePicker()
+      ..imagePickError = PlatformException(
+        code: 'READ_FAILED',
+        message: '磁盘错误',
+      );
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: appearance,
+      imagePicker: imagePicker,
+    );
+    await _openBackgroundSheet(tester);
+
+    final custom = find.byKey(const ValueKey('music-background-custom'));
+    await tester.tap(custom);
+    await tester.pumpAndSettle();
+    expect(find.text('无法读取所选图片'), findsOneWidget);
+    expect(store.savedImages, isEmpty);
+    expect(appearance.background.value, const MusicBackground());
+    expect(
+      find.byKey(const ValueKey('music-background-sheet')),
+      findsOneWidget,
+    );
+
+    imagePicker.imagePickError = StateError('boom');
+    await tester.tap(custom);
+    await tester.pumpAndSettle();
+    expect(find.text('无法读取所选图片'), findsOneWidget);
+    expect(store.savedImages, isEmpty);
+    expect(
+      find.byKey(const ValueKey('music-background-sheet')),
+      findsOneWidget,
+    );
+
+    // 取图成功但存储失败 → 同样提示读取失败。
+    imagePicker.imagePickError = null;
+    imagePicker.imagePick = MusicImagePick(name: 'ok.png', bytes: _testPng);
+    store.saveImageError = StateError('disk full');
+    await tester.tap(custom);
+    await tester.pumpAndSettle();
+    expect(find.text('无法读取所选图片'), findsOneWidget);
+    expect(store.savedImages, hasLength(1));
+    expect(appearance.background.value, const MusicBackground());
+    expect(
+      find.byKey(const ValueKey('music-background-sheet')),
+      findsOneWidget,
+    );
+
+    // 修复后成功应用并弹回。
+    store.saveImageError = null;
+    store.nextSavedPath = saved.path;
+    await tester.tap(custom);
+    await tester.pumpAndSettle();
+    expect(store.savedImages, hasLength(2));
+    expect(appearance.background.value.kind, MusicBackgroundKind.custom);
+    expect(appearance.background.value.customPath, saved.path);
+    expect(find.byKey(const ValueKey('music-background-sheet')), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('背景面板选图挂起时禁用重复点击与其他选项', (tester) async {
+    final track = _track('t1');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore();
+    final appearance = MusicAppearanceStore(library: store);
+    final pending = Completer<MusicImagePick?>();
+    final imagePicker = _FakeImagePicker()..pendingImagePick = pending;
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: appearance,
+      imagePicker: imagePicker,
+    );
+    await _openBackgroundSheet(tester);
+
+    final custom = find.byKey(const ValueKey('music-background-custom'));
+    await tester.tap(custom);
+    await tester.pump();
+    expect(imagePicker.imagePickCalls, 1);
+
+    await tester.tap(custom, warnIfMissed: false);
+    await tester.pump();
+    expect(imagePicker.imagePickCalls, 1);
+
+    await tester.tap(
+      find.byKey(const ValueKey('music-background-preset-dusk')),
+      warnIfMissed: false,
+    );
+    await tester.pump();
+    expect(appearance.background.value, const MusicBackground());
+    expect(store.savedBackgrounds, isEmpty);
+    expect(
+      find.byKey(const ValueKey('music-background-sheet')),
+      findsOneWidget,
+    );
+
+    pending.complete(null);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('music-background-sheet')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('music-background-feedback')),
+      findsNothing,
+    );
+
+    // 恢复可交互：预设可正常切换并弹回。
+    await tester.tap(
+      find.byKey(const ValueKey('music-background-preset-dusk')),
+    );
+    await tester.pumpAndSettle();
+    expect(appearance.background.value.presetId, 'dusk');
+    expect(find.byKey(const ValueKey('music-background-sheet')), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('背景缺失/非法/错误回退到预设图', (tester) async {
+    final dir = _tempDir('np-fallback-');
+    final cover = _tempPng(dir, 'cover.png');
+
+    // 封面背景但无 coverPath → preset。
+    var track = _track('t1');
+    var player = _FakePlayer(current: track);
+    var store = _FakeLibraryStore(tracks: [track]);
+    var lyricsStore = _FakeLyricsStore();
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: MusicAppearanceStore(
+        library: store,
+        initialBackground: const MusicBackground(
+          kind: MusicBackgroundKind.cover,
+        ),
+      ),
+    );
+    expect(
+      (_backgroundAssetImage(tester)!.image as AssetImage).assetName,
+      'assets/music/backgrounds/aurora.jpg',
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+
+    // 自定义路径不存在 → preset。
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: MusicAppearanceStore(
+        library: store,
+        initialBackground: const MusicBackground(
+          kind: MusicBackgroundKind.custom,
+          customPath: '/nonexistent/definitely-missing-bg.png',
+        ),
+      ),
+    );
+    expect(
+      (_backgroundAssetImage(tester)!.image as AssetImage).assetName,
+      'assets/music/backgrounds/aurora.jpg',
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+
+    // 非法 presetId → aurora。
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: MusicAppearanceStore(
+        library: store,
+        initialBackground: const MusicBackground(
+          kind: MusicBackgroundKind.preset,
+          presetId: 'neon',
+        ),
+      ),
+    );
+    expect(
+      (_backgroundAssetImage(tester)!.image as AssetImage).assetName,
+      'assets/music/backgrounds/aurora.jpg',
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+
+    // 封面背景存在封面文件时渲染 Image.file；errorBuilder 回退到指定预设。
+    track = _track('t1', coverPath: cover.path);
+    player = _FakePlayer(current: track);
+    store = _FakeLibraryStore(tracks: [track]);
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: MusicAppearanceStore(
+        library: store,
+        initialBackground: const MusicBackground(
+          kind: MusicBackgroundKind.cover,
+          presetId: 'dusk',
+        ),
+      ),
+    );
+    final backgroundImage = _backgroundFileImage(tester);
+    expect(backgroundImage, isNotNull);
+    expect((backgroundImage!.image as FileImage).file.path, cover.path);
+    final fallback = backgroundImage.errorBuilder!(
+      tester.element(find.byKey(const ValueKey('music-now-playing-page'))),
+      Exception('decode failed'),
+      null,
+    );
+    expect(fallback, isA<Image>());
+    expect(
+      ((fallback as Image).image as AssetImage).assetName,
+      'assets/music/backgrounds/dusk.jpg',
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('底部播放控制：曲目信息、播放暂停、上一首与下一首', (tester) async {
+    final track = _track('t1', title: '夜曲', artist: '周杰伦', album: '十一月的萧邦');
+    final player = _FakePlayer(
+      current: track,
+      position: const Duration(seconds: 65),
+      playing: false,
+      hasPrevious: true,
+      hasNext: true,
+    );
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore();
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+    );
+
+    expect(find.text('夜曲'), findsOneWidget);
+    expect(find.text('周杰伦 · 十一月的萧邦'), findsOneWidget);
+    expect(find.text('01:05'), findsOneWidget);
+    expect(find.text('03:20'), findsOneWidget);
+
+    final playToggle = find.byKey(
+      const ValueKey('music-now-playing-play-toggle'),
+    );
+    expect(
+      tester
+          .widget<Icon>(
+            find.descendant(of: playToggle, matching: find.byType(Icon)),
+          )
+          .icon,
+      LucideIcons.play,
+    );
+    expect(tester.widget<IconButton>(playToggle).tooltip, '播放');
+
+    await tester.tap(playToggle);
+    await tester.pump();
+    expect(player.toggleCalls, 1);
+    expect(player.playing, isTrue);
+    expect(
+      tester
+          .widget<Icon>(
+            find.descendant(of: playToggle, matching: find.byType(Icon)),
+          )
+          .icon,
+      LucideIcons.pause,
+    );
+    expect(tester.widget<IconButton>(playToggle).tooltip, '暂停');
+
+    await tester.tap(playToggle);
+    await tester.pump();
+    expect(player.toggleCalls, 2);
+    expect(player.playing, isFalse);
+    expect(
+      tester
+          .widget<Icon>(
+            find.descendant(of: playToggle, matching: find.byType(Icon)),
+          )
+          .icon,
+      LucideIcons.play,
+    );
+
+    final previous = find.byKey(const ValueKey('music-now-playing-previous'));
+    final next = find.byKey(const ValueKey('music-now-playing-next'));
+    expect(tester.widget<IconButton>(previous).onPressed, isNotNull);
+    expect(tester.widget<IconButton>(next).onPressed, isNotNull);
+    await tester.tap(previous);
+    await tester.pump();
+    await tester.tap(next);
+    await tester.pump();
+    expect(player.previousCalls, 1);
+    expect(player.nextCalls, 1);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('无上一首/下一首时按钮禁用且不触发', (tester) async {
+    final track = _track('t1');
+    final player = _FakePlayer(
+      current: track,
+      hasPrevious: false,
+      hasNext: false,
+    );
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore();
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+    );
+
+    final previous = find.byKey(const ValueKey('music-now-playing-previous'));
+    final next = find.byKey(const ValueKey('music-now-playing-next'));
+    expect(tester.widget<IconButton>(previous).onPressed, isNull);
+    expect(tester.widget<IconButton>(next).onPressed, isNull);
+    await tester.tap(previous, warnIfMissed: false);
+    await tester.tap(next, warnIfMissed: false);
+    await tester.pump();
+    expect(player.previousCalls, 0);
+    expect(player.nextCalls, 0);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('进度条拖动：拖动中不被播放刷新覆盖、松手 seek、时间更新；点击可 seek', (tester) async {
+    final track = _track('t1');
+    final player = _FakePlayer(
+      current: track,
+      position: const Duration(seconds: 20),
+    );
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore();
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+    );
+
+    final sliderFinder = find.byKey(
+      const ValueKey('music-now-playing-progress'),
+    );
+    expect(tester.widget<Slider>(sliderFinder).value, closeTo(0.1, 1e-6));
+    expect(find.text('00:20'), findsOneWidget);
+    expect(find.text('03:20'), findsOneWidget);
+
+    // 拖动中：本地值生效，不立即 seek。
+    tester.widget<Slider>(sliderFinder).onChanged!(0.8);
+    await tester.pump();
+    expect(tester.widget<Slider>(sliderFinder).value, closeTo(0.8, 1e-6));
+    expect(player.seeks, isEmpty);
+
+    // 播放器位置刷新不应覆盖拖动中的本地值。
+    player.setPosition(const Duration(seconds: 30));
+    await tester.pump();
+    expect(tester.widget<Slider>(sliderFinder).value, closeTo(0.8, 1e-6));
+    expect(find.text('00:30'), findsOneWidget);
+
+    // 松手 seek 到 200s * 0.8 = 160s（02:40）。
+    tester.widget<Slider>(sliderFinder).onChangeEnd!(0.8);
+    await tester.pump();
+    await tester.pump();
+    expect(player.seeks, [const Duration(seconds: 160)]);
+    expect(tester.widget<Slider>(sliderFinder).value, closeTo(0.8, 1e-6));
+    expect(find.text('02:40'), findsOneWidget);
+
+    // 后续播放位置生效。
+    player.setPosition(const Duration(seconds: 40));
+    await tester.pump();
+    expect(tester.widget<Slider>(sliderFinder).value, closeTo(0.2, 1e-6));
+    expect(find.text('00:40'), findsOneWidget);
+
+    // 轻点滑块同样 seek。
+    await tester.tap(sliderFinder);
+    await tester.pumpAndSettle();
+    expect(player.seeks, hasLength(2));
+    expect(player.seeks.last.inMilliseconds, closeTo(100000, 10000));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('进度条松手 seek 挂起时保持拖动目标值，完成后清除本地值', (tester) async {
+    final track = _track('t1');
+    final player = _FakePlayer(
+      current: track,
+      position: const Duration(seconds: 20),
+    );
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore();
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+    );
+
+    final sliderFinder = find.byKey(
+      const ValueKey('music-now-playing-progress'),
+    );
+    final gate = Completer<void>();
+    player.seekGate = gate;
+
+    tester.widget<Slider>(sliderFinder).onChanged!(0.8);
+    await tester.pump();
+    tester.widget<Slider>(sliderFinder).onChangeEnd!(0.8);
+    await tester.pump();
+
+    // seek 尚未完成：位置仍是 20s（0.1），但滑块保持目标 0.8 不回弹。
+    expect(player.seeks, [const Duration(seconds: 160)]);
+    expect(tester.widget<Slider>(sliderFinder).value, closeTo(0.8, 1e-6));
+    expect(find.text('00:20'), findsOneWidget);
+
+    // 播放器刷新旧位置也不覆盖拖动目标。
+    player.setPosition(const Duration(seconds: 30));
+    await tester.pump();
+    expect(tester.widget<Slider>(sliderFinder).value, closeTo(0.8, 1e-6));
+
+    // seek 完成：位置更新到 160s（02:40），本地值清除后仍为 0.8。
+    gate.complete();
+    await tester.pump();
+    await tester.pump();
+    expect(tester.widget<Slider>(sliderFinder).value, closeTo(0.8, 1e-6));
+    expect(find.text('02:40'), findsOneWidget);
+
+    // 本地值已清除：后续真实位置推进直接反映在滑块上。
+    player.setPosition(const Duration(seconds: 40));
+    await tester.pump();
+    expect(tester.widget<Slider>(sliderFinder).value, closeTo(0.2, 1e-6));
+    expect(find.text('00:40'), findsOneWidget);
+
+    // 新的 seek 挂起时用户又拖动到别处：旧 seek 完成不清除新目标。
+    final gate2 = Completer<void>();
+    player.seekGate = gate2;
+    tester.widget<Slider>(sliderFinder).onChangeEnd!(0.8);
+    await tester.pump();
+    tester.widget<Slider>(sliderFinder).onChanged!(0.5);
+    await tester.pump();
+    gate2.complete();
+    await tester.pump();
+    await tester.pump();
+    expect(player.seeks.last, const Duration(seconds: 160));
+    expect(tester.widget<Slider>(sliderFinder).value, closeTo(0.5, 1e-6));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('无当前曲目时安全占位：禁用控制、空态与导入不崩', (tester) async {
+    final player = _FakePlayer(
+      current: null,
+      duration: Duration.zero,
+      hasPrevious: false,
+      hasNext: false,
+    );
+    final store = _FakeLibraryStore();
+    final lyricsStore = _FakeLyricsStore();
+    final picker = _FakePicker();
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      picker: picker,
+    );
+
+    expect(find.byKey(const ValueKey('music-now-playing-page')), findsOne);
+    expect(find.text('暂无歌词'), findsOneWidget);
+    expect(find.text('00:00'), findsNWidgets(2));
+    final playToggle = find.byKey(
+      const ValueKey('music-now-playing-play-toggle'),
+    );
+    expect(tester.widget<IconButton>(playToggle).onPressed, isNull);
+    expect(
+      tester
+          .widget<IconButton>(
+            find.byKey(const ValueKey('music-now-playing-previous')),
+          )
+          .onPressed,
+      isNull,
+    );
+    expect(
+      tester
+          .widget<IconButton>(
+            find.byKey(const ValueKey('music-now-playing-next')),
+          )
+          .onPressed,
+      isNull,
+    );
+    final slider = tester.widget<Slider>(
+      find.byKey(const ValueKey('music-now-playing-progress')),
+    );
+    expect(slider.value, 0.0);
+    expect(slider.onChanged, isNull);
+    expect(slider.onChangeEnd, isNull);
+    expect(lyricsStore.loadCalls, isEmpty);
+
+    await tester.tap(playToggle, warnIfMissed: false);
+    await tester.pump();
+    expect(player.toggleCalls, 0);
+
+    // 空态导入取消：不崩、无变化。
+    await tester.tap(find.byKey(const ValueKey('music-now-playing-import')));
+    await tester.pumpAndSettle();
+    expect(picker.lyricsPickCalls, 1);
+    expect(lyricsStore.attached, isEmpty);
+    expect(find.text('暂无歌词'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('卸载清理：移除监听、注入的外观不被释放、迟到结果安全忽略', (tester) async {
+    final track = _track('t1', title: '夜曲', sourceName: '夜曲.mp3');
+    final document = LrcParser.parse('[00:00.00]第一行\n[00:04.00]第二行');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    final appearance = MusicAppearanceStore(library: store);
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: appearance,
+    );
+    expect(find.text('第一行'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+
+    // 注入的外观不被页面释放。
+    expect(appearance.lyricsStyle.value, const MusicLyricsStyle());
+    // 卸载后各来源变化不会触发已销毁页面的 setState。
+    player.setPosition(const Duration(seconds: 4));
+    lyricsStore.changes.value++;
+    appearance.lyricsStyle.value = const MusicLyricsStyle(
+      fontSize: MusicLyricFontSize.large,
+    );
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('自建外观与迟到加载：卸载后安全释放并忽略结果', (tester) async {
+    final track = _track('t1', title: '夜曲', sourceName: '夜曲.mp3');
+    final pending = Completer<LrcDocument?>();
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..pendingLoads['t1'] = pending;
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+    );
+    expect(find.text('加载中…'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    pending.complete(LrcParser.parse('[00:00.00]迟到歌词'));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('切换 player：监听与高亮跟随新播放器，旧播放器不再驱动', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(390, 640));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final track = _track('t1');
+    final document = LrcParser.parse('[00:00.00]第一行\n[00:04.00]第二行');
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    final playerA = _FakePlayer(current: track);
+    final playerB = _FakePlayer(
+      current: track,
+      position: const Duration(seconds: 5),
+    );
+
+    Widget build(_FakePlayer player) => _app(
+      MusicNowPlayingPage(
+        key: const ValueKey('page'),
+        player: player,
+        store: store,
+        lyricsStore: lyricsStore,
+        picker: _FakePicker(),
+        imagePicker: _FakeImagePicker(),
+      ),
+    );
+
+    await tester.pumpWidget(build(playerA));
+    await tester.pumpAndSettle();
+    expect(_lineText(tester, 0).style?.fontWeight, FontWeight.w600);
+
+    await tester.pumpWidget(build(playerB));
+    await tester.pumpAndSettle();
+    expect(_lineText(tester, 1).style?.fontWeight, FontWeight.w600);
+    expect(_lineText(tester, 0).style?.fontWeight, FontWeight.w400);
+
+    playerA.setPosition(const Duration(seconds: 1));
+    await tester.pump();
+    expect(_lineText(tester, 1).style?.fontWeight, FontWeight.w600);
+
+    playerB.setPosition(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    expect(_lineText(tester, 0).style?.fontWeight, FontWeight.w600);
+
+    await tester.tap(find.byKey(const ValueKey('music-now-playing-line-1')));
+    await tester.pump();
+    expect(playerB.seeks, [const Duration(seconds: 4)]);
+    expect(playerA.seeks, isEmpty);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('切曲时 generation 丢弃过期加载；卸载后迟到的加载与导入被忽略', (tester) async {
+    final t1 = _track('t1', title: '第一首');
+    final t2 = _track('t2', title: '第二首');
+    final load1 = Completer<LrcDocument?>();
+    final load2 = Completer<LrcDocument?>();
+    final lyricsStore = _FakeLyricsStore()
+      ..pendingLoads['t1'] = load1
+      ..pendingLoads['t2'] = load2;
+    final player = _FakePlayer(current: t1);
+    final store = _FakeLibraryStore(tracks: [t1, t2]);
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+    );
+
+    expect(find.text('加载中…'), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(lyricsStore.loadCalls, ['t1']);
+
+    player.setCurrent(t2);
+    await tester.pumpAndSettle();
+    expect(lyricsStore.loadCalls, ['t1', 't2']);
+    expect(find.text('加载中…'), findsOneWidget);
+    expect(find.text('第二首'), findsOneWidget);
+
+    // 旧曲目的迟到结果被 generation 丢弃。
+    load1.complete(LrcParser.parse('[00:00.00]旧曲歌词'));
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('加载中…'), findsOneWidget);
+    expect(find.text('旧曲歌词'), findsNothing);
+
+    load2.complete(LrcParser.parse('[00:00.00]新曲歌词'));
+    await tester.pumpAndSettle();
+    expect(find.text('加载中…'), findsNothing);
+    expect(find.text('新曲歌词'), findsOneWidget);
+    expect(find.text('旧曲歌词'), findsNothing);
+    expect(_lineText(tester, 0).style?.fontWeight, FontWeight.w600);
+    await tester.pumpWidget(const SizedBox.shrink());
+
+    // 导入选择器挂起时卸载页面：迟到的选择结果不写入、不抛异常。
+    final track3 = _track('t3', title: '第三首', sourceName: '第三首.mp3');
+    final pendingPick = Completer<MusicLyricsPick?>();
+    final picker = _FakePicker()..pendingLyricsPick = pendingPick;
+    final store3 = _FakeLibraryStore(tracks: [track3]);
+    final lyrics3 = _FakeLyricsStore();
+    await _pumpPage(
+      tester,
+      player: _FakePlayer(current: track3),
+      store: store3,
+      lyricsStore: lyrics3,
+      picker: picker,
+    );
+    await tester.tap(find.byKey(const ValueKey('music-now-playing-import')));
+    await tester.pump();
+    expect(picker.lyricsPickCalls, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+    pendingPick.complete(_pick('第三首.lrc', '[00:00.00]迟到导入'));
+    await tester.pump();
+    expect(lyrics3.attached, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('lyricsStore.changes 且 lyricsPath 变化时触发重载', (tester) async {
+    final track = _track('t1', title: '曲目一');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore();
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+    );
+    expect(find.text('暂无歌词'), findsOneWidget);
+
+    lyricsStore.documents['t1'] = LrcParser.parse('[00:00.00]外挂歌词');
+    store.replaceTrack(track.copyWith(lyricsPath: '/music/lyrics/t1.lrc'));
+    lyricsStore.changes.value++;
+    await tester.pumpAndSettle();
+    expect(find.text('外挂歌词'), findsOneWidget);
+    expect(find.text('暂无歌词'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('同步行语义暴露选中状态且仅朗读一次文本', (tester) async {
+    final handle = tester.ensureSemantics();
+    try {
+      final document = LrcParser.parse(_syncedLines(6));
+      final track = _track('t1');
+      final player = _FakePlayer(current: track);
+      final store = _FakeLibraryStore(tracks: [track]);
+      final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+      await _pumpPage(
+        tester,
+        player: player,
+        store: store,
+        lyricsStore: lyricsStore,
+      );
+
+      final activeNode = _lineSemantics(tester, 0);
+      expect(activeNode.flagsCollection.isSelected, Tristate.isTrue);
+      expect(activeNode.flagsCollection.isButton, isTrue);
+      expect(activeNode.label, '第0行');
+      final otherNode = _lineSemantics(tester, 1);
+      expect(otherNode.flagsCollection.isSelected, Tristate.isFalse);
+      expect(otherNode.flagsCollection.isButton, isTrue);
+      expect(otherNode.label, '第1行');
+
+      player.setPosition(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      expect(
+        _lineSemantics(tester, 0).flagsCollection.isSelected,
+        Tristate.isFalse,
+      );
+      expect(
+        _lineSemantics(tester, 2).flagsCollection.isSelected,
+        Tristate.isTrue,
+      );
+      expect(_lineText(tester, 2).style?.fontWeight, FontWeight.w600);
+      expect(_lineText(tester, 0).style?.fontWeight, FontWeight.w400);
+      expect(find.text('第0行'), findsOneWidget);
+      expect(find.text('第2行'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  testWidgets('基础色色块语义含 tap 动作，读屏激活后更新样式', (tester) async {
+    final handle = tester.ensureSemantics();
+    try {
+      final document = LrcParser.parse(_syncedLines(2));
+      final track = _track('t1');
+      final player = _FakePlayer(current: track);
+      final store = _FakeLibraryStore(tracks: [track]);
+      final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+      final appearance = MusicAppearanceStore(library: store);
+      await _pumpPage(
+        tester,
+        player: player,
+        store: store,
+        lyricsStore: lyricsStore,
+        appearance: appearance,
+      );
+      await _openStyleSheet(tester);
+
+      final red = find.byKey(const ValueKey('music-style-base-red'));
+      final node = tester.getSemantics(red);
+      expect(node.label, '红色');
+      expect(node.flagsCollection.isButton, isTrue);
+      expect(node.flagsCollection.isSelected, Tristate.isFalse);
+      expect(node.getSemanticsData().hasAction(SemanticsAction.tap), isTrue);
+      final autoNode = tester.getSemantics(
+        find.byKey(const ValueKey('music-style-base-auto')),
+      );
+      expect(autoNode.flagsCollection.isSelected, Tristate.isTrue);
+
+      // 读屏双击语义动作：无需触摸即可切换颜色并落盘。
+      tester.binding.performSemanticsAction(
+        SemanticsActionEvent(
+          type: SemanticsAction.tap,
+          viewId: tester.view.viewId,
+          nodeId: node.id,
+        ),
+      );
+      await tester.pump();
+      expect(appearance.lyricsStyle.value.baseColor, MusicLyricColor.red);
+      expect(store.savedStyles.last['baseColor'], 'red');
+      expect(_lineText(tester, 1).style?.color, _red);
+      expect(
+        tester.getSemantics(red).flagsCollection.isSelected,
+        Tristate.isTrue,
+      );
+      expect(
+        tester
+            .getSemantics(find.byKey(const ValueKey('music-style-base-auto')))
+            .flagsCollection
+            .isSelected,
+        Tristate.isFalse,
+      );
+      expect(tester.takeException(), isNull);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  testWidgets('背景面板选项带选中与 tap 语义，读屏激活可切换背景', (tester) async {
+    final handle = tester.ensureSemantics();
+    try {
+      final track = _track('t1');
+      final player = _FakePlayer(current: track);
+      final store = _FakeLibraryStore(tracks: [track]);
+      final lyricsStore = _FakeLyricsStore();
+      final appearance = MusicAppearanceStore(library: store);
+      await _pumpPage(
+        tester,
+        player: player,
+        store: store,
+        lyricsStore: lyricsStore,
+        appearance: appearance,
+      );
+      await _openBackgroundSheet(tester);
+
+      final aurora = tester.getSemantics(
+        find.byKey(const ValueKey('music-background-preset-aurora')),
+      );
+      expect(aurora.label, '极光');
+      expect(aurora.flagsCollection.isButton, isTrue);
+      expect(aurora.flagsCollection.isSelected, Tristate.isTrue);
+      expect(aurora.getSemanticsData().hasAction(SemanticsAction.tap), isTrue);
+
+      final dusk = tester.getSemantics(
+        find.byKey(const ValueKey('music-background-preset-dusk')),
+      );
+      expect(dusk.label, '暮色');
+      expect(dusk.flagsCollection.isButton, isTrue);
+      expect(dusk.flagsCollection.isSelected, Tristate.isFalse);
+      expect(dusk.getSemanticsData().hasAction(SemanticsAction.tap), isTrue);
+
+      final cover = tester.getSemantics(
+        find.byKey(const ValueKey('music-background-cover')),
+      );
+      expect(cover.label, '歌曲封面');
+      expect(cover.flagsCollection.isButton, isTrue);
+      expect(cover.flagsCollection.isSelected, Tristate.isFalse);
+      expect(cover.getSemanticsData().hasAction(SemanticsAction.tap), isTrue);
+
+      final custom = tester.getSemantics(
+        find.byKey(const ValueKey('music-background-custom')),
+      );
+      expect(custom.label, '从相册选择…');
+      expect(custom.flagsCollection.isButton, isTrue);
+      expect(custom.getSemanticsData().hasAction(SemanticsAction.tap), isTrue);
+
+      tester.binding.performSemanticsAction(
+        SemanticsActionEvent(
+          type: SemanticsAction.tap,
+          viewId: tester.view.viewId,
+          nodeId: dusk.id,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(appearance.background.value.presetId, 'dusk');
+      expect(
+        find.byKey(const ValueKey('music-background-sheet')),
+        findsNothing,
+      );
+      expect(tester.takeException(), isNull);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  testWidgets('窄屏 320dp：长标题长歌词、样式面板与背景面板均不溢出', (tester) async {
+    final longTitle = '很长的歌曲标题' * 8;
+    final longArtist = '很长的歌手名' * 6;
+    final track = _track(
+      'long',
+      title: longTitle,
+      artist: longArtist,
+      album: '专辑',
+    );
+    final document = LrcParser.parse(
+      '[00:00.00]${'很长的歌词内容' * 12}\n'
+      '[00:02.00]第二行\n'
+      '[00:04.00]${'Long lyric token ' * 16}',
+    );
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['long'] = document;
+    final appearance = MusicAppearanceStore(library: store);
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: appearance,
+      size: const Size(320, 640),
+    );
+    expect(find.text('第二行'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await _openStyleSheet(tester);
+    expect(
+      tester
+          .getRect(find.byKey(const ValueKey('music-lyrics-style-sheet')))
+          .width,
+      lessThanOrEqualTo(320.5),
+    );
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.byKey(const ValueKey('music-style-close')));
+    await tester.pumpAndSettle();
+
+    await _openBackgroundSheet(tester);
+    expect(
+      tester
+          .getRect(find.byKey(const ValueKey('music-background-sheet')))
+          .width,
+      lessThanOrEqualTo(320.5),
+    );
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.byKey(const ValueKey('music-background-close')));
+    await tester.pumpAndSettle();
+
+    // 空态在 320dp 下同样不溢出且可点到导入按钮。
+    await tester.pumpWidget(const SizedBox.shrink());
+    final emptyPlayer = _FakePlayer(current: track);
+    await _pumpPage(
+      tester,
+      player: emptyPlayer,
+      store: store,
+      lyricsStore: _FakeLyricsStore(),
+      size: const Size(320, 640),
+    );
+    expect(find.text('暂无歌词'), findsOneWidget);
+    expect(find.byKey(const ValueKey('music-now-playing-import')), findsOne);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('矮屏 + 2.0 字号缩放：页面、空态与两个面板均不溢出', (tester) async {
+    final document = LrcParser.parse(_syncedLines(12));
+    final track = _track(
+      't1',
+      title: '矮屏曲标题' * 4,
+      artist: '歌手' * 4,
+      album: '专辑' * 4,
+    );
+    final player = _FakePlayer(
+      current: track,
+      position: const Duration(seconds: 4),
+    );
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      textScale: 2.0,
+      size: const Size(320, 360),
+    );
+    expect(find.byKey(const ValueKey('music-now-playing-page')), findsOne);
+    expect(tester.takeException(), isNull);
+
+    await _openStyleSheet(tester);
+    expect(
+      find.byKey(const ValueKey('music-lyrics-style-sheet')),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.byKey(const ValueKey('music-style-close')));
+    await tester.pumpAndSettle();
+
+    await _openBackgroundSheet(tester);
+    expect(
+      find.byKey(const ValueKey('music-background-sheet')),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.byKey(const ValueKey('music-background-close')));
+    await tester.pumpAndSettle();
+
+    // 空态在矮屏 + 大字号下同样不溢出。
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _pumpPage(
+      tester,
+      player: _FakePlayer(current: track, position: const Duration(seconds: 4)),
+      store: store,
+      lyricsStore: _FakeLyricsStore(),
+      textScale: 2.0,
+      size: const Size(320, 360),
+    );
+    expect(find.text('暂无歌词'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('歌词样式大字号 + 1.5 缩放：320dp 不溢出且字号生效', (tester) async {
+    final document = LrcParser.parse(
+      '[00:00.00]${'大字号歌词内容' * 10}\n'
+      '[00:02.00]第二行\n[00:04.00]第三行',
+    );
+    final track = _track('t1', title: '大字曲', sourceName: '大字曲.mp3');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    final appearance = MusicAppearanceStore(
+      library: store,
+      initialStyle: const MusicLyricsStyle(fontSize: MusicLyricFontSize.large),
+    );
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: appearance,
+      textScale: 1.5,
+      size: const Size(320, 640),
+    );
+
+    expect(_lineText(tester, 0).style?.fontSize, 22);
+    expect(_lineText(tester, 1).style?.fontSize, 18);
+    expect(tester.takeException(), isNull);
+
+    await _openStyleSheet(tester);
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.byKey(const ValueKey('music-style-close')));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('宽屏 1280dp：内容居中且两面板宽度不超过 640', (tester) async {
+    final track = _track('t1', title: '夜曲', sourceName: '夜曲.mp3');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore();
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      size: const Size(1280, 800),
+    );
+
+    expect(tester.takeException(), isNull);
+    expect(
+      tester
+          .getCenter(
+            find.byKey(const ValueKey('music-now-playing-play-toggle')),
+          )
+          .dx,
+      closeTo(640, 0.5),
+    );
+
+    await _openStyleSheet(tester);
+    final styleRect = tester.getRect(
+      find.byKey(const ValueKey('music-lyrics-style-sheet')),
+    );
+    expect(styleRect.width, lessThanOrEqualTo(640.5));
+    expect(styleRect.center.dx, closeTo(640, 0.5));
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.byKey(const ValueKey('music-style-close')));
+    await tester.pumpAndSettle();
+
+    await _openBackgroundSheet(tester);
+    final backgroundRect = tester.getRect(
+      find.byKey(const ValueKey('music-background-sheet')),
+    );
+    expect(backgroundRect.width, lessThanOrEqualTo(640.5));
+    expect(backgroundRect.center.dx, closeTo(640, 0.5));
+    expect(tester.takeException(), isNull);
+  });
+}

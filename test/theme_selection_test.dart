@@ -103,7 +103,7 @@ void main() {
             tester.widget<Text>(find.text('书架')).style?.fontWeight,
             FontWeight.w700,
           );
-          final labels = ['首页', if (showDrama) '短剧', '书架', '我的', '音乐'];
+          final labels = ['首页', if (showDrama) '短剧', '书架', '音乐', '我的'];
           for (final label in labels) {
             await tester.tap(find.text(label));
             await tester.pumpAndSettle();

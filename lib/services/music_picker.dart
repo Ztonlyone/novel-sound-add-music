@@ -14,6 +14,9 @@ const String _musicImportProgressChannel =
 /// UTF-8 byte ceiling shared with `LrcParser.maxFileBytes`.
 const int _maxLyricsBytes = 512 * 1024;
 
+/// Maximum byte size of a picked background image (8 MiB).
+const int kMaxMusicImageBytes = 8 * 1024 * 1024;
+
 /// One audio file copied by the platform picker into an app-private staging
 /// path, ready to be handed to `MusicLibraryStore.importSources`.
 @immutable
@@ -50,6 +53,15 @@ class MusicRejectedFile {
 @immutable
 class MusicLyricsPick {
   const MusicLyricsPick({required this.name, required this.bytes});
+
+  final String name;
+  final Uint8List bytes;
+}
+
+/// A picked background image file (raw bytes, at most 8 MiB).
+@immutable
+class MusicImagePick {
+  const MusicImagePick({required this.name, required this.bytes});
 
   final String name;
   final Uint8List bytes;
@@ -142,6 +154,30 @@ abstract class MusicPicker {
       );
     }
     return FileSelectorMusicPicker();
+  }
+}
+
+/// Platform-abstracted background image picker.
+abstract class MusicImagePicker {
+  /// Picks one image file (jpg/jpeg/png/webp). Returns null when the user
+  /// cancels. Failures throw [PlatformException] with code
+  /// `IMAGE_TOO_LARGE` / `READ_FAILED` / `PICKER_BUSY` / `NO_ACTIVITY` /
+  /// `PICKER_UNAVAILABLE`.
+  Future<MusicImagePick?> pickImage({String? chooserTitle});
+
+  /// Test hook to override [forPlatform] without mutating platform channels.
+  @visibleForTesting
+  static MusicImagePicker? debugForPlatformOverride;
+
+  /// Android uses the native `MusicPickerPlugin` channel; all other platforms
+  /// fall back to `file_selector`.
+  static MusicImagePicker forPlatform({MethodChannel? methodChannel}) {
+    final override = debugForPlatformOverride;
+    if (override != null) return override;
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      return AndroidMusicImagePicker(methodChannel: methodChannel);
+    }
+    return FileSelectorMusicImagePicker();
   }
 }
 
@@ -410,6 +446,101 @@ class AndroidMusicPicker implements MusicPicker {
       });
     } catch (_) {
       // Staging cleanup is best effort and must never fail the import flow.
+    }
+  }
+}
+
+/// Native Android image picker backed by `fqapp/music_library`.
+class AndroidMusicImagePicker implements MusicImagePicker {
+  AndroidMusicImagePicker({MethodChannel? methodChannel})
+    : _method = methodChannel ?? const MethodChannel(_musicLibraryChannel);
+
+  final MethodChannel _method;
+
+  @override
+  Future<MusicImagePick?> pickImage({String? chooserTitle}) async {
+    final dynamic raw = await _method.invokeMethod<dynamic>(
+      'pickImage',
+      <String, dynamic>{'chooserTitle': chooserTitle},
+    );
+    if (raw is! Map) return null;
+    final rawName = raw['name'];
+    final name = rawName is String && rawName.trim().isNotEmpty
+        ? rawName
+        : 'image.jpg';
+    final bytes = _asUint8List(raw['bytes']);
+    if (bytes.isEmpty) {
+      throw PlatformException(code: 'READ_FAILED', message: '图片内容为空');
+    }
+    return MusicImagePick(name: name, bytes: bytes);
+  }
+}
+
+/// Non-Android image picker backed by the `file_selector` plugin.
+class FileSelectorMusicImagePicker implements MusicImagePicker {
+  FileSelectorMusicImagePicker();
+
+  @override
+  Future<MusicImagePick?> pickImage({String? chooserTitle}) async {
+    final title = chooserTitle != null && chooserTitle.trim().isNotEmpty
+        ? chooserTitle
+        : null;
+    final picked = await _openImageFile(title);
+    if (picked == null) return null;
+    final name = picked.name.isNotEmpty ? picked.name : 'image.jpg';
+    try {
+      final length = await picked.length();
+      if (length > kMaxMusicImageBytes) {
+        throw PlatformException(
+          code: 'IMAGE_TOO_LARGE',
+          message: '图片超过 8 MiB 上限',
+        );
+      }
+      final bytes = await picked.readAsBytes();
+      if (bytes.length > kMaxMusicImageBytes) {
+        throw PlatformException(
+          code: 'IMAGE_TOO_LARGE',
+          message: '图片超过 8 MiB 上限',
+        );
+      }
+      if (bytes.isEmpty) {
+        throw PlatformException(code: 'READ_FAILED', message: '图片内容为空');
+      }
+      return MusicImagePick(name: name, bytes: bytes);
+    } on PlatformException catch (error) {
+      if (error.code == 'IMAGE_TOO_LARGE' || error.code == 'READ_FAILED') {
+        rethrow;
+      }
+      throw PlatformException(
+        code: 'READ_FAILED',
+        message: error.message ?? error.toString(),
+      );
+    } catch (error) {
+      throw PlatformException(code: 'READ_FAILED', message: error.toString());
+    }
+  }
+
+  Future<XFile?> _openImageFile(String? title) async {
+    try {
+      return await openFile(
+        acceptedTypeGroups: <XTypeGroup>[
+          XTypeGroup(
+            label: title ?? 'Image',
+            extensions: const <String>['jpg', 'jpeg', 'png', 'webp'],
+            // file_selector_ios requires uniformTypeIdentifiers and throws
+            // ArgumentError without them.
+            uniformTypeIdentifiers: const <String>['public.image'],
+          ),
+        ],
+        confirmButtonText: title,
+      );
+    } on PlatformException catch (error) {
+      throw PlatformException(
+        code: 'READ_FAILED',
+        message: error.message ?? error.toString(),
+      );
+    } catch (error) {
+      throw PlatformException(code: 'READ_FAILED', message: error.toString());
     }
   }
 }

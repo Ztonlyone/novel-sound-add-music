@@ -20,6 +20,7 @@ import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/drama_page.dart';
 import 'package:fqapp/pages/home_provider.dart';
 import 'package:fqapp/services/app_theme.dart';
+import 'package:fqapp/services/shell_dock_state.dart';
 import 'package:fqapp/widgets/dock_auto_hide.dart';
 import 'package:fqapp/widgets/shell_dock.dart';
 
@@ -88,12 +89,15 @@ void main() {
 
     expect(slideWidget().offset, Offset.zero);
     final resting = dockRect();
+    // RootShell 首帧把 dock 显隐状态同步给嵌入式页面。
+    expect(shellDockHidden.value, isFalse);
 
     // 首页 feed 上滚一把：dock 收起（滑到可视区外），这是「多露一截内容」
     // 的实际来源，不只是一个状态位。
     await tester.dragFrom(const Offset(200, 300), const Offset(0, -200));
     await tester.pumpAndSettle();
     expect(slideWidget().offset, const Offset(0, 1));
+    expect(shellDockHidden.value, isTrue);
     expect(
       dockRect().intersect(surface).height,
       lessThan(resting.height * 0.1),
@@ -117,11 +121,15 @@ void main() {
       Offset.zero,
       reason: '子路由 pop 回 RootShell 时 dock 必须自动露出（DockRouteReveal 接线）',
     );
+    expect(shellDockHidden.value, isFalse);
     expect(
       dockRect().intersect(surface).height,
       greaterThan(resting.height * 0.9),
       reason: '露出后底栏必须几乎整块回到可视区',
     );
+    // 壳层销毁时把全局通知复位（不给后续页面留残留的 hidden 态）。
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(shellDockHidden.value, isFalse);
     expect(tester.takeException(), isNull);
     // _verifyInvariants 先于 tearDown 检查 debug 变量，必须在这里复位。
     debugDefaultTargetPlatformOverride = null;

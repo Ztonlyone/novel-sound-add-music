@@ -5,6 +5,53 @@
 
 ---
 
+## 2026-12-22（夜·改进）音乐体验 5 项：全屏播放页/背景 + 控制栏沉底与播放条频谱 + TAB 调序 + 频谱保持 + 歌词样式
+
+### 结论 / 决策
+
+- 用户对本地音乐模块提出 5 项改进，全部纳入 `../后续功能详细计划-2026-12-22.md` §10 并完成：**I1** 点播放条打开全屏播放页（背景图/歌词/控制/空态大号导入）；**I2** dock 自动隐藏时控制栏自动沉底（保留系统安全区）+ 播放条半透明频谱；**I3** TAB 顺序改为 `首页 / 短剧 / 书架 / 音乐 / 我的`（无短剧时 `首页 / 书架 / 音乐 / 我的`；逻辑索引 Music=3、Mine=4）；**I4** 关闭均衡器面板后频谱保持并继续显示在播放条，重开面板仍 on+画布；**I5** 歌词自定义（字号 3 档、基础/高亮各 10 色、当前行从左到右逐字渐变）。
+- **隐私/权限**：不改 `AndroidManifest.xml`、不新增权限；自定义背景复用系统选图（原生 `DocumentPickerBridge.buildImagePickerIntents()` → Android Photo Picker/DocumentsUI），仅读取图片字节（≤ 8 MiB）写入应用私有目录 `music/backgrounds/bg_<micros>_<rand>.<ext>`；频谱开关不持久化，App 切后台（`paused/hidden/detached`）立即 `stop()`（`MusicLibraryPage` 与独立挂载的 `_SpectrumSection` 双重保险）；墨水屏隐藏背景图/背景按钮、不启用渐变与自定义色。
+- **内置背景**：3 张原创抽象渐变星空图 `assets/music/backgrounds/{aurora,dusk,ocean}.jpg`（PIL 程序生成，约 55–60 KB/张，无第三方版权）；`pubspec.yaml` 注册 `assets/music/backgrounds/`。
+- **`lib/services/music_appearance.dart`**（新，440 行）：`MusicLyricFontSize`/`MusicLyricColor`/`MusicLyricsStyle`（容错 `fromMap`/`toMap`/`copyWith`/相等性）、`MusicBackgroundKind`/`MusicBackground`（`presetIds=[aurora,dusk,ocean]`、默认 aurora，非法/缺失值回退）、`karaokeLineProgress`（毫秒整数、`lineEnd`/`trackDuration`/`charCount` 回退、clamp 0..1）、`MusicAppearanceStore`（`lyricsStyle/background` ValueNotifier、`load` 幂等且 store 未就绪不锁死可重试、`set*` 先更新 notifier 再持久化并吞错、dispose 后写操作为 no-op、dispose 幂等、`importCustomBackground` 扩展名白名单 `jpg/jpeg/png/webp/gif/bmp` 缺失/未知时按魔数嗅探 JPEG/PNG/WebP/GIF/BMP、切换背景后 fire-and-forget 清理旧自定义图）。
+- **`lib/services/music_library_store.dart`**：同箱新增 `state:lyrics_style`、`state:player_background`（`lyricsStyleConfig/saveLyricsStyleConfig/playerBackgroundConfig/savePlayerBackgroundConfig`，容错读取+独立副本+`_serialize`、不 bump `changes`、不触碰 schema）；`saveBackgroundImage`（校验扩展名/1..8MiB、`_serialize` 串行、写 `music/backgrounds/bg_*`、失败 best-effort 删除半成品后抛出）；`deleteBackgroundImage`（仅允许 `music/backgrounds/bg_*` 内文件，永不抛）。
+- **选图**：`lib/services/music_picker.dart` 新增 `kMaxMusicImageBytes=8MiB`、`MusicImagePick`、`MusicImagePicker`（`AndroidMusicImagePicker` 通道 `fqapp/music_library` 方法 `pickImage`；`FileSelectorMusicImagePicker` 桌面/iOS 用 `file_selector` `jpg/jpeg/png/webp`），不改既有 `MusicPicker` 抽象类；`MusicPickerPlugin.kt` 新增 `pickImage`（`ActiveImagePick`，与 audio/lyrics 三态互斥 `PICKER_BUSY`，复用 `buildImagePickerIntents()`，`MAX_IMAGE_BYTES=8MiB` 超限 `IMAGE_TOO_LARGE`，取消 null，`NO_ACTIVITY`/`PICKER_UNAVAILABLE`/`READ_FAILED`，`onDetachedFromActivity`/`onDetachedFromEngine` 清理 pending；`queryLyricsName` 抽象为共享 `queryDisplayName` 语义不变）；Gradle `:app:compileDebugKotlin` 成功。
+- **全屏播放页 `lib/pages/music_now_playing_page.dart`**（新，2040 行）：由曲库页 `PageRouteBuilder`（fade + 0.04 上滑 240ms/200ms；墨水屏或 `disableAnimations` 零动效）打开；背景层（非墨水屏：preset 资源图 / 当前曲目封面 / 自定义文件，`errorBuilder` 与缺失回退当前 preset，叠 0.28/0.30/0.78 黑 scrim；墨水屏纯白无图无色无渐变）；顶栏（返回 `music-now-playing-close`、标题「正在播放」、`music-now-playing-background`（墨水屏隐藏）、`music-now-playing-style`）；中部全屏歌词（同步高亮/`ensureVisible` 居中/点击 seek/纯文本静态/空态 `暂无歌词`+说明+大号 `music-now-playing-import`；导入流程与 `MusicLyricsSheet` 同语义：唯一命中自动绑定/多首或全量选曲/全部错误映射/导入中禁用/`music-now-playing-feedback` 4s；generation 防过期）；样式应用（字号小/标准/大 = 基础 14/16/18、高亮 15/18/22；基础 auto 白 0.56、高亮 auto 白；固定 9 色板；同步 active 行且渐变开且 0<p<1 时 `ShaderMask(BlendMode.srcIn)` + 0→p 高亮/p→1 基础 `music-now-playing-gradient-$index`，≤0 基础色 ≥1 高亮色；仅同步 active 行）；样式底部面板 `music-lyrics-style-sheet`（字号 chips `music-style-size-*`、基础/高亮色块 `music-style-base-*`/`music-style-highlight-*` 含 `Semantics(onTap/selected)`、`music-style-karaoke-toggle`、`music-style-reset`，即时保存并共享 notifier 实时刷新）；背景底部面板 `music-background-sheet`（三预设缩略图 `music-background-preset-*`、`music-background-cover`、`music-background-custom`，选中语义+check；自定义选图取消无变化/`IMAGE_TOO_LARGE`→`musicNowPlayingBackgroundTooLarge`/其他→`musicNowPlayingBackgroundPickFailed`/成功落盘并弹回）；底部控制（封面+曲名/副标题、Slider `music-now-playing-progress` 拖动本地 `_dragValue` 保持至 seek 完成（禁止回弹）、时间、上一首/`music-now-playing-play-toggle`/下一首，禁用色显式）；无当前曲目安全空态占位；**tick 性能**：外层仅当前曲目/活动行/playing 变化时 setState，活动行文本与底部控制各包 `AnimatedBuilder(player)` 局部刷新（非活动行不重建）；注入 `appearance` 不调用 `load()`（仅自建时 load/dispose）。
+- **曲库页/迷你条**：`MusicLibraryPage` 新可选 `appearance/imagePicker/dockHidden`；点击播放条标题区 `music-open-now-playing` 打开全屏页（不再弹 `MusicLyricsSheet`，旧组件与单测保留）；播放条 `_MusicPlayerBar` 在 `music-player-spectrum` 层用 `ValueListenableBuilder<MusicSpectrumState>` + `SpectrumBarsPainter`（颜色 `accentFill` alpha 0.16、基线透明、`IgnorePointer`/`RepaintBoundary`）仅在 `!eink && active && bars 非空` 显示；embedded 时 `music-dock-clearance` 用 `AnimatedContainer` 220ms（eink/禁用动画零时长）在 `dockFootprint+8` 与系统底部安全区间切换（`_systemBottomInsetOf` 在 `removePadding` 前取 `MediaQuery.viewPadding.bottom` 与 `View.of(context).viewPadding.bottom/dpr` 的较大值，避免壳层 `removePadding(removeBottom)` 归零）；`_dockHidden` 为 getter 响应 `didUpdateWidget`；`WidgetsBindingObserver` 在 paused/hidden/detached 与 dispose 停止频谱（dispose 仅 embedded 或注入非单例实例时 stop，避免 Settings 等 pushed 曲库页误停根壳层采集）；自建 `MusicAppearanceStore` 加载/释放，注入不加载/不释放。
+- **均衡器面板频谱保持**：`_SpectrumSection` 移除 dispose/didUpdateWidget 的 `stop()`，保留 `WidgetsBindingObserver` 仅在 paused/hidden/detached `stop()`；关闭面板/重开由 `MusicSpectrum.state` 驱动显示 on+画布，显式关开关仍 stop；`MusicLibraryPage` 仍后台停采；`music_open-lyrics` 键改为 `music-open-now-playing`。
+- **TAB 顺序（I3）**：`ShellDock`、`ClassicShellDock`、`MinimalShellDock`、`ThemePackageDock`、`TabletNavigation`、`DesktopAppFrame._destinations` 全部改为 `首页/短剧/书架/音乐/我的`；`main.dart` `_currentPage()` case 3=音乐、case 4=我的，Windows `LazyIndexedStack` 同步；`AudioFloatingRouteScope.configure(hidden: _index == 1 || _index == 3)`（桌面/手机）；`RootShell` 监听 `_dockAutoHide` → `shellDockHidden`（init 同步/回调/dispose 复位）。
+- **l10n**：新增 33 个三语 key（Now Playing 标题/返回/背景与 3 预设/封面/自选/错误、样式面板字号/颜色名 10 色/逐字渐变/重置、无歌词空态说明），三份 ARB 各 **152 message keys** 一致，`app_localizations.dart` 三套 map/getter 同步；l10n 测试通过。
+- **独立审查（4 个只读代理：原生选图 / 外观服务 / 全屏页 / 壳层）修复**：`_ColorSwatch` 与背景选项补 `Semantics(onTap/selected)`（读屏可激活颜色/背景）；Slider 松手保留拖动值至 seek 完成；仅自建 appearance 调 `load()`；播放 tick 局部重建；pushed 曲库页不误停共享频谱；墨水屏全屏路由零动效；`_SpectrumSection` 保留后台停采；`_dockHidden` 响应替换；`MusicAppearanceStore.load` 未就绪可重试、dispose 后写 no-op、`saveBackgroundImage` 串行+半成品清理、旧背景文件清理、gif/bmp+魔数嗅探（修复 Android 可选 gif/heic 与白名单错位）；`MusicPickerPlugin` 弱测试加强。
+
+### 完成
+
+1. 资源/配置：`assets/music/backgrounds/{aurora,dusk,ocean}.jpg`；`pubspec.yaml` 注册；`lib/services/shell_dock_state.dart`。
+2. 服务：`lib/services/music_appearance.dart`；`lib/services/music_library_store.dart`（外观配置/背景图落盘/清理）；`lib/services/music_picker.dart`（`MusicImagePicker` + 原生/Dart）；`android/.../MusicPickerPlugin.kt`（`pickImage`）。
+3. UI：`lib/pages/music_now_playing_page.dart`（新）；`lib/pages/music_library_page.dart`（全屏入口/播放条频谱/沉底/生命周期/外观注入）；`lib/pages/music_equalizer_sheet.dart`（频谱区块生命周期）；`lib/main.dart` + 6 个壳层/导航文件（TAB 顺序 + `shellDockHidden`）。
+4. l10n：三份 ARB + `app_localizations.dart`（+33 key，共 152 message keys）。
+5. 测试：新 `test/music_appearance_test.dart`（**49**）、新 `test/music_now_playing_page_test.dart`（**56**）；`test/music_picker_test.dart` 61→**85**；`test/music_library_store_test.dart` 82→**97**；`test/music_library_page_test.dart` 36→**44**；`test/music_equalizer_sheet_test.dart` 49 保持；`test/music_tab_navigation_test.dart` 等 TAB 相关 13 文件更新（108 项通过）；`test/music_lyrics_store_test.dart` fake 补新 store 桩；CI 清单 24→**26** 文件。
+6. 文档：`../后续功能详细计划-2026-12-22.md` §10；新 `../交接文档-2026-12-22-改进.md`；`D:/flutter-install/verify/RUNBOOK.md` §16。
+
+### 验证结果
+
+- `flutter analyze --no-pub`：**No issues found**；改动/新增 Dart 文件 `dart format --output=none --set-exit-if-changed` **0 changed**；新文件 LF、`git diff --check` 干净。
+- 合并 26 个测试文件 **812 项全过**（`music_appearance_test` 49、`music_now_playing_page_test` 56、`music_picker_test` 85、`music_library_page_test` 44、`music_library_store_test` 97、`music_equalizer_sheet_test` 49、`music_spectrum_test` 69 等）；Android `:app:compileDebugKotlin` BUILD SUCCESSFUL（APK 构建）。
+- APK（`D:/flutter-install/apk/`）：
+  - 普通包最终 `novel-sound-music-debug-arm64-1.0.207-improve2-20261222.apk`（109,172,371 B，sha1 `645faa9ac9d07b77771681c2bc9285a11393331a`，`com.fqapp.fqapp` / 什锦铺）
+  - 共存包最终 `novel-sound-music-coexist-debug-arm64-1.0.207-improve2-20261222.apk`（109,157,483 B，sha1 `917fe240c5608d28bf40ddcd49895ab5f903fe4b`，`com.fqapp.fqapp.mod` / 什锦铺·改；须以 `FQAPP_COEXIST=true` 构建）
+  - 首轮验证包 `improve-20261222` 普通 109,172,371 B sha1 `e1d96368beea8a59ee3f2755c8f2527b200de12`（共存包构建漏 `FQAPP_COEXIST=true` 包名错误，已弃用）。
+- 模拟器实机首轮（`improve` 包，22:50–23:22，证据 `D:/flutter-install/verify/{shots,dumps}/imp_*`）：TAB 顺序（首页/短剧/书架/音乐/我的 x=53/248/443/638/833）PASS；dock 隐藏/恢复 PASS 但**系统安全区缺口**（隐藏 clearance 0px，侵入导航区）；EQ 频谱保持（关闭面板无 stop、播放条半透明频谱、重开 on+画布、关开关/HOME stop）PASS；全屏页（极光背景/歌词高亮/暂停恢复/返回/无歌词空态+导入选择器）PASS；背景（暮色/歌曲封面无封面回退当前预设/Photo Picker 自选 JPEG 落盘 `bg_*.jpg`/强杀冷启动保留）PASS；歌词样式（大字、黄/粉、渐变 on 活跃行左粉右黄分界、off 纯粉、强杀冷启动保留、恢复默认）PASS；回归（EQ 摇滚/重置、歌单 0/1/0、切歌 session 201→209 频谱/EQ 自动重挂）PASS；logcat 0 FATAL/ANR/E flutter/overflow/Unhandled、app.log `[E]` 0；共存包因漏 `FQAPP_COEXIST` 打包错误 FAIL（已修复重建）。
+- 模拟器实机二轮（`improve2` 修复包定向复验，证据前缀 `imp2_*`）：（23:24–23:36，证据前缀 `imp2_*`）6/6 PASS：安装保留 13 曲/4 `.lrc`/1 自定义背景/歌单 0-1-0；**dock 隐藏沉底安全区修复**（标题 `[42,2082][671,2203]`、时钟 `[42,2269][120,2311]`，白底像素止于 y=2336 ≤ 2337 系统 nav inset 63px、手势条 2364–2373 不再接触，clearance 实测 63px；下滑恢复标题 `[42,1893][671,2014]`、dock 2180–2306）；**EQ 频谱保持**（开开关 `checked=true`+画布、session 225、关闭面板无 stop、播放条频谱两帧 diff 4934px、重开 on+画布、HOME `stop`）；**全屏页**（同步高亮随播放移动、大/黄/粉渐变 on 活跃行粉 281–487/黄 488–799 分界、off 纯粉 4928px 0 黄、SeekBar 拖动 0%→50% `00:04/00:08` 不闪回、返回正常）；**共存 improve2**（`aapt2` `com.fqapp.fqapp.mod`/什锦铺·改、与普通包并存、mod 冷启新 TAB 顺序/空曲库不崩、force-stop 后普通包 13 曲/4 lrc/1 背景/歌单 0-1-0 完好）；logcat 0 FATAL/ANR/E flutter/overflow/Unhandled、app.log 8882 行 `[E]` 0、Native Heap 23,236 KB / TOTAL PSS 822,389 KB。无功能性 bug。
+
+### 遗留 / 注意
+
+- 真机待验证：全屏页在真实音频/真实封面/相册选图（HEIC 会被拒绝并提示 `musicNowPlayingBackgroundPickFailed`，仅支持 jpg/jpeg/png/webp/gif/bmp）、墨水屏整机效果、真实触摸手势与上划阈值、主观听感。
+- 频谱开关不持久化（关闭面板/切 tab 保持，App 切后台或卸载停采）；播放条频谱为 16% 透明度。
+- 背景图只保留单个自定义文件（切换时清理旧 `bg_*`）；`cover` 模式当前曲目无封面时回退当前预设；内置背景图为原创程序生成抽象图。
+- 只有单 RootShell 生产实例，`shellDockHidden` 为进程级单例；未来若并存多 RootShell 需改 Inherited/注入。
+- 独立桌面/iOS 选图路径仅 Dart 单测（`FileSelectorMusicImagePicker`），未在桌面实机运行；`MusicNowPlayingPage.spectrum` 参数预留暂未展示频谱。
+
+---
+
 ## 2026-12-22（夜·频谱）频谱可视化（计划 §4.6 方案 C：系统 Visualizer + RECORD_AUDIO）
 
 ### 结论 / 决策

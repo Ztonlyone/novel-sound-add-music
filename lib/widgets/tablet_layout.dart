@@ -105,8 +105,8 @@ class TabletNavigation extends StatelessWidget {
       (LucideIcons.house, '首页'),
       (LucideIcons.clapperboard, '短剧'),
       (LucideIcons.library_big, '书架'),
-      (LucideIcons.circle_user_round, '我的'),
       (LucideIcons.audio_lines, '音乐'),
+      (LucideIcons.circle_user_round, '我的'),
     ];
     final indexes = [0, if (showDrama) 1, 2, 3, 4];
     return DecoratedBox(

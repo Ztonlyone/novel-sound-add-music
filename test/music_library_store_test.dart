@@ -3924,6 +3924,490 @@ void main() {
       });
     },
   );
+
+  test(
+    'state:lyrics_style round-trips without bumping changes or touching other records',
+    () async {
+      final track = await importOne('01 - 歌词样式.mp3');
+      await store.savePlaybackState(
+        const MusicPlaybackState(
+          queueIds: ['music_a'],
+          index: 1,
+          positionMs: 2300,
+        ),
+      );
+      final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+      final schemaBefore = box.get('meta:schemaVersion');
+      final changesBefore = store.changes.value;
+      final config = <String, dynamic>{
+        'fontSize': 'large',
+        'baseColor': 'pink',
+        'highlightColor': 'cyan',
+        'karaokeGradient': false,
+      };
+
+      await store.saveLyricsStyleConfig(config);
+
+      expect(box.get('state:lyrics_style'), config);
+      expect(store.changes.value, changesBefore);
+      expect(box.get('meta:schemaVersion'), schemaBefore);
+      final playback = await store.playbackState();
+      expect(playback?.queueIds, ['music_a']);
+      expect(playback?.index, 1);
+      expect(playback?.positionMs, 2300);
+      expect(store.trackById(track.id), isNotNull);
+      expect(box.get('state:player_background'), isNull);
+      expect(store.changes.value, changesBefore);
+
+      final read = store.lyricsStyleConfig();
+      expect(read, config);
+      read!['fontSize'] = 'small';
+      expect(store.lyricsStyleConfig(), config);
+    },
+  );
+
+  test(
+    'state:player_background round-trips without bumping changes or touching other records',
+    () async {
+      final track = await importOne('01 - 播放背景.mp3');
+      await store.savePlaybackState(
+        const MusicPlaybackState(
+          queueIds: ['music_b'],
+          index: 0,
+          positionMs: 400,
+        ),
+      );
+      final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+      final schemaBefore = box.get('meta:schemaVersion');
+      final changesBefore = store.changes.value;
+      final config = <String, dynamic>{
+        'kind': 'custom',
+        'presetId': 'aurora',
+        'customPath': '/data/music/backgrounds/bg_1.png',
+      };
+
+      await store.savePlayerBackgroundConfig(config);
+
+      expect(box.get('state:player_background'), config);
+      expect(store.changes.value, changesBefore);
+      expect(box.get('meta:schemaVersion'), schemaBefore);
+      final playback = await store.playbackState();
+      expect(playback?.queueIds, ['music_b']);
+      expect(playback?.index, 0);
+      expect(playback?.positionMs, 400);
+      expect(store.trackById(track.id), isNotNull);
+      expect(box.get('state:lyrics_style'), isNull);
+      expect(store.changes.value, changesBefore);
+
+      final read = store.playerBackgroundConfig();
+      expect(read, config);
+      read!['customPath'] = '/changed.png';
+      expect(store.playerBackgroundConfig(), config);
+    },
+  );
+
+  test(
+    'appearance config getters tolerate missing and corrupt records and copy lists',
+    () async {
+      final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+      expect(store.lyricsStyleConfig(), isNull);
+      expect(store.playerBackgroundConfig(), isNull);
+      for (final key in const [
+        'state:lyrics_style',
+        'state:player_background',
+      ]) {
+        for (final raw in <Object?>[
+          'oops',
+          42,
+          [1, 2],
+          true,
+        ]) {
+          await box.put(key, raw);
+          final read = key == 'state:lyrics_style'
+              ? store.lyricsStyleConfig()
+              : store.playerBackgroundConfig();
+          expect(read, isNull, reason: '$key=$raw');
+        }
+        await box.delete(key);
+        final read = key == 'state:lyrics_style'
+            ? store.lyricsStyleConfig()
+            : store.playerBackgroundConfig();
+        expect(read, isNull, reason: '$key deleted');
+      }
+
+      await store.saveLyricsStyleConfig({
+        'fontSize': 'small',
+        'extra': [1, 2],
+      });
+      final style = store.lyricsStyleConfig()!;
+      expect(style, {
+        'fontSize': 'small',
+        'extra': [1, 2],
+      });
+      (style['extra'] as List).add(3);
+      style['fontSize'] = 'large';
+      expect(store.lyricsStyleConfig(), {
+        'fontSize': 'small',
+        'extra': [1, 2],
+      });
+
+      await store.savePlayerBackgroundConfig({
+        'kind': 'cover',
+        'tags': ['a'],
+      });
+      final background = store.playerBackgroundConfig()!;
+      expect(background, {
+        'kind': 'cover',
+        'tags': ['a'],
+      });
+      (background['tags'] as List).add('b');
+      expect(store.playerBackgroundConfig(), {
+        'kind': 'cover',
+        'tags': ['a'],
+      });
+    },
+  );
+
+  test(
+    'appearance configs return null and saves throw StateError when box is unavailable',
+    () async {
+      final unavailable = MusicLibraryStore(
+        hive: _BrokenHive(),
+        directoryResolver: () async => temp,
+      );
+      expect(unavailable.lyricsStyleConfig(), isNull);
+      expect(unavailable.playerBackgroundConfig(), isNull);
+      for (final save in <Future<void> Function(Map<String, dynamic>)>[
+        unavailable.saveLyricsStyleConfig,
+        unavailable.savePlayerBackgroundConfig,
+      ]) {
+        await expectLater(
+          save({'kind': 'preset', 'presetId': 'aurora'}),
+          throwsA(
+            isA<StateError>().having(
+              (error) => error.message,
+              'message',
+              '音乐库存储不可用',
+            ),
+          ),
+        );
+      }
+    },
+  );
+
+  test(
+    'saveLyricsStyleConfig propagates put failures without bumping changes',
+    () async {
+      final hive = _FailPutHive();
+      final failing = MusicLibraryStore(
+        hive: hive,
+        directoryResolver: () async => temp,
+      );
+      await failing.warmUp();
+      await failing.saveLyricsStyleConfig({'fontSize': 'small'});
+      expect(failing.changes.value, 0);
+      hive.failPut = true;
+      await expectLater(
+        failing.saveLyricsStyleConfig({'fontSize': 'large'}),
+        throwsA(isA<HiveError>()),
+      );
+      expect(failing.changes.value, 0);
+      expect(failing.lyricsStyleConfig(), {'fontSize': 'small'});
+      hive.failPut = false;
+      await failing.saveLyricsStyleConfig({'fontSize': 'large'});
+      expect(failing.lyricsStyleConfig(), {'fontSize': 'large'});
+      expect(failing.changes.value, 0);
+    },
+  );
+
+  test(
+    'savePlayerBackgroundConfig propagates put failures without bumping changes',
+    () async {
+      final hive = _FailPutHive();
+      final failing = MusicLibraryStore(
+        hive: hive,
+        directoryResolver: () async => temp,
+      );
+      await failing.warmUp();
+      await failing.savePlayerBackgroundConfig({
+        'kind': 'preset',
+        'presetId': 'aurora',
+      });
+      expect(failing.changes.value, 0);
+      hive.failPut = true;
+      await expectLater(
+        failing.savePlayerBackgroundConfig({
+          'kind': 'preset',
+          'presetId': 'dusk',
+        }),
+        throwsA(isA<HiveError>()),
+      );
+      expect(failing.changes.value, 0);
+      expect(failing.playerBackgroundConfig(), {
+        'kind': 'preset',
+        'presetId': 'aurora',
+      });
+      hive.failPut = false;
+      await failing.savePlayerBackgroundConfig({
+        'kind': 'preset',
+        'presetId': 'dusk',
+      });
+      expect(failing.playerBackgroundConfig(), {
+        'kind': 'preset',
+        'presetId': 'dusk',
+      });
+      expect(failing.changes.value, 0);
+    },
+  );
+
+  test('appearance config saves serialize behind earlier operations', () async {
+    final hive = _PausingHive();
+    final local = MusicLibraryStore(
+      hive: hive,
+      directoryResolver: () async => temp,
+    );
+    await local.warmUp();
+    final schemaBefore = Hive.box<dynamic>(
+      MusicLibraryStore.boxName,
+    ).get('meta:schemaVersion');
+    hive.armPut();
+    final first = local.saveLyricsStyleConfig({'fontSize': 'large'});
+    await hive.started!.future.timeout(const Duration(seconds: 5));
+    final second = local.savePlayerBackgroundConfig({
+      'kind': 'preset',
+      'presetId': 'ocean',
+    });
+    await Future<void>.delayed(Duration.zero);
+    final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+    expect(box.get('state:lyrics_style'), isNull);
+    expect(box.get('state:player_background'), isNull);
+    hive.release!.complete();
+    await first.timeout(const Duration(seconds: 5));
+    await second.timeout(const Duration(seconds: 5));
+    expect(local.lyricsStyleConfig(), {'fontSize': 'large'});
+    expect(local.playerBackgroundConfig(), {
+      'kind': 'preset',
+      'presetId': 'ocean',
+    });
+    expect(local.changes.value, 0);
+    expect(box.get('meta:schemaVersion'), schemaBefore);
+  });
+
+  test(
+    'saveBackgroundImage rejects extensions outside the whitelist',
+    () async {
+      final backgrounds = Directory(p.join(temp.path, 'music', 'backgrounds'));
+      for (final extension in const [
+        '',
+        'jpg ',
+        'JPG',
+        'PNG',
+        'GIF',
+        'BMP',
+        'heic',
+        'txt',
+        '.jpg',
+        'jpeg2',
+      ]) {
+        await expectLater(
+          store.saveBackgroundImage(const [1, 2, 3], extension),
+          throwsArgumentError,
+          reason: extension,
+        );
+      }
+      expect(backgrounds.existsSync(), isFalse);
+      expect(store.changes.value, 0);
+    },
+  );
+
+  test('saveBackgroundImage enforces the 1 byte..8 MiB bounds', () async {
+    await expectLater(
+      store.saveBackgroundImage(const <int>[], 'png'),
+      throwsArgumentError,
+    );
+    await expectLater(
+      store.saveBackgroundImage(
+        List<int>.filled(8 * 1024 * 1024 + 1, 1),
+        'png',
+      ),
+      throwsArgumentError,
+    );
+    final backgrounds = Directory(p.join(temp.path, 'music', 'backgrounds'));
+    expect(backgrounds.existsSync(), isFalse);
+
+    final minPath = await store.saveBackgroundImage(const [7], 'png');
+    expect(minPath, isNotNull);
+    expect(File(minPath!).lengthSync(), 1);
+    expect(File(minPath).readAsBytesSync(), [7]);
+
+    final maxBytes = List<int>.filled(8 * 1024 * 1024, 5);
+    final maxPath = await store.saveBackgroundImage(maxBytes, 'webp');
+    expect(maxPath, isNotNull);
+    expect(File(maxPath!).lengthSync(), 8 * 1024 * 1024);
+    final read = File(maxPath).readAsBytesSync();
+    expect(read.first, 5);
+    expect(read.last, 5);
+  });
+
+  test(
+    'saveBackgroundImage writes into music/backgrounds with the expected name',
+    () async {
+      final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+      final schemaBefore = box.get('meta:schemaVersion');
+      final changesBefore = store.changes.value;
+      const bytes = <int>[0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3];
+
+      final path = await store.saveBackgroundImage(bytes, 'jpeg');
+
+      expect(path, isNotNull);
+      expect(p.isAbsolute(path!), isTrue);
+      final backgrounds = Directory(p.join(temp.path, 'music', 'backgrounds'));
+      expect(backgrounds.existsSync(), isTrue);
+      expect(backgrounds.listSync().whereType<File>().single.path, path);
+      expect(p.dirname(path), backgrounds.path);
+      expect(p.basename(path), matches(RegExp(r'^bg_\d+_[0-9a-f]+\.jpeg$')));
+      expect(File(path).readAsBytesSync(), bytes);
+      expect(store.changes.value, changesBefore);
+      expect(box.get('meta:schemaVersion'), schemaBefore);
+      expect(box.get('state:player_background'), isNull);
+    },
+  );
+
+  test(
+    'saveBackgroundImage accepts all whitelisted extensions with unique names',
+    () async {
+      final paths = <String>{};
+      for (final extension in const [
+        'jpg',
+        'jpeg',
+        'png',
+        'webp',
+        'gif',
+        'bmp',
+      ]) {
+        final bytes = <int>[extension.length, 9, 8];
+        final first = await store.saveBackgroundImage(bytes, extension);
+        final second = await store.saveBackgroundImage(bytes, extension);
+        expect(first, isNotNull);
+        expect(second, isNotNull);
+        expect(first, isNot(second));
+        expect(p.extension(first!), '.$extension');
+        expect(p.extension(second!), '.$extension');
+        expect(File(first).readAsBytesSync(), bytes);
+        expect(File(second).readAsBytesSync(), bytes);
+        paths
+          ..add(first)
+          ..add(second);
+      }
+      expect(paths.length, 12);
+      final backgrounds = Directory(p.join(temp.path, 'music', 'backgrounds'));
+      expect(backgrounds.listSync().whereType<File>().length, 12);
+    },
+  );
+
+  test('saveBackgroundImage serializes behind earlier operations', () async {
+    final hive = _PausingHive();
+    final local = MusicLibraryStore(
+      hive: hive,
+      directoryResolver: () async => temp,
+    );
+    await local.warmUp();
+    final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+    final schemaBefore = box.get('meta:schemaVersion');
+    hive.armPut();
+    final first = local.saveLyricsStyleConfig({'fontSize': 'large'});
+    await hive.started!.future.timeout(const Duration(seconds: 5));
+    final imageFuture = local.saveBackgroundImage(const [1, 2, 3], 'png');
+    await Future<void>.delayed(Duration.zero);
+    final backgrounds = Directory(p.join(temp.path, 'music', 'backgrounds'));
+    expect(backgrounds.existsSync(), isFalse);
+    hive.release!.complete();
+    await first.timeout(const Duration(seconds: 5));
+    final path = await imageFuture.timeout(const Duration(seconds: 5));
+    expect(path, isNotNull);
+    expect(File(path!).readAsBytesSync(), const [1, 2, 3]);
+    expect(local.changes.value, 0);
+    expect(local.lyricsStyleConfig(), {'fontSize': 'large'});
+    expect(box.get('meta:schemaVersion'), schemaBefore);
+  });
+
+  test(
+    'deleteBackgroundImage deletes only managed files inside music/backgrounds',
+    () async {
+      final backgrounds = Directory(p.join(temp.path, 'music', 'backgrounds'));
+      final managed = await store.saveBackgroundImage(const [1, 2, 3], 'png');
+      expect(managed, isNotNull);
+      final managedFile = File(managed!);
+      expect(await store.deleteBackgroundImage(managed), isTrue);
+      expect(managedFile.existsSync(), isFalse);
+      expect(await store.deleteBackgroundImage(managed), isFalse);
+
+      backgrounds.createSync(recursive: true);
+      final plain = File(p.join(backgrounds.path, 'cover.png'))
+        ..writeAsBytesSync(const [1]);
+      expect(await store.deleteBackgroundImage(plain.path), isFalse);
+      expect(plain.existsSync(), isTrue);
+
+      final outside = File(p.join(temp.path, 'bg_outside.png'))
+        ..writeAsBytesSync(const [1]);
+      expect(await store.deleteBackgroundImage(outside.path), isFalse);
+      expect(outside.existsSync(), isTrue);
+
+      final siblingDir = Directory(p.join(temp.path, 'music', 'other'))
+        ..createSync(recursive: true);
+      final sibling = File(p.join(siblingDir.path, 'bg_sibling.png'))
+        ..writeAsBytesSync(const [1]);
+      expect(await store.deleteBackgroundImage(sibling.path), isFalse);
+      expect(sibling.existsSync(), isTrue);
+
+      final traversal = p.join(backgrounds.path, '..', 'bg_traversal.png');
+      final traversalFile = File(p.normalize(traversal))
+        ..writeAsBytesSync(const [1]);
+      expect(await store.deleteBackgroundImage(traversal), isFalse);
+      expect(traversalFile.existsSync(), isTrue);
+
+      expect(await store.deleteBackgroundImage(''), isFalse);
+      expect(
+        await store.deleteBackgroundImage(
+          p.join('music', 'backgrounds', 'bg_1.png'),
+        ),
+        isFalse,
+      );
+    },
+  );
+
+  test(
+    'deleteBackgroundImage never throws when the directory is unavailable',
+    () async {
+      final failing = MusicLibraryStore(
+        hive: Hive,
+        directoryResolver: () async =>
+            throw const FileSystemException('missing directory'),
+      );
+      await failing.warmUp();
+      final candidate = p.join(temp.path, 'music', 'backgrounds', 'bg_1.png');
+      expect(await failing.deleteBackgroundImage(candidate), isFalse);
+    },
+  );
+
+  test('saveBackgroundImage rethrows directory failures unchanged', () async {
+    final sentinel = FileSystemException('resolver failed');
+    final failing = MusicLibraryStore(
+      hive: Hive,
+      directoryResolver: () async => throw sentinel,
+    );
+    await expectLater(
+      failing.saveBackgroundImage(const [1, 2, 3], 'png'),
+      throwsA(same(sentinel)),
+    );
+
+    // `music` 路径被同名文件占用时目录创建失败，异常原样抛出。
+    File(p.join(temp.path, 'music')).writeAsStringSync('blocked');
+    await expectLater(
+      store.saveBackgroundImage(const [1, 2, 3], 'png'),
+      throwsA(isA<FileSystemException>()),
+    );
+  });
 }
 
 Future<bool> _lockAudioFile(String path) async {

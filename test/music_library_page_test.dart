@@ -12,10 +12,11 @@ import 'package:path/path.dart' as p;
 
 import 'package:fqapp/pages/music_equalizer_sheet.dart';
 import 'package:fqapp/pages/music_library_page.dart';
-import 'package:fqapp/pages/music_lyrics_sheet.dart';
+import 'package:fqapp/pages/music_now_playing_page.dart';
 import 'package:fqapp/pages/music_playlist_page.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/app_theme_style.dart';
+import 'package:fqapp/services/music_appearance.dart';
 import 'package:fqapp/services/music_audio_fx.dart';
 import 'package:fqapp/services/music_library_store.dart';
 import 'package:fqapp/services/music_lyrics.dart';
@@ -25,6 +26,7 @@ import 'package:fqapp/services/music_player.dart';
 import 'package:fqapp/services/music_spectrum.dart';
 import 'package:fqapp/services/native_player.dart';
 import 'package:fqapp/services/platform_channel.dart';
+import 'package:fqapp/services/shell_dock_state.dart';
 import 'package:fqapp/widgets/home/home_design.dart';
 
 import 'support/temp_dir.dart';
@@ -74,11 +76,11 @@ class _NativeHost {
   }
 }
 
-Widget _app(Widget home) => MaterialApp(
+Widget _app(Widget home, {bool disableAnimations = true}) => MaterialApp(
   theme: AppTheme.createTheme(Brightness.light, style: AppThemeStyle.classic),
   themeAnimationDuration: Duration.zero,
   builder: (context, child) => MediaQuery(
-    data: MediaQuery.of(context).copyWith(disableAnimations: true),
+    data: MediaQuery.of(context).copyWith(disableAnimations: disableAnimations),
     child: child!,
   ),
   home: home,
@@ -425,6 +427,60 @@ class _FakeStore extends MusicLibraryStore {
     }
     changes.value++;
   }
+
+  Map<String, dynamic>? _lyricsStyleConfig;
+  Map<String, dynamic>? _playerBackgroundConfig;
+  final List<({List<int> bytes, String extension})> savedBackgroundImages =
+      <({List<int> bytes, String extension})>[];
+  String? nextBackgroundPath;
+
+  @override
+  Map<String, dynamic>? lyricsStyleConfig() => _lyricsStyleConfig == null
+      ? null
+      : Map<String, dynamic>.of(_lyricsStyleConfig!);
+
+  @override
+  Future<void> saveLyricsStyleConfig(Map<String, dynamic> config) async {
+    _lyricsStyleConfig = Map<String, dynamic>.of(config);
+  }
+
+  @override
+  Map<String, dynamic>? playerBackgroundConfig() =>
+      _playerBackgroundConfig == null
+      ? null
+      : Map<String, dynamic>.of(_playerBackgroundConfig!);
+
+  @override
+  Future<void> savePlayerBackgroundConfig(Map<String, dynamic> config) async {
+    _playerBackgroundConfig = Map<String, dynamic>.of(config);
+  }
+
+  @override
+  Future<String?> saveBackgroundImage(List<int> bytes, String extension) async {
+    savedBackgroundImages.add((
+      bytes: List<int>.of(bytes),
+      extension: extension,
+    ));
+    return nextBackgroundPath;
+  }
+}
+
+/// In-memory [MusicImagePicker] double for the full-screen page's custom
+/// background flow; never touches platform channels.
+class _FakeImagePicker implements MusicImagePicker {
+  MusicImagePick? pick;
+  Object? error;
+  int pickCalls = 0;
+  final List<String?> chooserTitles = <String?>[];
+
+  @override
+  Future<MusicImagePick?> pickImage({String? chooserTitle}) async {
+    pickCalls++;
+    chooserTitles.add(chooserTitle);
+    final error = this.error;
+    if (error != null) throw error;
+    return pick;
+  }
 }
 
 /// Controllable picker double; records every contract call.
@@ -749,6 +805,102 @@ class _FakeSpectrum implements MusicSpectrum {
   void dispose() {}
 }
 
+/// In-memory [MusicPlayer] double with a current track; avoids Hive playback
+/// state writes so tests stay isolated from the shared box's write queue.
+class _FakePlayer extends ChangeNotifier implements MusicPlayer {
+  _FakePlayer(List<MusicTrack> tracks, {int index = 0})
+    : _queue = List<MusicTrack>.of(tracks),
+      _index = tracks.isEmpty ? -1 : index.clamp(0, tracks.length - 1);
+
+  final List<MusicTrack> _queue;
+  int _index;
+  Duration _position = Duration.zero;
+  bool _playing = false;
+
+  @override
+  MusicTrack? get current =>
+      _index >= 0 && _index < _queue.length ? _queue[_index] : null;
+
+  @override
+  List<MusicTrack> get queue => List<MusicTrack>.unmodifiable(_queue);
+
+  @override
+  bool get playing => _playing;
+
+  @override
+  bool get hasPrevious => _index > 0;
+
+  @override
+  bool get hasNext => _index >= 0 && _index + 1 < _queue.length;
+
+  @override
+  Duration get position => _position;
+
+  @override
+  Duration get duration {
+    final track = current;
+    if (track == null || track.durationMs <= 0) return Duration.zero;
+    return Duration(milliseconds: track.durationMs);
+  }
+
+  @override
+  Future<void> restore() async {}
+
+  @override
+  Future<void> playQueue(List<MusicTrack> tracks, int index) async {
+    _queue
+      ..clear()
+      ..addAll(tracks);
+    _index = tracks.isEmpty ? -1 : index.clamp(0, tracks.length - 1);
+    _position = Duration.zero;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> toggle() async {
+    _playing = !_playing;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> previous() async {
+    if (!hasPrevious) return;
+    _index--;
+    _position = Duration.zero;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> next() async {
+    if (!hasNext) return;
+    _index++;
+    _position = Duration.zero;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> seek(Duration position) async {
+    _position = position < Duration.zero ? Duration.zero : position;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> stop() async {
+    _position = Duration.zero;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> stopIfTrack(String id) async {
+    _queue.removeWhere((track) => track.id == id);
+    if (_index >= _queue.length) _index = _queue.length - 1;
+    notifyListeners();
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -777,11 +929,13 @@ void main() {
   setUp(() {
     einkModeNotifier.value = false;
     oledModeNotifier.value = false;
+    shellDockHidden.value = false;
     picker = _FakePicker();
     store = _FakeStore();
   });
 
   tearDown(() async {
+    shellDockHidden.value = false;
     await picker.close();
   });
 
@@ -833,17 +987,27 @@ void main() {
     MusicLyricsStore? lyricsStore,
     MusicAudioFx? audioFx,
     MusicSpectrum? spectrum,
+    MusicAppearanceStore? appearance,
+    MusicImagePicker? imagePicker,
+    ValueListenable<bool>? dockHidden,
+    bool embeddedInShell = false,
+    EdgeInsets? mediaPadding,
+    EdgeInsets? mediaViewPadding,
     double textScale = 1.0,
   }) async {
     final page = MusicLibraryPage(
+      embeddedInShell: embeddedInShell,
       picker: customPicker ?? picker,
       store: customStore ?? store,
       player: player ?? MusicPlayer.forTesting(),
       lyricsStore: lyricsStore,
       audioFx: audioFx,
       spectrum: spectrum,
+      appearance: appearance,
+      imagePicker: imagePicker ?? _FakeImagePicker(),
+      dockHidden: dockHidden,
     );
-    final home = textScale == 1.0
+    Widget home = textScale == 1.0
         ? page
         : Builder(
             builder: (context) => MediaQuery(
@@ -853,6 +1017,17 @@ void main() {
               child: page,
             ),
           );
+    if (mediaPadding != null || mediaViewPadding != null) {
+      final inner = home;
+      home = Builder(
+        builder: (context) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(padding: mediaPadding, viewPadding: mediaViewPadding),
+          child: inner,
+        ),
+      );
+    }
     addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
     await tester.pumpWidget(_app(home));
     await tester.pumpAndSettle();
@@ -1673,7 +1848,7 @@ void main() {
     });
   });
 
-  testWidgets('播放条标题区打开歌词面板、点击歌词跳转并可关闭', (tester) async {
+  testWidgets('播放条标题区打开全屏播放页、点击歌词跳转并可关闭返回', (tester) async {
     await tester.binding.setSurfaceSize(const Size(390, 844));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final file = audioFile('bar-lyrics.mp3');
@@ -1691,18 +1866,7 @@ void main() {
       documents: {'lyric1': LrcParser.parse('[00:01.00]第一句\n[00:05.00]第二句')},
     );
     store = _FakeStore(tracks: [track]);
-    final player = MusicPlayer.forTesting();
-    final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
-    await tester.runAsync(() async {
-      await box.putAll({
-        'track:lyric1': track.toMap(),
-        'state:playback': {
-          'queueIds': ['lyric1'],
-          'index': 0,
-          'positionMs': 0,
-        },
-      });
-    });
+    final player = _FakePlayer([track]);
     try {
       await tester.pumpWidget(
         _app(
@@ -1716,46 +1880,58 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(player.current?.id, 'lyric1');
-      final openLyrics = find.byKey(const ValueKey('music-open-lyrics'));
-      expect(openLyrics, findsOneWidget);
-      expect(find.byTooltip('歌词'), findsOneWidget);
+      final openNowPlaying = find.byKey(
+        const ValueKey('music-open-now-playing'),
+      );
+      expect(openNowPlaying, findsOneWidget);
+      expect(find.byTooltip('打开播放页'), findsOneWidget);
+      expect(find.byKey(const ValueKey('music-open-lyrics')), findsNothing);
 
       // 原有播放条按钮保持存在。
       expect(find.byKey(const ValueKey('music-play-toggle')), findsOneWidget);
       expect(find.byKey(const ValueKey('music-previous')), findsOneWidget);
       expect(find.byKey(const ValueKey('music-next')), findsOneWidget);
 
-      await tester.tap(openLyrics);
+      await tester.tap(openNowPlaying);
       await tester.pumpAndSettle();
-      expect(find.byType(MusicLyricsSheet), findsOneWidget);
+      expect(find.byType(MusicNowPlayingPage), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('music-now-playing-page')),
+        findsOneWidget,
+      );
       expect(lyricsStore.loadCalls, contains('lyric1'));
-      expect(find.byKey(const ValueKey('music-lyrics-line-0')), findsOneWidget);
-      expect(find.byKey(const ValueKey('music-lyrics-line-1')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('music-now-playing-line-0')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('music-now-playing-line-1')),
+        findsOneWidget,
+      );
       expect(find.text('第一句'), findsOneWidget);
       expect(find.text('第二句'), findsOneWidget);
 
       // 点击歌词行调用 player.seek（无原生播放器时更新待播放位置）。
-      await tester.tap(find.byKey(const ValueKey('music-lyrics-line-0')));
+      await tester.tap(find.byKey(const ValueKey('music-now-playing-line-0')));
       await tester.pump();
       expect(player.position, const Duration(seconds: 1));
 
-      // 关闭面板回到页面，播放条仍在。
-      await tester.tap(find.byKey(const ValueKey('music-lyrics-close')));
+      // 关闭全屏页回到曲库页，播放条仍在。
+      await tester.tap(find.byKey(const ValueKey('music-now-playing-close')));
       await tester.pumpAndSettle();
-      expect(find.byType(MusicLyricsSheet), findsNothing);
+      expect(find.byType(MusicNowPlayingPage), findsNothing);
       expect(find.byType(MusicLibraryPage), findsOneWidget);
-      expect(find.byKey(const ValueKey('music-open-lyrics')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('music-open-now-playing')),
+        findsOneWidget,
+      );
       expect(tester.takeException(), isNull);
     } finally {
       await unmountPage(tester);
-      await tester.runAsync(() async {
-        final keys = box.keys.toList();
-        if (keys.isNotEmpty) await box.deleteAll(keys);
-      });
     }
   });
 
-  testWidgets('播放条打开歌词面板后跨曲导入反馈在面板内可见', (tester) async {
+  testWidgets('全屏播放页空态导入歌词后跨曲反馈在页面内可见', (tester) async {
     await tester.binding.setSurfaceSize(const Size(390, 844));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final file = audioFile('modal-feedback.mp3');
@@ -1781,19 +1957,7 @@ void main() {
     );
     store = _FakeStore(tracks: [t1, t2]);
     final lyricsStore = _FakeLyricsStore();
-    final player = MusicPlayer.forTesting();
-    final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
-    await tester.runAsync(() async {
-      await box.putAll({
-        'track:fb1': t1.toMap(),
-        'track:fb2': t2.toMap(),
-        'state:playback': {
-          'queueIds': ['fb1', 'fb2'],
-          'index': 0,
-          'positionMs': 0,
-        },
-      });
-    });
+    final player = _FakePlayer([t1, t2]);
     try {
       await tester.pumpWidget(
         _app(
@@ -1807,49 +1971,50 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(player.current?.id, 'fb1');
-      await tester.tap(find.byKey(const ValueKey('music-open-lyrics')));
+      await tester.tap(find.byKey(const ValueKey('music-open-now-playing')));
       await tester.pumpAndSettle();
-      expect(find.byType(MusicLyricsSheet), findsOneWidget);
+      expect(find.byType(MusicNowPlayingPage), findsOneWidget);
       expect(find.text('暂无歌词'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('music-now-playing-import')),
+        findsOneWidget,
+      );
 
-      // 跨曲导入（第二首非当前曲目）：反馈必须在 modal 面板子树内可见，
-      // 而不是被面板挡住的底层 Scaffold SnackBar。
+      // 跨曲导入（第二首非当前曲目）：反馈必须在全屏页内可见，
+      // 而不是被页面挡住的底层 Scaffold SnackBar。
       picker.lyricsPick = MusicLyricsPick(
         name: '第二首.lrc',
         bytes: Uint8List.fromList(utf8.encode('[00:00.00]跨曲歌词')),
       );
-      await tester.tap(find.byKey(const ValueKey('music-lyrics-import')));
+      await tester.tap(find.byKey(const ValueKey('music-now-playing-import')));
       await tester.pumpAndSettle();
       expect(lyricsStore.attached, hasLength(1));
       expect(lyricsStore.attached.single.trackId, 'fb2');
       expect(
         find.descendant(
-          of: find.byKey(const ValueKey('music-lyrics-sheet')),
+          of: find.byKey(const ValueKey('music-now-playing-page')),
           matching: find.text('歌词已导入'),
         ),
         findsOneWidget,
       );
       expect(
-        find.descendant(
-          of: find.byKey(const ValueKey('music-lyrics-sheet')),
-          matching: find.byKey(const ValueKey('music-lyrics-feedback')),
-        ),
+        find.byKey(const ValueKey('music-now-playing-feedback')),
         findsOneWidget,
       );
       expect(find.byType(SnackBar), findsNothing);
       expect(find.text('暂无歌词'), findsOneWidget);
       expect(find.text('跨曲歌词'), findsNothing);
 
-      // 导入失败同样在面板内可见。
+      // 导入失败同样在页面内可见。
       picker.lyricsPickError = PlatformException(
         code: 'LYRICS_TOO_LARGE',
         message: 'too big',
       );
-      await tester.tap(find.byKey(const ValueKey('music-lyrics-import')));
+      await tester.tap(find.byKey(const ValueKey('music-now-playing-import')));
       await tester.pumpAndSettle();
       expect(
         find.descendant(
-          of: find.byKey(const ValueKey('music-lyrics-sheet')),
+          of: find.byKey(const ValueKey('music-now-playing-page')),
           matching: find.text('导入歌词失败：歌词文件过大'),
         ),
         findsOneWidget,
@@ -1858,10 +2023,6 @@ void main() {
       expect(tester.takeException(), isNull);
     } finally {
       await unmountPage(tester);
-      await tester.runAsync(() async {
-        final keys = box.keys.toList();
-        if (keys.isNotEmpty) await box.deleteAll(keys);
-      });
     }
   });
 
@@ -2955,7 +3116,9 @@ void main() {
       await unmountPage(tester);
     });
 
-    testWidgets('注入 spectrum：面板显示频谱开关，点击后画布出现，关闭面板触发 stop', (tester) async {
+    testWidgets('注入 spectrum：面板切频谱 active → 关闭面板不 stop、播放条出现频谱画布并随 bars 重绘', (
+      tester,
+    ) async {
       await tester.binding.setSurfaceSize(const Size(390, 900));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       const bands = <EqualizerBand>[
@@ -2973,55 +3136,107 @@ void main() {
           ),
         );
       final spectrum = _FakeSpectrum();
-      store = _FakeStore(
-        tracks: [
-          trackFromMap(
-            trackMap(
-              id: 'sp1',
-              title: '频谱曲',
-              filePath: audioFile('sp1.mp3').path,
-              addedAt: 1,
-              durationMs: 60000,
-            ),
-          ),
-        ],
+      final file = audioFile('sp1.mp3');
+      final track = trackFromMap(
+        trackMap(
+          id: 'sp1',
+          title: '频谱曲',
+          filePath: file.path,
+          addedAt: 1,
+          durationMs: 60000,
+        ),
       );
-      await mountPage(tester, audioFx: fx, spectrum: spectrum);
-      await tester.tap(find.byKey(const ValueKey('music-eq-open')));
-      await tester.pumpAndSettle();
-      expect(find.byType(MusicEqualizerSheet), findsOneWidget);
+      store = _FakeStore(tracks: [track]);
+      final player = _FakePlayer([track]);
+      try {
+        await mountPage(
+          tester,
+          player: player,
+          audioFx: fx,
+          spectrum: spectrum,
+        );
+        expect(player.current?.id, 'sp1');
+        final palette = HomePalette.of(
+          tester.element(find.byType(MusicLibraryPage)),
+        );
+        final barSpectrum = find.byKey(const ValueKey('music-player-spectrum'));
+        expect(barSpectrum, findsNothing);
 
-      final toggle = find.byKey(const ValueKey('music-eq-spectrum-toggle'));
-      final canvas = find.byKey(const ValueKey('music-eq-spectrum-canvas'));
-      expect(toggle, findsOneWidget);
-      expect(find.text('频谱'), findsOneWidget);
-      expect(find.text('显示频谱需要「录音」权限，仅用于分析正在播放的音乐，不会录制或保存'), findsOneWidget);
-      expect(canvas, findsNothing);
-      expect(tester.widget<Switch>(toggle).value, isFalse);
-      expect(spectrum.startCalls, 0);
+        await tester.tap(find.byKey(const ValueKey('music-eq-open')));
+        await tester.pumpAndSettle();
+        expect(find.byType(MusicEqualizerSheet), findsOneWidget);
 
-      await tester.tap(toggle);
-      await tester.pumpAndSettle();
-      expect(spectrum.startCalls, 1);
-      expect(canvas, findsOneWidget);
-      expect(tester.widget<Switch>(toggle).value, isTrue);
-      final paint = tester.widget<CustomPaint>(
-        find.descendant(of: canvas, matching: find.byType(CustomPaint)),
-      );
-      final painter = paint.painter! as SpectrumBarsPainter;
-      expect(painter.bars, hasLength(kSpectrumBarCount));
-      expect(painter.bars, spectrum.state.value.bars);
+        final toggle = find.byKey(const ValueKey('music-eq-spectrum-toggle'));
+        final canvas = find.byKey(const ValueKey('music-eq-spectrum-canvas'));
+        expect(toggle, findsOneWidget);
+        expect(find.text('频谱'), findsOneWidget);
+        expect(find.text('显示频谱需要「录音」权限，仅用于分析正在播放的音乐，不会录制或保存'), findsOneWidget);
+        expect(canvas, findsNothing);
+        expect(tester.widget<Switch>(toggle).value, isFalse);
+        expect(spectrum.startCalls, 0);
 
-      await tester.tap(find.byKey(const ValueKey('music-eq-close')));
-      await tester.pumpAndSettle();
-      expect(find.byType(MusicEqualizerSheet), findsNothing);
-      expect(spectrum.stopCalls, 1);
-      expect(spectrum.calls, <String>['start', 'stop']);
-      expect(tester.takeException(), isNull);
-      await unmountPage(tester);
+        await tester.tap(toggle);
+        await tester.pumpAndSettle();
+        expect(spectrum.startCalls, 1);
+        expect(canvas, findsOneWidget);
+        expect(tester.widget<Switch>(toggle).value, isTrue);
+        final paint = tester.widget<CustomPaint>(
+          find.descendant(of: canvas, matching: find.byType(CustomPaint)),
+        );
+        final painter = paint.painter! as SpectrumBarsPainter;
+        expect(painter.bars, hasLength(kSpectrumBarCount));
+        expect(painter.bars, spectrum.state.value.bars);
+
+        // 关闭面板：不触发 stop，state 保持 active；迷你播放条出现频谱层。
+        await tester.tap(find.byKey(const ValueKey('music-eq-close')));
+        await tester.pumpAndSettle();
+        expect(find.byType(MusicEqualizerSheet), findsNothing);
+        expect(spectrum.stopCalls, 0);
+        expect(spectrum.state.value.active, isTrue);
+        expect(spectrum.calls, <String>['start']);
+        expect(barSpectrum, findsOneWidget);
+
+        final barPaint = tester.widget<CustomPaint>(
+          find.descendant(of: barSpectrum, matching: find.byType(CustomPaint)),
+        );
+        final barPainter = barPaint.painter! as SpectrumBarsPainter;
+        expect(barPainter.bars, spectrum.state.value.bars);
+        expect(barPainter.barColor, palette.accentFill.withValues(alpha: 0.16));
+        expect(barPainter.baselineColor, Colors.transparent);
+
+        final nextBars = List<double>.generate(
+          kSpectrumBarCount,
+          (i) => (i + 1) / kSpectrumBarCount,
+        );
+        spectrum.state.value = MusicSpectrumState(
+          active: true,
+          bars: nextBars,
+          samplingRate: 44100,
+        );
+        await tester.pump();
+        final nextPaint = tester.widget<CustomPaint>(
+          find.descendant(of: barSpectrum, matching: find.byType(CustomPaint)),
+        );
+        final nextPainter = nextPaint.painter! as SpectrumBarsPainter;
+        expect(nextPainter.bars, nextBars);
+        expect(nextPainter.shouldRepaint(barPainter), isTrue);
+
+        // 播放条原有控件与布局保持。
+        expect(
+          find.byKey(const ValueKey('music-open-now-playing')),
+          findsOneWidget,
+        );
+        expect(find.byKey(const ValueKey('music-play-toggle')), findsOneWidget);
+        expect(find.byKey(const ValueKey('music-previous')), findsOneWidget);
+        expect(find.byKey(const ValueKey('music-next')), findsOneWidget);
+        expect(find.byType(Slider), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await unmountPage(tester);
+      }
     });
 
-    testWidgets('频谱等待授权中关闭面板触发 stop 释放采集，迟到结果不抛异常', (tester) async {
+    testWidgets('频谱等待授权中关闭面板不调用 stop，迟到结果正常生效不抛异常', (tester) async {
       await tester.binding.setSurfaceSize(const Size(390, 900));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       const bands = <EqualizerBand>[
@@ -3069,16 +3284,559 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('music-eq-close')));
       await tester.pumpAndSettle();
       expect(find.byType(MusicEqualizerSheet), findsNothing);
-      expect(spectrum.stopCalls, 1);
+      expect(spectrum.stopCalls, 0);
 
       gate.complete(MusicSpectrumStartOutcome.started);
       await tester.pump();
-      // 对齐真实服务：stop 后迟到的 start 结果被 generation 丢弃，不置 active。
-      expect(spectrum.state.value.active, isFalse);
+      // 未 stop：迟到的 start 正常生效为 active（采集由曲库页生命周期保持）。
+      expect(spectrum.state.value.active, isTrue);
       expect(spectrum.state.value.requesting, isFalse);
+      expect(spectrum.calls, <String>['start']);
       expect(find.byType(MusicLibraryPage), findsOneWidget);
       expect(tester.takeException(), isNull);
       await unmountPage(tester);
+    });
+  });
+
+  group('曲库页频谱与 dock 保持（§5）', () {
+    testWidgets('播放条频谱层：inactive 不出现；active 绘制 32 柱并随 bars 重绘；不拦截点击；打开并返回全屏页', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final file = audioFile('bar-spectrum.mp3');
+      final track = trackFromMap(
+        trackMap(
+          id: 'bs1',
+          title: '频谱迷你曲',
+          artist: '歌手',
+          filePath: file.path,
+          addedAt: 1,
+          durationMs: 60000,
+        ),
+      );
+      store = _FakeStore(tracks: [track]);
+      final player = _FakePlayer([track]);
+      final spectrum = _FakeSpectrum();
+      final imagePicker = _FakeImagePicker();
+      try {
+        await mountPage(
+          tester,
+          player: player,
+          spectrum: spectrum,
+          imagePicker: imagePicker,
+        );
+        expect(player.current?.id, 'bs1');
+        final palette = HomePalette.of(
+          tester.element(find.byType(MusicLibraryPage)),
+        );
+        final layer = find.byKey(const ValueKey('music-player-spectrum'));
+        expect(layer, findsNothing);
+        expect(
+          find.byKey(const ValueKey('music-open-now-playing')),
+          findsOneWidget,
+        );
+
+        final firstBars = List<double>.generate(
+          kSpectrumBarCount,
+          (i) => (i % 5) / 5,
+        );
+        spectrum.state.value = MusicSpectrumState(
+          active: true,
+          bars: firstBars,
+          samplingRate: 44100,
+        );
+        await tester.pump();
+        expect(layer, findsOneWidget);
+        SpectrumBarsPainter barPainter() {
+          final paint = tester.widget<CustomPaint>(
+            find.descendant(of: layer, matching: find.byType(CustomPaint)),
+          );
+          return paint.painter! as SpectrumBarsPainter;
+        }
+
+        final first = barPainter();
+        expect(first.bars, firstBars);
+        expect(first.barColor, palette.accentFill.withValues(alpha: 0.16));
+        expect(first.baselineColor, Colors.transparent);
+
+        final secondBars = List<double>.generate(
+          kSpectrumBarCount,
+          (i) => (kSpectrumBarCount - i) / kSpectrumBarCount,
+        );
+        spectrum.state.value = MusicSpectrumState(
+          active: true,
+          bars: secondBars,
+          samplingRate: 44100,
+        );
+        await tester.pump();
+        final second = barPainter();
+        expect(second.bars, secondBars);
+        expect(second.shouldRepaint(first), isTrue);
+
+        // 频谱层不拦截点击：标题区仍可打开全屏播放页并返回。
+        await tester.tap(find.byKey(const ValueKey('music-open-now-playing')));
+        await tester.pumpAndSettle();
+        expect(find.byType(MusicNowPlayingPage), findsOneWidget);
+        final nowPlaying = tester.widget<MusicNowPlayingPage>(
+          find.byType(MusicNowPlayingPage),
+        );
+        expect(nowPlaying.player, same(player));
+        expect(nowPlaying.store, same(store));
+        expect(nowPlaying.spectrum, same(spectrum));
+        expect(nowPlaying.imagePicker, same(imagePicker));
+        await tester.tap(find.byKey(const ValueKey('music-now-playing-close')));
+        await tester.pumpAndSettle();
+        expect(find.byType(MusicNowPlayingPage), findsNothing);
+        expect(find.byType(MusicLibraryPage), findsOneWidget);
+        expect(layer, findsOneWidget);
+        expect(spectrum.state.value.active, isTrue);
+        expect(spectrum.stopCalls, 0);
+
+        // inactive 后频谱层移除。
+        spectrum.state.value = const MusicSpectrumState();
+        await tester.pump();
+        expect(layer, findsNothing);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await unmountPage(tester);
+      }
+    });
+
+    testWidgets('墨水屏下播放条不构建频谱层（即使 state active）', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      einkModeNotifier.value = true;
+      addTearDown(() => einkModeNotifier.value = false);
+      final file = audioFile('bar-spectrum-eink.mp3');
+      final track = trackFromMap(
+        trackMap(
+          id: 'be1',
+          title: '墨水频谱曲',
+          filePath: file.path,
+          addedAt: 1,
+          durationMs: 60000,
+        ),
+      );
+      store = _FakeStore(tracks: [track]);
+      final player = _FakePlayer([track]);
+      final spectrum = _FakeSpectrum(
+        initial: MusicSpectrumState(
+          active: true,
+          bars: List<double>.filled(kSpectrumBarCount, 0.5),
+        ),
+      );
+      try {
+        await mountPage(tester, player: player, spectrum: spectrum);
+        expect(find.byKey(const ValueKey('music-play-toggle')), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('music-open-now-playing')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('music-player-spectrum')),
+          findsNothing,
+        );
+        expect(tester.takeException(), isNull);
+      } finally {
+        await unmountPage(tester);
+      }
+    });
+
+    testWidgets(
+      'embeddedInShell + dockHidden：clearance 初始 98，隐藏折叠为系统安全区 34，恢复后再回到 98',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(360, 800));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final dockHidden = ValueNotifier<bool>(false);
+        addTearDown(dockHidden.dispose);
+        store = _FakeStore();
+        await mountPage(
+          tester,
+          embeddedInShell: true,
+          dockHidden: dockHidden,
+          // 真实壳层：padding.bottom = dock 占位 90，viewPadding.bottom = 系统
+          // 手势条安全区 34（removePadding 会把它减成 0，页面需在包裹前捕获）。
+          mediaPadding: const EdgeInsets.only(bottom: 90),
+          mediaViewPadding: const EdgeInsets.only(bottom: 34),
+        );
+        final clearance = find.byKey(const ValueKey('music-dock-clearance'));
+        expect(clearance, findsOneWidget);
+        expect(tester.getSize(clearance).height, 98.0);
+        expect(find.byType(BackButton), findsNothing);
+
+        dockHidden.value = true;
+        await tester.pumpAndSettle();
+        expect(tester.getSize(clearance).height, 34.0);
+
+        dockHidden.value = false;
+        await tester.pumpAndSettle();
+        expect(tester.getSize(clearance).height, 98.0);
+
+        // 未注入 dockHidden 时回退全局 shellDockHidden。
+        await unmountPage(tester);
+        await mountPage(
+          tester,
+          embeddedInShell: true,
+          mediaPadding: const EdgeInsets.only(bottom: 90),
+          mediaViewPadding: const EdgeInsets.only(bottom: 0),
+        );
+        final fallbackClearance = find.byKey(
+          const ValueKey('music-dock-clearance'),
+        );
+        expect(tester.getSize(fallbackClearance).height, 98.0);
+        shellDockHidden.value = true;
+        await tester.pumpAndSettle();
+        expect(tester.getSize(fallbackClearance).height, 0.0);
+        shellDockHidden.value = false;
+        await tester.pumpAndSettle();
+        expect(tester.getSize(fallbackClearance).height, 98.0);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      '页面生命周期 paused/hidden/detached 停止频谱，inactive/resumed 不停止也不重启；卸载也停止',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(390, 844));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        addTearDown(() {
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.resumed,
+          );
+        });
+        final file = audioFile('lifecycle-spectrum.mp3');
+        final track = trackFromMap(
+          trackMap(
+            id: 'lc1',
+            title: '生命周期曲',
+            filePath: file.path,
+            addedAt: 1,
+            durationMs: 60000,
+          ),
+        );
+        store = _FakeStore(tracks: [track]);
+        final player = _FakePlayer([track]);
+        final spectrum = _FakeSpectrum(
+          initial: MusicSpectrumState(
+            active: true,
+            bars: List<double>.filled(kSpectrumBarCount, 0.5),
+          ),
+        );
+        try {
+          await mountPage(tester, player: player, spectrum: spectrum);
+          final layer = find.byKey(const ValueKey('music-player-spectrum'));
+          expect(layer, findsOneWidget);
+          expect(spectrum.state.value.active, isTrue);
+
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.inactive,
+          );
+          await tester.pump();
+          expect(spectrum.stopCalls, 0);
+          expect(layer, findsOneWidget);
+
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.paused,
+          );
+          await tester.pump();
+          expect(spectrum.stopCalls, 1);
+          expect(spectrum.state.value.active, isFalse);
+
+          // 后台期间帧被暂停，恢复前台后画布随 inactive state 移除。
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.resumed,
+          );
+          await tester.pump();
+          expect(spectrum.stopCalls, 1);
+          expect(spectrum.startCalls, 0);
+          expect(spectrum.state.value.active, isFalse);
+          expect(layer, findsNothing);
+
+          for (final lifecycle in const <AppLifecycleState>[
+            AppLifecycleState.hidden,
+            AppLifecycleState.detached,
+          ]) {
+            spectrum.state.value = MusicSpectrumState(
+              active: true,
+              bars: List<double>.filled(kSpectrumBarCount, 0.5),
+            );
+            await tester.pump();
+            expect(layer, findsOneWidget, reason: '$lifecycle');
+            final stopsBefore = spectrum.stopCalls;
+            tester.binding.handleAppLifecycleStateChanged(lifecycle);
+            await tester.pump();
+            expect(spectrum.stopCalls, stopsBefore + 1, reason: '$lifecycle');
+            expect(spectrum.state.value.active, isFalse, reason: '$lifecycle');
+            tester.binding.handleAppLifecycleStateChanged(
+              AppLifecycleState.resumed,
+            );
+            await tester.pump();
+            expect(layer, findsNothing, reason: '$lifecycle');
+          }
+          expect(spectrum.startCalls, 0);
+          expect(tester.takeException(), isNull);
+
+          // 页面卸载也停止频谱。
+          final stopsBefore = spectrum.stopCalls;
+          await unmountPage(tester);
+          expect(spectrum.stopCalls, stopsBefore + 1);
+        } finally {
+          await unmountPage(tester);
+        }
+      },
+    );
+
+    testWidgets('注入 appearance 不加载也不释放；自建 appearance 加载并在卸载时释放', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final file = audioFile('appearance.mp3');
+      final track = trackFromMap(
+        trackMap(
+          id: 'ap1',
+          title: '外观曲',
+          filePath: file.path,
+          addedAt: 1,
+          durationMs: 60000,
+        ),
+      );
+      store = _FakeStore(tracks: [track]);
+      final player = _FakePlayer([track]);
+      final spectrum = _FakeSpectrum();
+      final appearance = MusicAppearanceStore(
+        library: store,
+        initialStyle: const MusicLyricsStyle(
+          fontSize: MusicLyricFontSize.large,
+        ),
+      );
+      addTearDown(appearance.dispose);
+      final imagePicker = _FakeImagePicker();
+      try {
+        await mountPage(
+          tester,
+          player: player,
+          spectrum: spectrum,
+          appearance: appearance,
+          imagePicker: imagePicker,
+        );
+        expect(appearance.loaded, isFalse);
+        expect(appearance.lyricsStyle.value.fontSize, MusicLyricFontSize.large);
+
+        await tester.tap(find.byKey(const ValueKey('music-open-now-playing')));
+        await tester.pumpAndSettle();
+        final pageWidget = tester.widget<MusicNowPlayingPage>(
+          find.byType(MusicNowPlayingPage),
+        );
+        expect(pageWidget.appearance, same(appearance));
+        expect(pageWidget.imagePicker, same(imagePicker));
+        expect(pageWidget.spectrum, same(spectrum));
+        expect(pageWidget.player, same(player));
+        expect(pageWidget.store, same(store));
+        expect(pageWidget.picker, same(picker));
+        expect(pageWidget.lyricsStore, isNotNull);
+        await tester.tap(find.byKey(const ValueKey('music-now-playing-close')));
+        await tester.pumpAndSettle();
+        await unmountPage(tester);
+        // 注入的 appearance 未被曲库页释放。
+        appearance.lyricsStyle.value = const MusicLyricsStyle();
+        expect(
+          appearance.lyricsStyle.value.fontSize,
+          MusicLyricFontSize.medium,
+        );
+
+        // 自建 appearance：从 fake store 读取已保存样式，卸载时释放。
+        store = _FakeStore(tracks: [track]);
+        await store.saveLyricsStyleConfig(
+          const MusicLyricsStyle(fontSize: MusicLyricFontSize.small).toMap(),
+        );
+        await mountPage(
+          tester,
+          player: _FakePlayer([track]),
+          spectrum: _FakeSpectrum(),
+        );
+        await tester.tap(find.byKey(const ValueKey('music-open-now-playing')));
+        await tester.pumpAndSettle();
+        final builtPage = tester.widget<MusicNowPlayingPage>(
+          find.byType(MusicNowPlayingPage),
+        );
+        final built = builtPage.appearance!;
+        expect(built.loaded, isTrue);
+        expect(built.lyricsStyle.value.fontSize, MusicLyricFontSize.small);
+        await tester.tap(find.byKey(const ValueKey('music-now-playing-close')));
+        await tester.pumpAndSettle();
+        await unmountPage(tester);
+        expect(
+          () => built.lyricsStyle.value = const MusicLyricsStyle(
+            fontSize: MusicLyricFontSize.large,
+          ),
+          throwsFlutterError,
+        );
+        // 自建 appearance 的持久化写入走 fake store。
+        expect(store.lyricsStyleConfig()?['fontSize'], 'small');
+      } finally {
+        await unmountPage(tester);
+      }
+    });
+
+    testWidgets('dispose 仅停止 embedded 根页或注入的独立频谱；非 embedded 共享单例页不误停，生命周期仍停止', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(360, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      addTearDown(() {
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        MusicSpectrum.instance.state.value = const MusicSpectrumState();
+      });
+      store = _FakeStore();
+      final singleton = MusicSpectrum.instance;
+
+      // 非 embedded 且未注入 spectrum → 共享单例。生命周期回调仍停止（隐私优先）。
+      singleton.state.value = const MusicSpectrumState(active: true);
+      await mountPage(tester, player: _FakePlayer(const <MusicTrack>[]));
+      expect(singleton.state.value.active, isTrue);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await tester.pump();
+      expect(singleton.state.value.active, isFalse);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+
+      // 恢复 active 后卸载：非 embedded 单例页不调用 stop，共享采集保持。
+      singleton.state.value = const MusicSpectrumState(active: true);
+      await tester.pump();
+      await unmountPage(tester);
+      await tester.pump();
+      expect(singleton.state.value.active, isTrue);
+
+      // embedded 根页卸载仍停止共享单例。
+      await mountPage(
+        tester,
+        embeddedInShell: true,
+        player: _FakePlayer(const <MusicTrack>[]),
+      );
+      expect(singleton.state.value.active, isTrue);
+      await unmountPage(tester);
+      await tester.pump();
+      expect(singleton.state.value.active, isFalse);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('父级重建替换 dockHidden 时 clearance 重新绑定新 notifier', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(360, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+      final first = ValueNotifier<bool>(false);
+      final second = ValueNotifier<bool>(false);
+      addTearDown(first.dispose);
+      addTearDown(second.dispose);
+      store = _FakeStore();
+      var active = first;
+      late StateSetter setHostState;
+      await tester.pumpWidget(
+        _app(
+          Builder(
+            builder: (context) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(
+                padding: const EdgeInsets.only(bottom: 90),
+                viewPadding: const EdgeInsets.only(bottom: 34),
+              ),
+              child: StatefulBuilder(
+                builder: (context, setState) {
+                  setHostState = setState;
+                  return MusicLibraryPage(
+                    embeddedInShell: true,
+                    picker: picker,
+                    store: store,
+                    player: _FakePlayer(const <MusicTrack>[]),
+                    imagePicker: _FakeImagePicker(),
+                    dockHidden: active,
+                  );
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final clearance = find.byKey(const ValueKey('music-dock-clearance'));
+      expect(tester.getSize(clearance).height, 98.0);
+      first.value = true;
+      await tester.pumpAndSettle();
+      expect(tester.getSize(clearance).height, 34.0);
+
+      // 父级重建换成第二个 notifier：ValueListenableBuilder 重新绑定。
+      setHostState(() => active = second);
+      await tester.pumpAndSettle();
+      expect(tester.getSize(clearance).height, 98.0);
+      first.value = false;
+      await tester.pump();
+      expect(tester.getSize(clearance).height, 98.0);
+      second.value = true;
+      await tester.pumpAndSettle();
+      expect(tester.getSize(clearance).height, 34.0);
+      second.value = false;
+      await tester.pumpAndSettle();
+      expect(tester.getSize(clearance).height, 98.0);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('墨水屏下打开全屏播放页路由零动效（首帧直接落位）', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      einkModeNotifier.value = true;
+      addTearDown(() => einkModeNotifier.value = false);
+      final file = audioFile('eink-route.mp3');
+      final track = trackFromMap(
+        trackMap(
+          id: 'er1',
+          title: '墨水路由曲',
+          filePath: file.path,
+          addedAt: 1,
+          durationMs: 60000,
+        ),
+      );
+      store = _FakeStore(tracks: [track]);
+      final player = _FakePlayer([track]);
+      await tester.pumpWidget(
+        _app(
+          MusicLibraryPage(
+            picker: picker,
+            store: store,
+            player: player,
+            spectrum: _FakeSpectrum(),
+            imagePicker: _FakeImagePicker(),
+          ),
+          disableAnimations: false,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('music-open-now-playing')),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byKey(const ValueKey('music-open-now-playing')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(find.byType(MusicNowPlayingPage), findsOneWidget);
+      // 零动效：页面首帧即在最终位置（否则 0.04 上滑会让顶部下移 ~33.8dp）。
+      expect(tester.getTopLeft(find.byType(MusicNowPlayingPage)), Offset.zero);
+      expect(
+        find.ancestor(
+          of: find.byType(MusicNowPlayingPage),
+          matching: find.byType(SlideTransition),
+        ),
+        findsNothing,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('music-now-playing-close')));
+      await tester.pumpAndSettle();
+      expect(find.byType(MusicNowPlayingPage), findsNothing);
+      expect(find.byType(MusicLibraryPage), findsOneWidget);
+      expect(tester.takeException(), isNull);
     });
   });
 }

@@ -1,0 +1,1538 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:hive_ce/hive.dart';
+import 'package:path/path.dart' as p;
+
+import 'package:fqapp/services/music_appearance.dart';
+import 'package:fqapp/services/music_library_store.dart';
+
+import 'support/temp_dir.dart';
+
+Map<String, dynamic>? _copyConfig(Map<String, dynamic>? source) {
+  if (source == null) return null;
+  return <String, dynamic>{
+    for (final entry in source.entries)
+      entry.key: entry.value is List
+          ? List<Object?>.of(entry.value as List)
+          : entry.value,
+  };
+}
+
+class _FakeLibrary extends Fake implements MusicLibraryStore {
+  Map<String, dynamic>? styleConfig;
+  Map<String, dynamic>? backgroundConfig;
+
+  bool ready = true;
+  bool throwOnIsReady = false;
+
+  int styleReads = 0;
+  int backgroundReads = 0;
+  int styleSaves = 0;
+  int backgroundSaves = 0;
+  int imageSaves = 0;
+  final List<String> deletedBackgrounds = <String>[];
+
+  bool throwStyleRead = false;
+  bool throwBackgroundRead = false;
+  bool throwStyleSave = false;
+  bool throwBackgroundSave = false;
+  bool throwOnDeleteBackground = false;
+
+  Completer<void>? styleSaveGate;
+  Completer<void>? backgroundSaveGate;
+  void Function()? onStyleSave;
+  void Function()? onBackgroundSave;
+
+  Object? imageError;
+  String? saveImageResult;
+  bool imageReturnsNull = false;
+  List<int>? savedBytes;
+  String? savedExtension;
+
+  @override
+  bool get isReady {
+    if (throwOnIsReady) throw StateError('readiness unavailable');
+    return ready;
+  }
+
+  @override
+  Map<String, dynamic>? lyricsStyleConfig() {
+    styleReads++;
+    if (throwStyleRead) throw StateError('style read failed');
+    return _copyConfig(styleConfig);
+  }
+
+  @override
+  Future<bool> deleteBackgroundImage(String path) async {
+    if (throwOnDeleteBackground) throw StateError('delete failed');
+    deletedBackgrounds.add(path);
+    return true;
+  }
+
+  @override
+  Map<String, dynamic>? playerBackgroundConfig() {
+    backgroundReads++;
+    if (throwBackgroundRead) throw StateError('background read failed');
+    return _copyConfig(backgroundConfig);
+  }
+
+  @override
+  Future<void> saveLyricsStyleConfig(Map<String, dynamic> config) async {
+    styleSaves++;
+    onStyleSave?.call();
+    final gate = styleSaveGate;
+    if (gate != null) await gate.future;
+    if (throwStyleSave) throw StateError('style save failed');
+    styleConfig = _copyConfig(config);
+  }
+
+  @override
+  Future<void> savePlayerBackgroundConfig(Map<String, dynamic> config) async {
+    backgroundSaves++;
+    onBackgroundSave?.call();
+    final gate = backgroundSaveGate;
+    if (gate != null) await gate.future;
+    if (throwBackgroundSave) throw StateError('background save failed');
+    backgroundConfig = _copyConfig(config);
+  }
+
+  @override
+  Future<String?> saveBackgroundImage(List<int> bytes, String extension) async {
+    imageSaves++;
+    final failure = imageError;
+    if (failure != null) throw failure;
+    savedBytes = List<int>.of(bytes);
+    savedExtension = extension;
+    if (imageReturnsNull) return null;
+    return saveImageResult ?? '/fake/backgrounds/bg_1.$extension';
+  }
+}
+
+Future<void> _waitUntil(bool Function() condition) async {
+  final deadline = DateTime.now().add(const Duration(seconds: 5));
+  while (!condition()) {
+    if (DateTime.now().isAfter(deadline)) fail('condition not met in time');
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+  }
+}
+
+void main() {
+  group('MusicLyricsStyle', () {
+    test('defaults and toMap use enum names', () {
+      const style = MusicLyricsStyle();
+      expect(style.fontSize, MusicLyricFontSize.medium);
+      expect(style.baseColor, MusicLyricColor.auto);
+      expect(style.highlightColor, MusicLyricColor.auto);
+      expect(style.karaokeGradient, isTrue);
+      expect(style.toMap(), {
+        'fontSize': 'medium',
+        'baseColor': 'auto',
+        'highlightColor': 'auto',
+        'karaokeGradient': true,
+      });
+    });
+
+    test('toMap/fromMap round-trips every font size and color', () {
+      for (final size in MusicLyricFontSize.values) {
+        for (final base in MusicLyricColor.values) {
+          for (final highlight in MusicLyricColor.values) {
+            for (final gradient in [true, false]) {
+              final style = MusicLyricsStyle(
+                fontSize: size,
+                baseColor: base,
+                highlightColor: highlight,
+                karaokeGradient: gradient,
+              );
+              expect(MusicLyricsStyle.fromMap(style.toMap()), style);
+            }
+          }
+        }
+      }
+    });
+
+    test('fromMap falls back to defaults for non-map input', () {
+      for (final raw in <Object?>[null, 'large', 42, <Object?>[], true]) {
+        expect(
+          MusicLyricsStyle.fromMap(raw),
+          const MusicLyricsStyle(),
+          reason: '$raw',
+        );
+      }
+    });
+
+    test('fromMap tolerates invalid and missing fields', () {
+      expect(
+        MusicLyricsStyle.fromMap({
+          'fontSize': 'huge',
+          'baseColor': 42,
+          'highlightColor': null,
+          'karaokeGradient': 'yes',
+        }),
+        const MusicLyricsStyle(),
+      );
+      expect(
+        MusicLyricsStyle.fromMap({
+          'fontSize': 'large',
+          'baseColor': 'pink',
+          'highlightColor': true,
+          'karaokeGradient': false,
+        }),
+        const MusicLyricsStyle(
+          fontSize: MusicLyricFontSize.large,
+          baseColor: MusicLyricColor.pink,
+          highlightColor: MusicLyricColor.auto,
+          karaokeGradient: false,
+        ),
+      );
+      expect(
+        MusicLyricsStyle.fromMap({'baseColor': 'purple'}),
+        const MusicLyricsStyle(baseColor: MusicLyricColor.purple),
+      );
+    });
+
+    test('copyWith replaces only the requested fields', () {
+      const base = MusicLyricsStyle(
+        fontSize: MusicLyricFontSize.small,
+        baseColor: MusicLyricColor.red,
+        highlightColor: MusicLyricColor.yellow,
+        karaokeGradient: false,
+      );
+      expect(base.copyWith(), base);
+      expect(
+        base.copyWith(fontSize: MusicLyricFontSize.large),
+        const MusicLyricsStyle(
+          fontSize: MusicLyricFontSize.large,
+          baseColor: MusicLyricColor.red,
+          highlightColor: MusicLyricColor.yellow,
+          karaokeGradient: false,
+        ),
+      );
+      expect(
+        base.copyWith(baseColor: MusicLyricColor.cyan).baseColor,
+        MusicLyricColor.cyan,
+      );
+      expect(
+        base.copyWith(highlightColor: MusicLyricColor.green).highlightColor,
+        MusicLyricColor.green,
+      );
+      expect(base.copyWith(karaokeGradient: true).karaokeGradient, isTrue);
+    });
+
+    test('equality, hashCode and toString reflect all fields', () {
+      const a = MusicLyricsStyle(
+        fontSize: MusicLyricFontSize.large,
+        baseColor: MusicLyricColor.pink,
+        highlightColor: MusicLyricColor.cyan,
+        karaokeGradient: false,
+      );
+      const b = MusicLyricsStyle(
+        fontSize: MusicLyricFontSize.large,
+        baseColor: MusicLyricColor.pink,
+        highlightColor: MusicLyricColor.cyan,
+        karaokeGradient: false,
+      );
+      expect(a, b);
+      expect(a.hashCode, b.hashCode);
+      expect(a == a.copyWith(fontSize: MusicLyricFontSize.small), isFalse);
+      expect(a == a.copyWith(baseColor: MusicLyricColor.blue), isFalse);
+      expect(a == a.copyWith(highlightColor: MusicLyricColor.blue), isFalse);
+      expect(a == a.copyWith(karaokeGradient: true), isFalse);
+      final text = a.toString();
+      expect(text, contains('MusicLyricsStyle'));
+      expect(text, contains('large'));
+      expect(text, contains('pink'));
+      expect(text, contains('cyan'));
+      expect(text, contains('karaokeGradient: false'));
+    });
+  });
+
+  group('MusicBackground', () {
+    test('defaults, preset constants and toMap', () {
+      const background = MusicBackground();
+      expect(MusicBackground.defaultPresetId, 'aurora');
+      expect(MusicBackground.presetIds, ['aurora', 'dusk', 'ocean']);
+      expect(background.kind, MusicBackgroundKind.preset);
+      expect(background.presetId, 'aurora');
+      expect(background.customPath, '');
+      expect(background.toMap(), {
+        'kind': 'preset',
+        'presetId': 'aurora',
+        'customPath': '',
+      });
+    });
+
+    test('toMap/fromMap round-trips preset, cover and custom', () {
+      const samples = <MusicBackground>[
+        MusicBackground(),
+        MusicBackground(kind: MusicBackgroundKind.preset, presetId: 'dusk'),
+        MusicBackground(kind: MusicBackgroundKind.preset, presetId: 'ocean'),
+        MusicBackground(kind: MusicBackgroundKind.cover),
+        MusicBackground(kind: MusicBackgroundKind.cover, presetId: 'ocean'),
+        MusicBackground(
+          kind: MusicBackgroundKind.custom,
+          customPath: '/data/backgrounds/bg_1.png',
+        ),
+        MusicBackground(
+          kind: MusicBackgroundKind.custom,
+          presetId: 'dusk',
+          customPath: r'C:\pics\my bg.webp',
+        ),
+      ];
+      for (final background in samples) {
+        expect(MusicBackground.fromMap(background.toMap()), background);
+      }
+    });
+
+    test('fromMap falls back to preset aurora for non-map or bad kind', () {
+      for (final raw in <Object?>[
+        null,
+        'preset',
+        42,
+        <Object?>[],
+        true,
+        <String, dynamic>{},
+        {'kind': 'bogus'},
+        {'kind': 3},
+        {'kind': null, 'presetId': 'dusk'},
+      ]) {
+        expect(
+          MusicBackground.fromMap(raw),
+          const MusicBackground(),
+          reason: '$raw',
+        );
+      }
+    });
+
+    test('fromMap rejects unknown preset ids and falls back to aurora', () {
+      expect(
+        MusicBackground.fromMap({'kind': 'preset', 'presetId': 'neon'}),
+        const MusicBackground(),
+      );
+      expect(
+        MusicBackground.fromMap({'kind': 'preset', 'presetId': 42}),
+        const MusicBackground(),
+      );
+      for (final id in MusicBackground.presetIds) {
+        expect(
+          MusicBackground.fromMap({'kind': 'preset', 'presetId': id}),
+          MusicBackground(presetId: id),
+        );
+      }
+    });
+
+    test('fromMap custom with empty or invalid path falls back to preset', () {
+      for (final raw in <Object?>[
+        {'kind': 'custom'},
+        {'kind': 'custom', 'customPath': ''},
+        {'kind': 'custom', 'customPath': '   '},
+        {'kind': 'custom', 'customPath': 42},
+        {'kind': 'custom', 'customPath': <String>[]},
+      ]) {
+        expect(
+          MusicBackground.fromMap(raw),
+          const MusicBackground(),
+          reason: '$raw',
+        );
+      }
+      expect(
+        MusicBackground.fromMap({
+          'kind': 'custom',
+          'presetId': 'dusk',
+          'customPath': '/a/b.png',
+        }),
+        const MusicBackground(
+          kind: MusicBackgroundKind.custom,
+          presetId: 'dusk',
+          customPath: '/a/b.png',
+        ),
+      );
+      expect(
+        MusicBackground.fromMap({
+          'kind': 'custom',
+          'presetId': 'bogus',
+          'customPath': '/a/b.png',
+        }),
+        const MusicBackground(
+          kind: MusicBackgroundKind.custom,
+          customPath: '/a/b.png',
+        ),
+      );
+    });
+
+    test(
+      'fromMap cover stays cover, ignores customPath, keeps valid preset',
+      () {
+        expect(
+          MusicBackground.fromMap({
+            'kind': 'cover',
+            'presetId': 'bogus',
+            'customPath': '/stale/path.png',
+          }),
+          const MusicBackground(kind: MusicBackgroundKind.cover),
+        );
+        expect(
+          MusicBackground.fromMap({
+            'kind': 'cover',
+            'presetId': 'dusk',
+            'customPath': '/stale/path.png',
+          }),
+          const MusicBackground(
+            kind: MusicBackgroundKind.cover,
+            presetId: 'dusk',
+          ),
+        );
+      },
+    );
+
+    test('copyWith replaces only the requested fields', () {
+      const base = MusicBackground(
+        kind: MusicBackgroundKind.preset,
+        presetId: 'dusk',
+        customPath: '/old.png',
+      );
+      expect(base.copyWith(), base);
+      expect(
+        base.copyWith(kind: MusicBackgroundKind.custom),
+        const MusicBackground(
+          kind: MusicBackgroundKind.custom,
+          presetId: 'dusk',
+          customPath: '/old.png',
+        ),
+      );
+      expect(base.copyWith(presetId: 'ocean').presetId, 'ocean');
+      expect(base.copyWith(customPath: '/new.png').customPath, '/new.png');
+      expect(base.copyWith(customPath: '').customPath, '');
+    });
+
+    test('equality, hashCode and toString reflect all fields', () {
+      const a = MusicBackground(
+        kind: MusicBackgroundKind.custom,
+        presetId: 'ocean',
+        customPath: '/bg.png',
+      );
+      const b = MusicBackground(
+        kind: MusicBackgroundKind.custom,
+        presetId: 'ocean',
+        customPath: '/bg.png',
+      );
+      expect(a, b);
+      expect(a.hashCode, b.hashCode);
+      expect(a == a.copyWith(kind: MusicBackgroundKind.cover), isFalse);
+      expect(a == a.copyWith(presetId: 'dusk'), isFalse);
+      expect(a == a.copyWith(customPath: '/other.png'), isFalse);
+      final text = a.toString();
+      expect(text, contains('MusicBackground'));
+      expect(text, contains('custom'));
+      expect(text, contains('ocean'));
+      expect(text, contains('/bg.png'));
+    });
+  });
+
+  group('karaokeLineProgress', () {
+    test('returns 0 when lineStart is negative', () {
+      expect(
+        karaokeLineProgress(
+          position: const Duration(seconds: 2),
+          lineStart: const Duration(milliseconds: -1),
+          lineEnd: const Duration(seconds: 4),
+        ),
+        0,
+      );
+      expect(
+        karaokeLineProgress(
+          position: const Duration(seconds: 2),
+          lineStart: const Duration(microseconds: -1),
+        ),
+        0,
+      );
+    });
+
+    test('returns 0 when position is at or before lineStart', () {
+      const start = Duration(seconds: 3);
+      expect(
+        karaokeLineProgress(
+          position: start,
+          lineStart: start,
+          lineEnd: const Duration(seconds: 5),
+        ),
+        0,
+      );
+      expect(
+        karaokeLineProgress(
+          position: const Duration(seconds: 2),
+          lineStart: start,
+          lineEnd: const Duration(seconds: 5),
+        ),
+        0,
+      );
+      expect(
+        karaokeLineProgress(
+          position: const Duration(seconds: -1),
+          lineStart: Duration.zero,
+          lineEnd: const Duration(seconds: 2),
+        ),
+        0,
+      );
+    });
+
+    test('prefers lineEnd over trackDuration and computes the ratio', () {
+      expect(
+        karaokeLineProgress(
+          position: const Duration(milliseconds: 2000),
+          lineStart: const Duration(milliseconds: 1000),
+          lineEnd: const Duration(milliseconds: 3000),
+          trackDuration: const Duration(seconds: 60),
+        ),
+        0.5,
+      );
+      expect(
+        karaokeLineProgress(
+          position: const Duration(milliseconds: 2500),
+          lineStart: const Duration(milliseconds: 1000),
+          lineEnd: const Duration(milliseconds: 3000),
+          trackDuration: const Duration(seconds: 2),
+        ),
+        0.75,
+      );
+    });
+
+    test('falls back to trackDuration only when it is after lineStart', () {
+      expect(
+        karaokeLineProgress(
+          position: const Duration(milliseconds: 3000),
+          lineStart: const Duration(milliseconds: 1000),
+          trackDuration: const Duration(milliseconds: 5000),
+        ),
+        0.5,
+      );
+      // trackDuration <= lineStart 时忽略，改走启发式：10000 + 1200 = 11200。
+      expect(
+        karaokeLineProgress(
+          position: const Duration(milliseconds: 10600),
+          lineStart: const Duration(milliseconds: 10000),
+          trackDuration: const Duration(milliseconds: 5000),
+          charCount: 3,
+        ),
+        0.5,
+      );
+      expect(
+        karaokeLineProgress(
+          position: const Duration(milliseconds: 10600),
+          lineStart: const Duration(milliseconds: 10000),
+          trackDuration: const Duration(milliseconds: 10000),
+          charCount: 3,
+        ),
+        0.5,
+      );
+    });
+
+    test('heuristic duration uses max(1200ms, chars * 220ms)', () {
+      // 默认 charCount = 8 → 1760ms；中点 880ms。
+      expect(
+        karaokeLineProgress(
+          position: const Duration(milliseconds: 880),
+          lineStart: Duration.zero,
+        ),
+        0.5,
+      );
+      // 3 * 220 = 660 < 1200 → 1200ms；中点 600ms。
+      expect(
+        karaokeLineProgress(
+          position: const Duration(milliseconds: 600),
+          lineStart: Duration.zero,
+          charCount: 3,
+        ),
+        0.5,
+      );
+      // 10 * 220 = 2200ms；中点 1100ms。
+      expect(
+        karaokeLineProgress(
+          position: const Duration(milliseconds: 1100),
+          lineStart: Duration.zero,
+          charCount: 10,
+        ),
+        0.5,
+      );
+      // 0 或负数仍保底 1200ms。
+      for (final chars in [0, -5]) {
+        expect(
+          karaokeLineProgress(
+            position: const Duration(milliseconds: 600),
+            lineStart: Duration.zero,
+            charCount: chars,
+          ),
+          0.5,
+        );
+      }
+    });
+
+    test('returns 1 at or after the end, including degenerate spans', () {
+      expect(
+        karaokeLineProgress(
+          position: const Duration(milliseconds: 3000),
+          lineStart: const Duration(milliseconds: 1000),
+          lineEnd: const Duration(milliseconds: 3000),
+        ),
+        1,
+      );
+      expect(
+        karaokeLineProgress(
+          position: const Duration(seconds: 10),
+          lineStart: const Duration(milliseconds: 1000),
+          lineEnd: const Duration(milliseconds: 3000),
+        ),
+        1,
+      );
+      expect(
+        karaokeLineProgress(
+          position: const Duration(milliseconds: 1500),
+          lineStart: const Duration(milliseconds: 1000),
+          lineEnd: const Duration(milliseconds: 1000),
+        ),
+        1,
+      );
+      expect(
+        karaokeLineProgress(
+          position: const Duration(milliseconds: 1500),
+          lineStart: const Duration(milliseconds: 1000),
+          lineEnd: const Duration(milliseconds: 500),
+        ),
+        1,
+      );
+      expect(
+        karaokeLineProgress(
+          position: const Duration(milliseconds: 5000),
+          lineStart: Duration.zero,
+          charCount: 5,
+        ),
+        1,
+      );
+    });
+
+    test('uses integer millisecond arithmetic and truncates sub-ms parts', () {
+      expect(
+        karaokeLineProgress(
+          position: const Duration(milliseconds: 2000),
+          lineStart: const Duration(milliseconds: 1000, microseconds: 999),
+          lineEnd: const Duration(milliseconds: 3000),
+        ),
+        0.5,
+      );
+      expect(
+        karaokeLineProgress(
+          position: const Duration(milliseconds: 1),
+          lineStart: Duration.zero,
+          lineEnd: const Duration(milliseconds: 3),
+        ),
+        1 / 3,
+      );
+      // 2001.5ms 截断为 2001ms：(2001 - 1000) / 2000 = 0.5005。
+      expect(
+        karaokeLineProgress(
+          position: const Duration(milliseconds: 2001, microseconds: 500),
+          lineStart: const Duration(milliseconds: 1000),
+          lineEnd: const Duration(milliseconds: 3000),
+        ),
+        1001 / 2000,
+      );
+    });
+
+    test('stays within 0..1 and is monotonic across a position sweep', () {
+      const start = Duration(milliseconds: 1500);
+      const end = Duration(milliseconds: 3500);
+      var previous = 0.0;
+      for (var ms = 0; ms <= 5000; ms += 125) {
+        final progress = karaokeLineProgress(
+          position: Duration(milliseconds: ms),
+          lineStart: start,
+          lineEnd: end,
+        );
+        expect(progress, inInclusiveRange(0.0, 1.0));
+        expect(progress, greaterThanOrEqualTo(previous));
+        previous = progress;
+      }
+      for (final charCount in [null, -3, 0, 1, 100]) {
+        for (var ms = 0; ms <= 30000; ms += 500) {
+          final progress = karaokeLineProgress(
+            position: Duration(milliseconds: ms),
+            lineStart: const Duration(milliseconds: 200),
+            charCount: charCount,
+          );
+          expect(progress, inInclusiveRange(0.0, 1.0));
+        }
+      }
+    });
+  });
+
+  group('MusicAppearanceStore (fake library)', () {
+    test('starts with default or injected values before load', () {
+      final fake = _FakeLibrary();
+      final store = MusicAppearanceStore(library: fake);
+      addTearDown(store.dispose);
+      expect(store.library, same(fake));
+      expect(store.loaded, isFalse);
+      expect(store.lyricsStyle.value, const MusicLyricsStyle());
+      expect(store.background.value, const MusicBackground());
+      expect(fake.styleReads, 0);
+      expect(fake.backgroundReads, 0);
+
+      const style = MusicLyricsStyle(fontSize: MusicLyricFontSize.small);
+      const background = MusicBackground(presetId: 'dusk');
+      final custom = MusicAppearanceStore(
+        library: fake,
+        initialStyle: style,
+        initialBackground: background,
+      );
+      addTearDown(custom.dispose);
+      expect(custom.lyricsStyle.value, style);
+      expect(custom.background.value, background);
+      expect(custom.loaded, isFalse);
+    });
+
+    test(
+      'load reads saved configs, notifies listeners and marks loaded',
+      () async {
+        final fake = _FakeLibrary()
+          ..styleConfig = const MusicLyricsStyle(
+            fontSize: MusicLyricFontSize.large,
+            baseColor: MusicLyricColor.cyan,
+          ).toMap()
+          ..backgroundConfig = const MusicBackground(
+            kind: MusicBackgroundKind.cover,
+          ).toMap();
+        final store = MusicAppearanceStore(library: fake);
+        addTearDown(store.dispose);
+        var styleNotices = 0;
+        var backgroundNotices = 0;
+        store.lyricsStyle.addListener(() => styleNotices++);
+        store.background.addListener(() => backgroundNotices++);
+
+        await store.load();
+
+        expect(store.loaded, isTrue);
+        expect(fake.styleReads, 1);
+        expect(fake.backgroundReads, 1);
+        expect(
+          store.lyricsStyle.value,
+          const MusicLyricsStyle(
+            fontSize: MusicLyricFontSize.large,
+            baseColor: MusicLyricColor.cyan,
+          ),
+        );
+        expect(
+          store.background.value,
+          const MusicBackground(kind: MusicBackgroundKind.cover),
+        );
+        expect(styleNotices, 1);
+        expect(backgroundNotices, 1);
+      },
+    );
+
+    test('load keeps initial values when stored records are missing', () async {
+      final fake = _FakeLibrary();
+      const style = MusicLyricsStyle(baseColor: MusicLyricColor.pink);
+      const background = MusicBackground(presetId: 'dusk');
+      final store = MusicAppearanceStore(
+        library: fake,
+        initialStyle: style,
+        initialBackground: background,
+      );
+      addTearDown(store.dispose);
+
+      await store.load();
+
+      expect(store.loaded, isTrue);
+      expect(store.lyricsStyle.value, style);
+      expect(store.background.value, background);
+    });
+
+    test(
+      'load is idempotent and does not re-read after the first call',
+      () async {
+        final fake = _FakeLibrary()
+          ..styleConfig = const MusicLyricsStyle(
+            fontSize: MusicLyricFontSize.small,
+          ).toMap();
+        final store = MusicAppearanceStore(library: fake);
+        addTearDown(store.dispose);
+
+        await store.load();
+        await store.load();
+        expect(fake.styleReads, 1);
+        expect(fake.backgroundReads, 1);
+
+        // 之后的修改不会被二次 load 覆盖，也不再触发读取。
+        const updated = MusicLyricsStyle(fontSize: MusicLyricFontSize.large);
+        store.lyricsStyle.value = updated;
+        fake.styleConfig = const MusicLyricsStyle().toMap();
+        await store.load();
+        expect(fake.styleReads, 1);
+        expect(store.lyricsStyle.value, updated);
+      },
+    );
+
+    test(
+      'load retries after the library becomes ready with saved configs',
+      () async {
+        final fake = _FakeLibrary()..ready = false;
+        final store = MusicAppearanceStore(library: fake);
+        addTearDown(store.dispose);
+
+        await store.load();
+        expect(store.loaded, isFalse);
+        expect(fake.styleReads, 1);
+        expect(fake.backgroundReads, 1);
+        expect(store.lyricsStyle.value, const MusicLyricsStyle());
+        expect(store.background.value, const MusicBackground());
+
+        fake
+          ..styleConfig = const MusicLyricsStyle(
+            fontSize: MusicLyricFontSize.large,
+          ).toMap()
+          ..backgroundConfig = const MusicBackground(presetId: 'ocean').toMap()
+          ..ready = true;
+        await store.load();
+
+        expect(store.loaded, isTrue);
+        expect(
+          store.lyricsStyle.value,
+          const MusicLyricsStyle(fontSize: MusicLyricFontSize.large),
+        );
+        expect(
+          store.background.value,
+          const MusicBackground(presetId: 'ocean'),
+        );
+        expect(fake.styleReads, 2);
+        expect(fake.backgroundReads, 2);
+      },
+    );
+
+    test(
+      'load treats isReady errors as not ready and stays retryable',
+      () async {
+        final fake = _FakeLibrary()..throwOnIsReady = true;
+        final store = MusicAppearanceStore(library: fake);
+        addTearDown(store.dispose);
+
+        await store.load();
+        expect(store.loaded, isFalse);
+
+        fake
+          ..throwOnIsReady = false
+          ..styleConfig = const MusicLyricsStyle(
+            baseColor: MusicLyricColor.pink,
+          ).toMap();
+        await store.load();
+
+        expect(store.loaded, isTrue);
+        expect(
+          store.lyricsStyle.value,
+          const MusicLyricsStyle(baseColor: MusicLyricColor.pink),
+        );
+      },
+    );
+
+    test(
+      'load swallows style read errors and still loads background',
+      () async {
+        final fake = _FakeLibrary()
+          ..throwStyleRead = true
+          ..backgroundConfig = const MusicBackground(
+            kind: MusicBackgroundKind.cover,
+          ).toMap();
+        final store = MusicAppearanceStore(library: fake);
+        addTearDown(store.dispose);
+
+        await store.load();
+
+        expect(store.loaded, isTrue);
+        expect(store.lyricsStyle.value, const MusicLyricsStyle());
+        expect(
+          store.background.value,
+          const MusicBackground(kind: MusicBackgroundKind.cover),
+        );
+      },
+    );
+
+    test(
+      'load swallows background read errors and still loads style',
+      () async {
+        final fake = _FakeLibrary()
+          ..throwBackgroundRead = true
+          ..styleConfig = const MusicLyricsStyle(
+            highlightColor: MusicLyricColor.yellow,
+          ).toMap();
+        final store = MusicAppearanceStore(
+          library: fake,
+          initialBackground: const MusicBackground(presetId: 'ocean'),
+        );
+        addTearDown(store.dispose);
+
+        await store.load();
+
+        expect(store.loaded, isTrue);
+        expect(
+          store.lyricsStyle.value,
+          const MusicLyricsStyle(highlightColor: MusicLyricColor.yellow),
+        );
+        expect(
+          store.background.value,
+          const MusicBackground(presetId: 'ocean'),
+        );
+      },
+    );
+
+    test(
+      'setLyricsStyle updates notifier before persistence finishes',
+      () async {
+        final fake = _FakeLibrary()..styleSaveGate = Completer<void>();
+        final store = MusicAppearanceStore(library: fake);
+        addTearDown(store.dispose);
+        var notices = 0;
+        store.lyricsStyle.addListener(() => notices++);
+        const next = MusicLyricsStyle(
+          fontSize: MusicLyricFontSize.large,
+          baseColor: MusicLyricColor.pink,
+          highlightColor: MusicLyricColor.yellow,
+          karaokeGradient: false,
+        );
+
+        final future = store.setLyricsStyle(next);
+
+        expect(store.lyricsStyle.value, next);
+        expect(notices, 1);
+        expect(fake.styleSaves, 1);
+        expect(fake.styleConfig, isNull);
+
+        fake.styleSaveGate!.complete();
+        await future;
+        expect(fake.styleConfig, next.toMap());
+        expect(store.lyricsStyle.value, next);
+      },
+    );
+
+    test('setLyricsStyle swallows persistence failures', () async {
+      final fake = _FakeLibrary()..throwStyleSave = true;
+      final store = MusicAppearanceStore(library: fake);
+      addTearDown(store.dispose);
+      const next = MusicLyricsStyle(baseColor: MusicLyricColor.green);
+
+      await expectLater(store.setLyricsStyle(next), completes);
+
+      expect(fake.styleSaves, 1);
+      expect(fake.styleConfig, isNull);
+      expect(store.lyricsStyle.value, next);
+    });
+
+    test(
+      'setBackground updates notifier before persistence finishes',
+      () async {
+        final fake = _FakeLibrary()..backgroundSaveGate = Completer<void>();
+        final store = MusicAppearanceStore(library: fake);
+        addTearDown(store.dispose);
+        var notices = 0;
+        store.background.addListener(() => notices++);
+        const next = MusicBackground(
+          kind: MusicBackgroundKind.custom,
+          customPath: '/bgs/bg_1.png',
+        );
+
+        final future = store.setBackground(next);
+
+        expect(store.background.value, next);
+        expect(notices, 1);
+        expect(fake.backgroundSaves, 1);
+        expect(fake.backgroundConfig, isNull);
+
+        fake.backgroundSaveGate!.complete();
+        await future;
+        expect(fake.backgroundConfig, next.toMap());
+        expect(store.background.value, next);
+      },
+    );
+
+    test('setBackground swallows persistence failures', () async {
+      final fake = _FakeLibrary()..throwBackgroundSave = true;
+      final store = MusicAppearanceStore(library: fake);
+      addTearDown(store.dispose);
+      const next = MusicBackground(
+        kind: MusicBackgroundKind.preset,
+        presetId: 'dusk',
+      );
+
+      await expectLater(store.setBackground(next), completes);
+
+      expect(fake.backgroundSaves, 1);
+      expect(fake.backgroundConfig, isNull);
+      expect(store.background.value, next);
+    });
+
+    test('importCustomBackground rejects empty and oversized bytes', () async {
+      final fake = _FakeLibrary();
+      final store = MusicAppearanceStore(library: fake);
+      addTearDown(store.dispose);
+
+      expect(await store.importCustomBackground(<int>[], 'a.png'), isNull);
+      expect(
+        await store.importCustomBackground(
+          List<int>.filled(kMaxMusicBackgroundBytes + 1, 1),
+          'a.png',
+        ),
+        isNull,
+      );
+      expect(fake.imageSaves, 0);
+      expect(store.background.value, const MusicBackground());
+    });
+
+    test(
+      'importCustomBackground accepts the 1 byte and 8 MiB boundaries',
+      () async {
+        final fake = _FakeLibrary();
+        final store = MusicAppearanceStore(library: fake);
+        addTearDown(store.dispose);
+
+        final minPath = await store.importCustomBackground(<int>[42], 'a.png');
+        expect(minPath, isNotNull);
+        expect(fake.savedBytes, [42]);
+        expect(fake.savedExtension, 'png');
+
+        final maxBytes = List<int>.filled(kMaxMusicBackgroundBytes, 3);
+        final maxPath = await store.importCustomBackground(maxBytes, 'b.jpg');
+        expect(maxPath, isNotNull);
+        expect(fake.imageSaves, 2);
+        expect(fake.savedBytes!.length, kMaxMusicBackgroundBytes);
+        expect(fake.savedBytes!.first, 3);
+        expect(fake.savedBytes!.last, 3);
+        expect(fake.savedExtension, 'jpg');
+        expect(
+          store.background.value,
+          MusicBackground(
+            kind: MusicBackgroundKind.custom,
+            customPath: maxPath!,
+          ),
+        );
+      },
+    );
+
+    test('importCustomBackground validates extensions from fileName', () async {
+      final fake = _FakeLibrary();
+      final store = MusicAppearanceStore(library: fake);
+      addTearDown(store.dispose);
+
+      final valid = <String, String>{
+        'photo.jpg': 'jpg',
+        'B.JPEG': 'jpeg',
+        'c.PnG': 'png',
+        r'C:\pics\my track.WEBP': 'webp',
+        'anim.GIF': 'gif',
+        'pixel.bmp': 'bmp',
+        '/tmp/dir.with.dots/name.v2.Jpg': 'jpg',
+      };
+      var index = 0;
+      for (final entry in valid.entries) {
+        fake.saveImageResult = '/fake/bg_$index.${entry.value}';
+        index++;
+        final path = await store.importCustomBackground(<int>[
+          1,
+          2,
+          3,
+        ], entry.key);
+        expect(path, '/fake/bg_${index - 1}.${entry.value}', reason: entry.key);
+        expect(fake.savedExtension, entry.value, reason: entry.key);
+      }
+      expect(fake.imageSaves, valid.length);
+
+      final callsBefore = fake.imageSaves;
+      for (final name in <String>[
+        '',
+        'photo',
+        'photo.',
+        'photo.txt',
+        'photo.heic',
+        'photo.jpg.txt',
+        'photo.png ',
+        r'dir.jpg\',
+        r'dir.jpg\noext',
+      ]) {
+        expect(
+          await store.importCustomBackground(<int>[1, 2, 3], name),
+          isNull,
+          reason: name,
+        );
+      }
+      expect(fake.imageSaves, callsBefore);
+    });
+
+    test(
+      'importCustomBackground sniffs bytes when the extension is missing or unsupported',
+      () async {
+        final fake = _FakeLibrary();
+        final store = MusicAppearanceStore(library: fake);
+        addTearDown(store.dispose);
+
+        const jpeg = <int>[0xFF, 0xD8, 0xFF, 0xE0, 1, 2];
+        const png = <int>[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 1];
+        const gif = <int>[0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1];
+        const bmp = <int>[0x42, 0x4D, 1, 2, 3];
+        const webp = <int>[
+          0x52,
+          0x49,
+          0x46,
+          0x46,
+          0x10,
+          0,
+          0,
+          0,
+          0x57,
+          0x45,
+          0x42,
+          0x50,
+          1,
+        ];
+        final cases = <(String, List<int>, String)>[
+          ('photo', jpeg, 'jpg'),
+          ('photo.', png, 'png'),
+          ('photo.txt', jpeg, 'jpg'),
+          ('photo.heic', webp, 'webp'),
+          ('', gif, 'gif'),
+          (r'C:\pics\untitled', bmp, 'bmp'),
+          ('anim.gif', gif, 'gif'),
+          ('pixel.bmp', bmp, 'bmp'),
+        ];
+        var index = 0;
+        for (final (name, bytes, expectedExtension) in cases) {
+          fake.saveImageResult = '/fake/bg_$index.$expectedExtension';
+          index++;
+          final path = await store.importCustomBackground(bytes, name);
+          expect(path, isNotNull, reason: name);
+          expect(fake.savedExtension, expectedExtension, reason: name);
+          expect(fake.savedBytes, bytes, reason: name);
+        }
+        expect(fake.imageSaves, cases.length);
+
+        // 明确的扩展名优先于字节魔数。
+        fake.saveImageResult = '/fake/bg_named.jpg';
+        expect(await store.importCustomBackground(png, 'photo.jpg'), isNotNull);
+        expect(fake.savedExtension, 'jpg');
+
+        final callsBefore = fake.imageSaves;
+        for (final bytes in <List<int>>[
+          <int>[1, 2, 3],
+          <int>[0xFF, 0xD8],
+          <int>[0x89, 0x50, 0x4E],
+          <int>[0x47, 0x49, 0x46],
+          <int>[0x42],
+          <int>[0x52, 0x49, 0x46, 0x46, 1, 2, 3, 4, 0x57, 0x45, 0x42, 0x41],
+        ]) {
+          expect(
+            await store.importCustomBackground(bytes, 'photo.heic'),
+            isNull,
+            reason: '$bytes',
+          );
+          expect(
+            await store.importCustomBackground(bytes, 'photo'),
+            isNull,
+            reason: '$bytes',
+          );
+        }
+        expect(fake.imageSaves, callsBefore);
+      },
+    );
+
+    test(
+      'importCustomBackground returns null when save fails or returns null',
+      () async {
+        final fake = _FakeLibrary()
+          ..imageError = const FileSystemException('disk full');
+        final store = MusicAppearanceStore(
+          library: fake,
+          initialBackground: const MusicBackground(presetId: 'dusk'),
+        );
+        addTearDown(store.dispose);
+
+        expect(
+          await store.importCustomBackground(<int>[1, 2], 'a.png'),
+          isNull,
+        );
+        expect(fake.imageSaves, 1);
+        expect(store.background.value, const MusicBackground(presetId: 'dusk'));
+
+        fake
+          ..imageError = null
+          ..imageReturnsNull = true;
+        expect(
+          await store.importCustomBackground(<int>[1, 2], 'a.png'),
+          isNull,
+        );
+        expect(fake.imageSaves, 2);
+        expect(store.background.value, const MusicBackground(presetId: 'dusk'));
+      },
+    );
+
+    test('importCustomBackground switches to custom and persists', () async {
+      final fake = _FakeLibrary();
+      final store = MusicAppearanceStore(
+        library: fake,
+        initialBackground: const MusicBackground(presetId: 'dusk'),
+      );
+      addTearDown(store.dispose);
+      var notices = 0;
+      store.background.addListener(() => notices++);
+
+      final path = await store.importCustomBackground(<int>[
+        9,
+        8,
+        7,
+      ], 'My Photo.PNG');
+
+      expect(path, '/fake/backgrounds/bg_1.png');
+      expect(fake.savedBytes, [9, 8, 7]);
+      expect(fake.savedExtension, 'png');
+      expect(fake.imageSaves, 1);
+      expect(fake.backgroundSaves, 1);
+      final expected = MusicBackground(
+        kind: MusicBackgroundKind.custom,
+        customPath: path!,
+      );
+      expect(store.background.value, expected);
+      expect(fake.backgroundConfig, expected.toMap());
+      expect(notices, 1);
+    });
+
+    test('importCustomBackground succeeds even if persistence fails', () async {
+      final fake = _FakeLibrary()..throwBackgroundSave = true;
+      final store = MusicAppearanceStore(library: fake);
+      addTearDown(store.dispose);
+
+      final path = await store.importCustomBackground(<int>[1], 'a.webp');
+
+      expect(path, '/fake/backgrounds/bg_1.webp');
+      expect(fake.backgroundSaves, 1);
+      expect(
+        store.background.value,
+        MusicBackground(kind: MusicBackgroundKind.custom, customPath: path!),
+      );
+    });
+
+    test('setBackground deletes stale custom background files', () async {
+      final fake = _FakeLibrary();
+      final store = MusicAppearanceStore(
+        library: fake,
+        initialBackground: const MusicBackground(
+          kind: MusicBackgroundKind.custom,
+          customPath: '/old/bg_1.png',
+        ),
+      );
+      addTearDown(store.dispose);
+
+      // 切到预设：删除旧自定义文件。
+      const preset = MusicBackground(
+        kind: MusicBackgroundKind.preset,
+        presetId: 'dusk',
+      );
+      await store.setBackground(preset);
+      expect(fake.deletedBackgrounds, ['/old/bg_1.png']);
+      expect(store.background.value, preset);
+      expect(fake.backgroundConfig, preset.toMap());
+
+      // 从自定义切到新自定义：删除旧文件、保留新文件。
+      final customStore = MusicAppearanceStore(
+        library: fake,
+        initialBackground: const MusicBackground(
+          kind: MusicBackgroundKind.custom,
+          customPath: '/bgs/old.png',
+        ),
+      );
+      addTearDown(customStore.dispose);
+      const next = MusicBackground(
+        kind: MusicBackgroundKind.custom,
+        customPath: '/bgs/new.png',
+      );
+      await customStore.setBackground(next);
+      expect(fake.deletedBackgrounds, ['/old/bg_1.png', '/bgs/old.png']);
+      expect(customStore.background.value, next);
+      expect(fake.backgroundConfig, next.toMap());
+
+      // 相同路径不删除。
+      await customStore.setBackground(next.copyWith(presetId: 'ocean'));
+      expect(fake.deletedBackgrounds, ['/old/bg_1.png', '/bgs/old.png']);
+    });
+
+    test('setBackground skips cleanup for non-custom or empty paths', () async {
+      final fake = _FakeLibrary();
+      final store = MusicAppearanceStore(
+        library: fake,
+        initialBackground: const MusicBackground(presetId: 'dusk'),
+      );
+      addTearDown(store.dispose);
+
+      await store.setBackground(
+        const MusicBackground(kind: MusicBackgroundKind.cover),
+      );
+      await store.setBackground(
+        const MusicBackground(
+          kind: MusicBackgroundKind.custom,
+          customPath: '/new.png',
+        ),
+      );
+      expect(fake.deletedBackgrounds, isEmpty);
+
+      // 旧背景是 custom 但路径为空时不清理。
+      final emptyCustom = MusicAppearanceStore(
+        library: fake,
+        initialBackground: const MusicBackground(
+          kind: MusicBackgroundKind.custom,
+        ),
+      );
+      addTearDown(emptyCustom.dispose);
+      await emptyCustom.setBackground(
+        const MusicBackground(kind: MusicBackgroundKind.cover),
+      );
+      expect(fake.deletedBackgrounds, isEmpty);
+    });
+
+    test('setBackground swallows cleanup failures', () async {
+      final fake = _FakeLibrary()..throwOnDeleteBackground = true;
+      final store = MusicAppearanceStore(
+        library: fake,
+        initialBackground: const MusicBackground(
+          kind: MusicBackgroundKind.custom,
+          customPath: '/old/bg_1.png',
+        ),
+      );
+      addTearDown(store.dispose);
+      const next = MusicBackground(presetId: 'aurora');
+
+      await expectLater(store.setBackground(next), completes);
+
+      expect(store.background.value, next);
+      expect(fake.backgroundConfig, next.toMap());
+    });
+
+    test('dispose is idempotent and later mutators are no-ops', () async {
+      final fake = _FakeLibrary();
+      final store = MusicAppearanceStore(
+        library: fake,
+        initialBackground: const MusicBackground(
+          kind: MusicBackgroundKind.custom,
+          customPath: '/old/bg_1.png',
+        ),
+      );
+      var notices = 0;
+      store.lyricsStyle.addListener(() => notices++);
+      store.background.addListener(() => notices++);
+
+      store.dispose();
+      expect(store.dispose, returnsNormally);
+      expect(notices, 0);
+      final disposedError = anyOf(isA<StateError>(), isA<FlutterError>());
+      expect(
+        () => store.lyricsStyle.addListener(() {}),
+        throwsA(disposedError),
+      );
+      expect(() => store.background.addListener(() {}), throwsA(disposedError));
+
+      await expectLater(
+        store.setLyricsStyle(
+          const MusicLyricsStyle(fontSize: MusicLyricFontSize.large),
+        ),
+        completes,
+      );
+      await expectLater(
+        store.setBackground(const MusicBackground(presetId: 'ocean')),
+        completes,
+      );
+      expect(
+        await store.importCustomBackground(<int>[1, 2, 3], 'a.png'),
+        isNull,
+      );
+      expect(fake.styleSaves, 0);
+      expect(fake.backgroundSaves, 0);
+      expect(fake.imageSaves, 0);
+      expect(fake.deletedBackgrounds, isEmpty);
+      expect(fake.styleConfig, isNull);
+      expect(fake.backgroundConfig, isNull);
+    });
+  });
+
+  group('MusicAppearanceStore (real library)', () {
+    late Directory temp;
+    late MusicLibraryStore library;
+
+    setUp(() async {
+      temp = await Directory.systemTemp.createTemp('fqapp-music-appearance-');
+      Hive.init(temp.path);
+      library = MusicLibraryStore(
+        hive: Hive,
+        directoryResolver: () async => temp,
+      );
+      await library.warmUp();
+    });
+
+    tearDown(() async {
+      try {
+        await Hive.close();
+      } catch (_) {}
+      try {
+        await Hive.deleteBoxFromDisk(MusicLibraryStore.boxName);
+      } catch (_) {}
+      await deleteTempDir(temp);
+    });
+
+    test('persists style and background and restores on a new store', () async {
+      final first = MusicAppearanceStore(library: library);
+      addTearDown(first.dispose);
+      await first.load();
+      expect(first.loaded, isTrue);
+
+      const style = MusicLyricsStyle(
+        fontSize: MusicLyricFontSize.large,
+        baseColor: MusicLyricColor.pink,
+        highlightColor: MusicLyricColor.cyan,
+        karaokeGradient: false,
+      );
+      const background = MusicBackground(
+        kind: MusicBackgroundKind.preset,
+        presetId: 'ocean',
+      );
+      await first.setLyricsStyle(style);
+      await first.setBackground(background);
+
+      expect(library.lyricsStyleConfig(), style.toMap());
+      expect(library.playerBackgroundConfig(), background.toMap());
+      expect(library.changes.value, 0);
+
+      final second = MusicAppearanceStore(library: library);
+      addTearDown(second.dispose);
+      await second.load();
+      expect(second.loaded, isTrue);
+      expect(second.lyricsStyle.value, style);
+      expect(second.background.value, background);
+    });
+
+    test('importCustomBackground writes a real file and restores it', () async {
+      final appearance = MusicAppearanceStore(library: library);
+      addTearDown(appearance.dispose);
+      await appearance.load();
+      const bytes = <int>[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 7];
+      final changesBefore = library.changes.value;
+      final schemaBefore = Hive.box<dynamic>(
+        MusicLibraryStore.boxName,
+      ).get('meta:schemaVersion');
+
+      final path = await appearance.importCustomBackground(
+        bytes,
+        'My Photo.PNG',
+      );
+
+      expect(path, isNotNull);
+      expect(p.isAbsolute(path!), isTrue);
+      expect(p.dirname(path), p.join(temp.path, 'music', 'backgrounds'));
+      expect(p.basename(path), matches(RegExp(r'^bg_\d+_[0-9a-f]+\.png$')));
+      final file = File(path);
+      expect(file.existsSync(), isTrue);
+      expect(file.readAsBytesSync(), bytes);
+      final expected = MusicBackground(
+        kind: MusicBackgroundKind.custom,
+        customPath: path,
+      );
+      expect(appearance.background.value, expected);
+      expect(library.playerBackgroundConfig(), expected.toMap());
+      expect(library.changes.value, changesBefore);
+      expect(
+        Hive.box<dynamic>(MusicLibraryStore.boxName).get('meta:schemaVersion'),
+        schemaBefore,
+      );
+
+      final reloaded = MusicAppearanceStore(library: library);
+      addTearDown(reloaded.dispose);
+      await reloaded.load();
+      expect(reloaded.background.value, expected);
+    });
+
+    test(
+      'switching background deletes the previous custom image file',
+      () async {
+        final appearance = MusicAppearanceStore(library: library);
+        addTearDown(appearance.dispose);
+        await appearance.load();
+
+        final firstPath = await appearance.importCustomBackground(const <int>[
+          0x89,
+          0x50,
+          0x4E,
+          0x47,
+          1,
+        ], 'first.png');
+        expect(firstPath, isNotNull);
+        expect(File(firstPath!).existsSync(), isTrue);
+
+        const preset = MusicBackground(
+          kind: MusicBackgroundKind.preset,
+          presetId: 'dusk',
+        );
+        await appearance.setBackground(preset);
+        await _waitUntil(() => !File(firstPath).existsSync());
+        expect(File(firstPath).existsSync(), isFalse);
+        expect(appearance.background.value, preset);
+
+        final secondPath = await appearance.importCustomBackground(const <int>[
+          0x42,
+          0x4D,
+          1,
+          2,
+          3,
+        ], 'second.bmp');
+        expect(secondPath, isNotNull);
+        final thirdPath = await appearance.importCustomBackground(const <int>[
+          0x47,
+          0x49,
+          0x46,
+          0x38,
+          1,
+        ], 'third.gif');
+        expect(thirdPath, isNotNull);
+        await _waitUntil(() => !File(secondPath!).existsSync());
+        expect(File(secondPath!).existsSync(), isFalse);
+        expect(File(thirdPath!).existsSync(), isTrue);
+        expect(
+          appearance.background.value,
+          MusicBackground(
+            kind: MusicBackgroundKind.custom,
+            customPath: thirdPath,
+          ),
+        );
+      },
+    );
+
+    test(
+      'importCustomBackground returns null when saving the file fails',
+      () async {
+        final failingLibrary = MusicLibraryStore(
+          hive: Hive,
+          directoryResolver: () async =>
+              throw const FileSystemException('music directory missing'),
+        );
+        await failingLibrary.warmUp();
+        final appearance = MusicAppearanceStore(
+          library: failingLibrary,
+          initialBackground: const MusicBackground(presetId: 'dusk'),
+        );
+        addTearDown(appearance.dispose);
+
+        expect(
+          await appearance.importCustomBackground(<int>[1, 2, 3], 'a.jpg'),
+          isNull,
+        );
+        expect(
+          appearance.background.value,
+          const MusicBackground(presetId: 'dusk'),
+        );
+        expect(failingLibrary.playerBackgroundConfig(), isNull);
+      },
+    );
+  });
+}

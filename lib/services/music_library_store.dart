@@ -261,6 +261,8 @@ class MusicLibraryStore {
   static const _keyPrefix = 'track:';
   static const _stateKey = 'state:playback';
   static const _equalizerKey = 'state:equalizer';
+  static const _lyricsStyleKey = 'state:lyrics_style';
+  static const _playerBackgroundKey = 'state:player_background';
   static const _playlistPrefix = 'playlist:';
   static const _schemaVersionKey = 'meta:schemaVersion';
   static const _schemaVersion = 2;
@@ -268,6 +270,18 @@ class MusicLibraryStore {
   static const _directoryName = 'music';
   static const _coversDirectoryName = 'covers';
   static const _lyricsDirectoryName = 'lyrics';
+  static const _backgroundsDirectoryName = 'backgrounds';
+
+  /// 自定义播放背景图字节上限（8 MiB），与 `kMaxMusicBackgroundBytes` 一致。
+  static const _maxBackgroundBytes = 8 * 1024 * 1024;
+  static const Set<String> _backgroundExtensions = <String>{
+    'jpg',
+    'jpeg',
+    'png',
+    'webp',
+    'gif',
+    'bmp',
+  };
 
   /// 内嵌封面超过 5 MB 通常说明把整张扫描图或其他大图塞进了标签；
   /// 跳过保存以免应用私有目录被少量曲目迅速撑爆（正常专辑封面远小于此）。
@@ -1102,6 +1116,125 @@ class MusicLibraryStore {
       };
       await box.put(_equalizerKey, copy);
     });
+  }
+
+  /// 读取 `state:lyrics_style` 的原始配置 map（box 不可用/非 Map → null）。
+  /// 返回独立副本，调用方修改不会影响已存储记录。
+  Map<String, dynamic>? lyricsStyleConfig() => _readConfigMap(_lyricsStyleKey);
+
+  /// 经 `_serialize` 写 `state:lyrics_style`；box 不可用抛
+  /// `StateError('音乐库存储不可用')`，写失败原样抛出；不 bump [changes]。
+  Future<void> saveLyricsStyleConfig(Map<String, dynamic> config) =>
+      _saveConfigMap(_lyricsStyleKey, config);
+
+  /// 读取 `state:player_background` 的原始配置 map（box 不可用/非 Map →
+  /// null）。返回独立副本，调用方修改不会影响已存储记录。
+  Map<String, dynamic>? playerBackgroundConfig() =>
+      _readConfigMap(_playerBackgroundKey);
+
+  /// 经 `_serialize` 写 `state:player_background`；box 不可用抛
+  /// `StateError('音乐库存储不可用')`，写失败原样抛出；不 bump [changes]。
+  Future<void> savePlayerBackgroundConfig(Map<String, dynamic> config) =>
+      _saveConfigMap(_playerBackgroundKey, config);
+
+  Map<String, dynamic>? _readConfigMap(String key) {
+    final box = _box;
+    if (box == null || !box.isOpen) return null;
+    final raw = box.get(key);
+    if (raw is! Map) return null;
+    try {
+      final copy = <String, dynamic>{};
+      for (final entry in raw.entries) {
+        final entryKey = entry.key;
+        if (entryKey is! String) return null;
+        final value = entry.value;
+        copy[entryKey] = value is List ? List<Object?>.of(value) : value;
+      }
+      return copy;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _saveConfigMap(String key, Map<String, dynamic> config) {
+    return _serialize(() async {
+      final box = await _ready();
+      if (box == null) throw StateError('音乐库存储不可用');
+      final copy = <String, dynamic>{
+        for (final entry in config.entries)
+          entry.key: entry.value is List
+              ? List<Object?>.of(entry.value as List)
+              : entry.value,
+      };
+      await box.put(key, copy);
+    });
+  }
+
+  /// 把自定义播放背景图写入 `music/backgrounds/bg_<micros>_<rand>.<ext>`。
+  ///
+  /// [extension] 仅接受小写 `jpg`/`jpeg`/`png`/`webp`/`gif`/`bmp`，
+  /// [bytes] 长度须为 1..8 MiB，否则抛 [ArgumentError]。目录缺失时自动
+  /// 创建，写入操作经 `_serialize` 串行化；写失败时 best-effort 清理
+  /// 半成品文件后原样抛出；成功返回绝对路径。
+  Future<String?> saveBackgroundImage(List<int> bytes, String extension) async {
+    if (!_backgroundExtensions.contains(extension)) {
+      throw ArgumentError.value(extension, 'extension', '不支持的背景图扩展名');
+    }
+    if (bytes.isEmpty || bytes.length > _maxBackgroundBytes) {
+      throw ArgumentError.value(
+        bytes.length,
+        'bytes',
+        '背景图大小须为 1..$_maxBackgroundBytes 字节',
+      );
+    }
+    return _serialize(() async {
+      final musicDirectory = await _resolveMusicDirectory();
+      final backgrounds = Directory(
+        p.join(musicDirectory.path, _backgroundsDirectoryName),
+      );
+      if (!await backgrounds.exists()) {
+        await backgrounds.create(recursive: true);
+      }
+      final stamp =
+          '${DateTime.now().microsecondsSinceEpoch}_'
+          '${_random.nextInt(1 << 20).toRadixString(16)}';
+      final file = File(p.join(backgrounds.path, 'bg_$stamp.$extension'));
+      try {
+        await file.writeAsBytes(bytes, flush: true);
+      } catch (_) {
+        try {
+          if (await file.exists()) await file.delete();
+        } catch (_) {
+          // best-effort：清理半成品失败不掩盖原始错误。
+        }
+        rethrow;
+      }
+      return p.isAbsolute(file.path) ? file.path : file.absolute.path;
+    });
+  }
+
+  /// best-effort 删除自定义背景图文件，永不抛出。
+  ///
+  /// 仅接受位于 `music/backgrounds` 之下且 basename 以 `bg_` 开头的绝对
+  /// 路径；返回是否实际删除了文件。
+  Future<bool> deleteBackgroundImage(String path) async {
+    try {
+      if (path.isEmpty || !p.isAbsolute(path)) return false;
+      if (!p.basename(path).startsWith('bg_')) return false;
+      final musicDirectory = await _musicDirectory();
+      final backgroundsRoot = p.join(
+        musicDirectory.path,
+        _backgroundsDirectoryName,
+      );
+      if (!_isWithinDirectory(backgroundsRoot, path)) return false;
+      final file = File(path);
+      if (!await file.exists()) return false;
+      await file.delete();
+      return true;
+    } catch (error) {
+      AppLog.w('music', '删除背景图失败 $path: $error');
+      return false;
+    }
   }
 
   static String _validatePlaylistName(String name) {

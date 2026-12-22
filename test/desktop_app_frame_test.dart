@@ -160,7 +160,9 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('music destination is the fifth desktop nav tab', (tester) async {
+  testWidgets('music destination is the fourth desktop nav tab', (
+    tester,
+  ) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.windows;
     try {
       await tester.binding.setSurfaceSize(const Size(1280, 800));
@@ -168,13 +170,23 @@ void main() {
         const MaterialApp(home: DesktopAppFrame(child: SizedBox.expand())),
       );
       await tester.pumpAndSettle();
-      final music = find.byKey(const ValueKey('desktop-nav-tab-4'));
+      final music = find.byKey(const ValueKey('desktop-nav-tab-3'));
       expect(music, findsOneWidget);
       expect(
         find.descendant(of: music, matching: find.text('音乐')),
         findsOneWidget,
       );
+      final mine = find.byKey(const ValueKey('desktop-nav-tab-4'));
+      expect(mine, findsOneWidget);
+      expect(
+        find.descendant(of: mine, matching: find.text('我的')),
+        findsOneWidget,
+      );
+      expect(tester.getCenter(music).dy, lessThan(tester.getCenter(mine).dy));
       await tester.tap(music);
+      await tester.pumpAndSettle();
+      expect(desktopTab.value, 3);
+      await tester.tap(mine);
       await tester.pumpAndSettle();
       expect(desktopTab.value, 4);
       await tester.pumpWidget(const SizedBox.shrink());
