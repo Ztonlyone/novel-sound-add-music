@@ -10,11 +10,13 @@ import 'package:hive_ce/hive.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
+import 'package:fqapp/pages/music_equalizer_sheet.dart';
 import 'package:fqapp/pages/music_library_page.dart';
 import 'package:fqapp/pages/music_lyrics_sheet.dart';
 import 'package:fqapp/pages/music_playlist_page.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/app_theme_style.dart';
+import 'package:fqapp/services/music_audio_fx.dart';
 import 'package:fqapp/services/music_library_store.dart';
 import 'package:fqapp/services/music_lyrics.dart';
 import 'package:fqapp/services/music_lyrics_store.dart';
@@ -541,6 +543,153 @@ class _FakeLyricsStore implements MusicLyricsStore {
   }
 }
 
+/// In-memory [MusicAudioFx] double; never touches real channels or Hive.
+class _FakeAudioFx implements MusicAudioFx {
+  _FakeAudioFx({
+    EqualizerState initial = const EqualizerState(available: false),
+  }) : state = ValueNotifier<EqualizerState>(initial);
+
+  @override
+  final ValueNotifier<EqualizerState> state;
+
+  EqualizerState loadResult = const EqualizerState(available: false);
+  Object? loadError;
+  Completer<void>? loadGate;
+  int loadCalls = 0;
+
+  final List<String> applyPresetCalls = <String>[];
+  final List<({int index, int levelMb})> setBandLevelCalls =
+      <({int index, int levelMb})>[];
+  final List<bool> setEnabledCalls = <bool>[];
+  int resetCalls = 0;
+  int attachSessionCalls = 0;
+  int detachCalls = 0;
+  bool disposed = false;
+
+  @override
+  Future<EqualizerState> load() async {
+    loadCalls++;
+    final gate = loadGate;
+    if (gate != null) await gate.future;
+    final error = loadError;
+    if (error != null) throw error;
+    state.value = loadResult;
+    return state.value;
+  }
+
+  /// 按频段位置对齐的当前增益：长度匹配用原列表，否则按预设补齐。
+  List<int> _currentLevels(EqualizerState current) {
+    if (current.bands.isEmpty) return const <int>[];
+    if (current.config.levelsMb.length == current.bands.length) {
+      return List<int>.of(current.config.levelsMb);
+    }
+    if (current.config.presetId == 'custom') {
+      return List<int>.filled(current.bands.length, 0);
+    }
+    final fill = current.config.presetId == 'flat' ? 0 : 300;
+    return List<int>.filled(current.bands.length, fill);
+  }
+
+  void _publish(EqualizerState next) {
+    state.value = next;
+    // 真实服务会持久化并让后续 load 返回当前配置；fake 同步镜像该语义。
+    loadResult = next;
+  }
+
+  @override
+  Future<EqualizerState> applyPreset(String presetId) async {
+    applyPresetCalls.add(presetId);
+    final current = state.value;
+    final List<int> levels;
+    if (presetId == 'flat') {
+      levels = List<int>.filled(current.bands.length, 0);
+    } else if (presetId == 'custom') {
+      levels = _currentLevels(current);
+    } else {
+      levels = List<int>.filled(current.bands.length, 300);
+    }
+    _publish(
+      current.copyWith(
+        config: EqualizerConfig(
+          enabled: true,
+          presetId: presetId,
+          levelsMb: levels,
+        ),
+      ),
+    );
+    return state.value;
+  }
+
+  @override
+  Future<EqualizerState> setBandLevel(int bandIndex, int levelMb) async {
+    setBandLevelCalls.add((index: bandIndex, levelMb: levelMb));
+    final current = state.value;
+    if (bandIndex < 0 || bandIndex >= current.bands.length) return current;
+    final band = current.bands[bandIndex];
+    final clamped = levelMb.clamp(band.minMb, band.maxMb).toInt();
+    final levels = _currentLevels(current);
+    levels[bandIndex] = clamped;
+    _publish(
+      current.copyWith(
+        config: EqualizerConfig(
+          enabled: current.config.enabled,
+          presetId: 'custom',
+          levelsMb: levels,
+        ),
+      ),
+    );
+    return state.value;
+  }
+
+  @override
+  Future<EqualizerState> setEnabled(bool enabled) async {
+    setEnabledCalls.add(enabled);
+    final current = state.value;
+    _publish(
+      current.copyWith(
+        config: EqualizerConfig(
+          enabled: enabled,
+          presetId: current.config.presetId,
+          levelsMb: _currentLevels(current),
+        ),
+      ),
+    );
+    return state.value;
+  }
+
+  @override
+  Future<EqualizerState> reset() async {
+    resetCalls++;
+    final current = state.value;
+    _publish(
+      current.copyWith(
+        config: EqualizerConfig(
+          enabled: false,
+          presetId: 'flat',
+          levelsMb: List<int>.filled(current.bands.length, 0),
+        ),
+      ),
+    );
+    return state.value;
+  }
+
+  @override
+  Future<void> attachSession() async {
+    attachSessionCalls++;
+  }
+
+  @override
+  Future<void> detach() async {
+    detachCalls++;
+  }
+
+  @override
+  void dispose() {
+    disposed = true;
+    state.dispose();
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -623,6 +772,7 @@ void main() {
     MusicLibraryStore? customStore,
     _FakePicker? customPicker,
     MusicLyricsStore? lyricsStore,
+    MusicAudioFx? audioFx,
     double textScale = 1.0,
   }) async {
     final page = MusicLibraryPage(
@@ -630,6 +780,7 @@ void main() {
       store: customStore ?? store,
       player: player ?? MusicPlayer.forTesting(),
       lyricsStore: lyricsStore,
+      audioFx: audioFx,
     );
     final home = textScale == 1.0
         ? page
@@ -2469,6 +2620,275 @@ void main() {
       expect(
         find.byKey(const ValueKey('music-playlist-create-dialog')),
         findsNothing,
+      );
+      expect(tester.takeException(), isNull);
+      await unmountPage(tester);
+    });
+  });
+
+  group('均衡器入口（§3.1）', () {
+    testWidgets('AppBar 均衡器按钮在导入前，点击模态打开面板并显示不可用态，可关闭', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(320, 640));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final fx = _FakeAudioFx();
+      store = _FakeStore(
+        tracks: [
+          trackFromMap(
+            trackMap(
+              id: 'eq1',
+              title: '均衡曲',
+              filePath: audioFile('eq1.mp3').path,
+              addedAt: 1,
+              durationMs: 60000,
+            ),
+          ),
+        ],
+      );
+      await mountPage(tester, audioFx: fx);
+
+      final open = find.byKey(const ValueKey('music-eq-open'));
+      expect(open, findsOneWidget);
+      final button = tester.widget<IconButton>(open);
+      expect(button.tooltip, '均衡器');
+      expect((button.icon as Icon).icon, LucideIcons.sliders_horizontal);
+      expect(button.onPressed, isNotNull);
+      expect(
+        tester.getTopLeft(open).dx,
+        lessThan(
+          tester.getTopLeft(find.byKey(const ValueKey('music-import'))).dx,
+        ),
+      );
+      expect(find.byKey(const ValueKey('music-track-eq1')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      await tester.tap(open);
+      await tester.pumpAndSettle();
+      expect(find.byType(MusicEqualizerSheet), findsOneWidget);
+      expect(find.byKey(const ValueKey('music-eq-sheet')), findsOneWidget);
+      expect(fx.loadCalls, 1);
+      expect(
+        find.byKey(const ValueKey('music-eq-unavailable')),
+        findsOneWidget,
+      );
+      expect(find.text('当前设备不支持均衡器'), findsOneWidget);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(find.byKey(const ValueKey('music-eq-enable')), findsNothing);
+      expect(tester.takeException(), isNull);
+
+      await tester.tap(find.byKey(const ValueKey('music-eq-close')));
+      await tester.pumpAndSettle();
+      expect(find.byType(MusicEqualizerSheet), findsNothing);
+      expect(find.byType(MusicLibraryPage), findsOneWidget);
+      expect(find.byKey(const ValueKey('music-eq-open')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await unmountPage(tester);
+    });
+
+    testWidgets('面板加载后显示可用态控件并转发开关/预设，关闭后可再次打开', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final gate = Completer<void>();
+      const bands = <EqualizerBand>[
+        EqualizerBand(index: 0, centerHz: 60, minMb: -1200, maxMb: 1200),
+        EqualizerBand(index: 1, centerHz: 230, minMb: -1200, maxMb: 1200),
+      ];
+      final fx = _FakeAudioFx()
+        ..loadGate = gate
+        ..loadResult = const EqualizerState(
+          available: true,
+          bands: bands,
+          config: EqualizerConfig(
+            enabled: false,
+            presetId: 'flat',
+            levelsMb: <int>[0, 0],
+          ),
+        );
+      store = _FakeStore(
+        tracks: [
+          trackFromMap(
+            trackMap(
+              id: 'eq2',
+              title: '均衡曲二',
+              filePath: audioFile('eq2.mp3').path,
+              addedAt: 1,
+              durationMs: 60000,
+            ),
+          ),
+        ],
+      );
+      await mountPage(tester, audioFx: fx);
+      await tester.tap(find.byKey(const ValueKey('music-eq-open')));
+      await tester.pumpAndSettle();
+
+      // 加载态：静态文案、无进度圈。
+      expect(find.byType(MusicEqualizerSheet), findsOneWidget);
+      expect(find.text('加载中…'), findsOneWidget);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(fx.loadCalls, 1);
+
+      gate.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('加载中…'), findsNothing);
+      expect(find.byKey(const ValueKey('music-eq-unavailable')), findsNothing);
+      final enable = find.byKey(const ValueKey('music-eq-enable'));
+      expect(enable, findsOneWidget);
+      expect(tester.widget<Switch>(enable).value, isFalse);
+      expect(find.byType(Slider), findsNWidgets(2));
+      expect(find.text('60 Hz'), findsOneWidget);
+      expect(find.text('230 Hz'), findsOneWidget);
+
+      await tester.tap(enable);
+      await tester.pumpAndSettle();
+      expect(fx.setEnabledCalls, <bool>[true]);
+      expect(tester.widget<Switch>(enable).value, isTrue);
+
+      await tester.tap(find.byKey(const ValueKey('music-eq-preset-rock')));
+      await tester.pumpAndSettle();
+      expect(fx.applyPresetCalls, <String>['rock']);
+      expect(fx.setBandLevelCalls, isEmpty);
+      expect(fx.resetCalls, 0);
+
+      await tester.tap(find.byKey(const ValueKey('music-eq-close')));
+      await tester.pumpAndSettle();
+      expect(find.byType(MusicEqualizerSheet), findsNothing);
+      expect(find.byKey(const ValueKey('music-import')), findsOneWidget);
+      expect(find.byKey(const ValueKey('music-track-eq2')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      // 再次打开复用注入的 audioFx，重新加载并保持当前状态。
+      await tester.tap(find.byKey(const ValueKey('music-eq-open')));
+      await tester.pumpAndSettle();
+      expect(fx.loadCalls, 2);
+      expect(find.byType(MusicEqualizerSheet), findsOneWidget);
+      expect(
+        tester
+            .widget<Switch>(find.byKey(const ValueKey('music-eq-enable')))
+            .value,
+        isTrue,
+      );
+      expect(tester.takeException(), isNull);
+      await unmountPage(tester);
+    });
+
+    testWidgets('均衡器 load 异常时面板降级为不可用态且页面不崩溃', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final fx = _FakeAudioFx()..loadError = StateError('boom');
+      store = _FakeStore(
+        tracks: [
+          trackFromMap(
+            trackMap(
+              id: 'eq3',
+              title: '均衡曲三',
+              filePath: audioFile('eq3.mp3').path,
+              addedAt: 1,
+              durationMs: 60000,
+            ),
+          ),
+        ],
+      );
+      await mountPage(tester, audioFx: fx);
+      await tester.tap(find.byKey(const ValueKey('music-eq-open')));
+      await tester.pumpAndSettle();
+      expect(find.byType(MusicEqualizerSheet), findsOneWidget);
+      expect(find.text('加载中…'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('music-eq-unavailable')),
+        findsOneWidget,
+      );
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(tester.takeException(), isNull);
+
+      await tester.tap(find.byKey(const ValueKey('music-eq-close')));
+      await tester.pumpAndSettle();
+      expect(find.byType(MusicEqualizerSheet), findsNothing);
+      expect(tester.takeException(), isNull);
+      await unmountPage(tester);
+    });
+
+    testWidgets('面板滑块与重置同步 fake 的 state/loadResult，关闭后重新打开保持', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      const bands = <EqualizerBand>[
+        EqualizerBand(index: 0, centerHz: 60, minMb: -1200, maxMb: 1200),
+        EqualizerBand(index: 1, centerHz: 230, minMb: -1200, maxMb: 1200),
+      ];
+      final fx = _FakeAudioFx()
+        ..loadResult = const EqualizerState(
+          available: true,
+          bands: bands,
+          config: EqualizerConfig(
+            enabled: false,
+            presetId: 'flat',
+            levelsMb: <int>[0, 0],
+          ),
+        );
+      store = _FakeStore(
+        tracks: [
+          trackFromMap(
+            trackMap(
+              id: 'eq4',
+              title: '均衡曲四',
+              filePath: audioFile('eq4.mp3').path,
+              addedAt: 1,
+              durationMs: 60000,
+            ),
+          ),
+        ],
+      );
+      await mountPage(tester, audioFx: fx);
+      await tester.tap(find.byKey(const ValueKey('music-eq-open')));
+      await tester.pumpAndSettle();
+      expect(find.byType(MusicEqualizerSheet), findsOneWidget);
+
+      // 拖动 band0 松手：fake 更新 state/loadResult 并切 custom。
+      tester
+          .widget<Slider>(find.byKey(const ValueKey('music-eq-band-0')))
+          .onChangeEnd!(2.0);
+      await tester.pumpAndSettle();
+      expect(fx.setBandLevelCalls, <({int index, int levelMb})>[
+        (index: 0, levelMb: 200),
+      ]);
+      expect(fx.state.value.config.presetId, 'custom');
+      expect(fx.state.value.config.levelsMb, <int>[200, 0]);
+      expect(fx.loadResult.config.levelsMb, <int>[200, 0]);
+      expect(
+        tester
+            .widget<Slider>(find.byKey(const ValueKey('music-eq-band-0')))
+            .value,
+        2.0,
+      );
+
+      // 重置：平直、禁用并镜像到 loadResult。
+      final reset = find.byKey(const ValueKey('music-eq-reset'));
+      await tester.ensureVisible(reset);
+      await tester.pumpAndSettle();
+      await tester.tap(reset);
+      await tester.pumpAndSettle();
+      expect(fx.resetCalls, 1);
+      expect(fx.state.value.config.enabled, isFalse);
+      expect(fx.state.value.config.presetId, 'flat');
+      expect(fx.state.value.config.levelsMb, <int>[0, 0]);
+      expect(fx.loadResult.config.enabled, isFalse);
+      expect(fx.loadResult.config.presetId, 'flat');
+      expect(fx.loadResult.config.levelsMb, <int>[0, 0]);
+
+      await tester.tap(find.byKey(const ValueKey('music-eq-close')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('music-eq-open')));
+      await tester.pumpAndSettle();
+      expect(fx.loadCalls, 2);
+      expect(
+        tester
+            .widget<Switch>(find.byKey(const ValueKey('music-eq-enable')))
+            .value,
+        isFalse,
+      );
+      expect(
+        tester
+            .widget<Slider>(find.byKey(const ValueKey('music-eq-band-0')))
+            .value,
+        0.0,
       );
       expect(tester.takeException(), isNull);
       await unmountPage(tester);

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import 'app_log.dart';
+import 'music_audio_fx.dart';
 import 'music_library_store.dart';
 import 'native_player.dart';
 
@@ -257,7 +258,7 @@ class MusicPlayer extends ChangeNotifier {
     await _releasePlayer();
     if (generation != _generation) return;
 
-    final player = NativePlayer(audioOnly: true);
+    final player = NativePlayer(audioOnly: true, musicFx: true);
     _player = player;
     _bind(player, generation);
     try {
@@ -267,6 +268,7 @@ class MusicPlayer extends ChangeNotifier {
         startMs: startMs > 0 ? startMs : null,
       );
       if (generation != _generation) return;
+      unawaited(MusicAudioFx.instance.attachSession());
       await player.play();
       if (generation != _generation) return;
       _error = null;
@@ -520,6 +522,11 @@ class MusicPlayer extends ChangeNotifier {
       } catch (error) {
         AppLog.w('music', '释放播放器失败: $error');
       }
+    }
+    try {
+      await MusicAudioFx.instance.detach();
+    } catch (error) {
+      AppLog.w('music', '释放均衡器失败: $error');
     }
   }
 }

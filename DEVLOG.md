@@ -5,6 +5,50 @@
 
 ---
 
+## 2026-12-22（夜·EQ）均衡器 MVP（计划 §4 P4.1–P4.5）：原生 Equalizer 会话 + Dart 服务/持久化 + 面板
+
+### 结论 / 决策
+
+- **P4.1 可用性 spike 实测结论**：Android 16（API 36）模拟器 `music_verify2` 上 `android.media.audiofx.Equalizer` **可用**——`probe available=true`，**5 频段 60 / 230 / 910 / 3600 / 14000 Hz**，增益档位实测 50%→0 dB、100%→+12 dB（±12 dB，0.5 dB 步进/48 档）；播放中启用后 `dumpsys media.audio_flinger` 出现 `1 Effect Chains`（`Equalizer`，implementor `NXP Software Ltd.`，session 随播放器变化 89→97→113）；重置禁用后链保留但 `Enabled=n`，换歌/释放后归 0。模拟器无真实音频输出（`-no-audio`），**主观听感未验证**（真机听感待用户；无音效 HAL 设备降级路径由通道 mock 单测覆盖）。
+- **方案 A 落地**：`android.media.audiofx.Equalizer(0, sessionId)` 挂到 ExoPlayer 会话，不改 `buildPlayer` 解码/变速链、不改 AndroidManifest（无新权限；session>0 不需要 `MODIFY_AUDIO_SETTINGS`，仅全局 session 0 需要，若个别 ROM 强制拒绝则 probe/apply 失败安全降级 `available:false`）。Media3 1.4.1 无 `AudioOffloadPreferences` 类、默认不启用 offload；`ExoPlayerImpl` 构造期已生成正数 `audioSessionId` 并经 `DefaultAudioSink` 传给 `AudioTrack`（API 24–36 生效），`ensureSessionId` 正常路径直接复用，仅在 `<=0` fallback 生成并 `setAudioSessionId`（失败返回 0，不记录未生效会话）。
+- **EQ 会话仅限音乐播放器**（审查确认的跨功能风险修复）：`NativePlayerPlugin.create` 读 `musicFx` 参数，`PlayerBuildOptions.musicFx` 默认 false，仅 `options.audioOnly && options.musicFx` 才 `ensureSessionId`/`onPlayerCreated`；`NativePlayer` 新增可选 `musicFx`（默认 false 不下发 key），`MusicPlayer._load` 传 `NativePlayer(audioOnly: true, musicFx: true)`。听书/朗读/悬浮胶囊等 `audioOnly` 播放器不再抢占/清空音乐 EQ 会话；`music_player_test` 覆盖启用 EQ 后 `create→apply`、切歌 `dispose→release→create→apply`、失败路径（`create`/`play` 失败无泄漏）、禁用零通道调用。
+- **原生插件**：新 `MusicAudioFxPlugin.kt`（~600 行，通道 `fqapp/music_audio_fx`）：`probe`（`{available, bands:[{index, centerHz(Hz double), minMb, maxMb}]}`，无活动会话时用 `AudioManager.generateAudioSessionId()` 临时会话探测后释放；不可用/异常返回 `available=false,bands=[]`）、`apply`（可选 `sessionId`，有活动会话则创建/复用 `Equalizer(0,session)`、按 band 逐项 clamp `setBandLevel`、`setEnabled`、返回是否可用/接受）、`setEnabled`、`release`；`MusicAudioFxController` 维护 `activeSessionId`/Equalizer 生命周期（`onPlayerCreated/onPlayerReleased/onEngineDetached`，`@Synchronized`，异常只记日志 `MusicAudioFx` Tag，不崩溃）；`NativePlayerPlugin` 创建/释放钩子与 `MainActivity` 注册一行。既有 Android JVM 单测未改（`audioOnly` 默认 false 不进入钩子）。
+- **Dart 服务**：新 `lib/services/music_audio_fx.dart`：`EqualizerBand/EqualizerConfig/EqualizerState/EqualizerPreset`；预设 `flat/pop/rock/classical/vocal/bass/custom`（10 锚点 31..16000 Hz，±12 dB 内；`levelsFor` 按实际 band `centerHz` 分段线性插值→mB→clamp）；`MusicAudioFx`（`state` ValueNotifier、`load/applyPreset/setBandLevel/setEnabled/reset/attachSession/detach/dispose`；全方法永不抛、通道 `MissingPluginException`/`PlatformException`/存储失败降级；**写操作经 `_enqueue` 串行**基于最新配置 apply→persist→state；`load` 等长 levels 也 clamp 并回写；probe band index 严格要求非负整数且连续（`bands[i].index == i`）；`dispose` 幂等+在途保护；`attachSession/detach` 用 epoch 防竞态；配置首次加载失败不锁定、可重试；禁用配置下零通道调用）；持久化 `MusicLibraryStore.equalizerConfig()/saveEqualizerConfig()` 写同箱 `state:equalizer`（`_serialize`、不 bump `changes`、不触碰 schema/曲目/歌单/播放态）；`MusicPlayer._load` create 成功后、play 前 `unawaited(attachSession())`，`_releasePlayer` 末尾 `await detach()`。
+- **UI**：新 `lib/pages/music_equalizer_sheet.dart`（底部卡片 `maxWidth 640`/`maxHeight min(0.85h,720)`、把手/标题「均衡器」/关闭、加载静态文案无 spinner、不可用态 `当前设备不支持均衡器`；可用态：`启用均衡器` Switch + 7 个预设 ChoiceChip 横向滚动 + 每频段频率 `{hz} Hz`/当前 `{db} dB` + Slider（±12 dB 裁剪到 band 范围、0.5 dB 档、`label: hz` + `semanticFormatterCallback` 输出 dB、`MergeSemantics` 开关语义）+ 重置；每频段独立 pending/timer（120ms 防抖，`onChangeEnd` 立即 flush 且同值去重，generation 防旧回调清预览，预设/重置取消防抖并清预览）；e-ink 显式高对比（Switch 关=白轨黑描边黑滑块/开=黑轨白滑块；Slider active 黑/inactive 灰 `#BDBDBD`）；`_formatDb` 规范 `-0`→`0`；`-1..-4 mB` 不再显示 `-0 dB`）。`MusicLibraryPage` 可选注入 `MusicAudioFx? audioFx`，AppBar 导入按钮左侧新增 `IconButton(key: 'music-eq-open', tooltip: 均衡器, icon: LucideIcons.sliders_horizontal)` → `showModalBottomSheet` 打开面板，不改变导入/播放/歌词/歌单/分段行为。
+- **l10n**：15 个新 key（`musicEqualizerTitle/Enable/Unavailable/Loading/Reset/Close/PresetFlat,Pop,Rock,Classical,Vocal,Bass,Custom/BandHz(hz)/Db(value)`），三份 ARB 共 **113 message keys** 一致+手写映射/getter 同步。
+- **对抗审查（4 个只读子代理：原生 / Dart 服务 / UI / 契约）确认问题全部修复并补测**：原生 `ensureSessionId` 失败返回 0 + `musicFx` 限定音乐播放器（修复听书等抢占/清空音乐 EQ 会话）；Dart 等长 levels clamp/回写、probe 非连续 index 防御、dispose 幂等与在途保护、attach/detach epoch、配置加载失败重试+去重、并发写串行队列、`music_player_test` 启用/失败路径 3 项新测；UI 墨水屏可辨识度、Switch/Slider 无障碍语义、停顿后松手重复提交、按频段预览/并发竞态、`-0 dB`、fake 对齐 + 11 新测；工作区 4 个新 Dart 文件已确认 LF、空 `android/.kotlin/` 已清理。权限核实：session>0 不需要 `MODIFY_AUDIO_SETTINGS`，Manifest 未改。
+- 已知限制/观察（非阻塞）：无频谱可视化（§4.6 二期未排）；固定 10 段不可行，频段数以设备 `Equalizer.getNumberOfBands()` 为准、预设插值；主观听感未在无音频模拟器验证；真机/OEM 频段数、增益范围与 session 行为有差异（不支持的设备显示不可用态，不崩溃）；自定义 chip 选中后位于横向滚动行末尾（不自动滚动）；`adb input swipe` 合成事件间隔稀疏会触发防抖多次 apply（真实手指 ~8–16ms 正常合并为一次）；probe/apply 原生日志目前只打印频段数量与 levels 数量（未打印各频段频率/增益明细，可后续补）；无每曲目 EQ / iOS/桌面 EQ。
+
+### 完成
+
+1. 原生：新 `android/app/src/main/kotlin/com/fqapp/fqapp/MusicAudioFxPlugin.kt`；`NativePlayerPlugin.kt`（`PlayerInstance.audioFxSessionId`、`musicFx` 参数/`PlayerBuildOptions.musicFx`、createPlayer/disposePlayer/onDetachedFromEngine 钩子）；`MainActivity.kt` 注册 `MusicAudioFxPlugin()`；`lib/services/native_player.dart`（`musicFx` 参数/`'musicFx': true` 下发）；`lib/services/music_player.dart`（`musicFx: true` + attach/detach 钩子）。
+2. Dart 服务：新 `lib/services/music_audio_fx.dart`；`lib/services/music_library_store.dart` 的 `state:equalizer` 读写。
+3. UI：新 `lib/pages/music_equalizer_sheet.dart`；`lib/pages/music_library_page.dart` 注入 + AppBar `music-eq-open` + `_openEqualizer`。
+4. l10n：三份 ARB + `app_localizations.dart` 新增 15 key（共 113 message keys）。
+5. 测试：新 `test/music_audio_fx_test.dart`（**77** 项）、新 `test/music_equalizer_sheet_test.dart`（**31** 项）；`test/music_library_store_test.dart` 78→**82**；`test/music_library_page_test.dart` 30→**34**；`test/music_player_test.dart` 13→**16**；`test/native_player_test.dart` 34→**36**；`test/music_lyrics_store_test.dart` 替身补 `equalizerConfig/saveEqualizerConfig` 最小桩。
+6. CI：`.github/workflows/music-verify.yml` 清单 21→23 文件（加 `music_audio_fx_test.dart`、`music_equalizer_sheet_test.dart`）。
+7. 文档：`../后续功能详细计划-2026-12-22.md` EQ 状态更新；`../交接文档-2026-12-22-EQ.md` 新建；`D:/flutter-install/verify/RUNBOOK.md` 追加 §14；工作区无 `android/.kotlin` 残留。
+
+### 验证结果
+
+- `flutter analyze --no-pub`：No issues found；14 个改动/新增 Dart 文件 `dart format --output=none --set-exit-if-changed` 0 changed；`git diff --check` 干净；新增 Dart 文件 LF。
+- 合并 23 个测试文件 **570 项全过**（61s；audio_fx 77、equalizer_sheet 31、library page 34、library_store 82、player 16、native_player 36、lyrics_store 30、lyrics_sheet 29、picker 61、playlist_page 23、metadata_fixtures 11、app l10n 6 等）。
+- APK（本地镜像 env，Kotlin 编译通过）：
+  - 首轮验证包 `eq-20261222`：普通包 108,890,021 B sha1 `0cdd81168764d3b2d2f461c0fe40c2a1905385e1`；共存包 108,889,809 B sha1 `34cfa30892bf950f6ecb8663df4958c179d9b780`。
+  - 最终修复包 `eq2-20261222`：普通包 `D:/flutter-install/apk/novel-sound-music-debug-arm64-1.0.207-eq2-20261222.apk`（108,891,697 B，sha1 `8bdb9f6b7a77a9544eb210dee3dab3ae07fca8b6`）；共存包 `D:/flutter-install/apk/novel-sound-music-coexist-debug-arm64-1.0.207-eq2-20261222.apk`（108,891,701 B，sha1 `b1642bb3e759a7b0a64f3563f380fb4c740d1a18`）。
+- 模拟器实机首轮（`eq` 包，19:05–19:21，证据 `D:/flutter-install/verify/{shots,dumps}/eq_*`，7/7 PASS）：安装成功旧数据 13 音频/4 lrc/歌单 0/1/0 保留；面板 5 频段 60/230/910/3600/14000 Hz；播放中启用 → flinger `1 Effect Chains`（`Equalizer` NXP session 89）；「摇滚」→ +5.1/+0.5/+0.6/+4.6/+5.3 dB；拖 60Hz 滑块 → +4 dB 切「自定义」单次 apply；重置 → disabled/平直；`dispatch next` → session 89 release→97 create+apply、flinger 会话切换；`force-stop` 重启 → 配置保留、点播自动 apply session 113；重置后播放/切歌不再建 Equalizer（flinger 0 chains），歌词面板/歌单计数回归正常；共存包安装/启动/面板可用/两包并存；无 FATAL/ANR/E flutter/overflow/Unhandled、app.log `[E]` 0。
+- 模拟器实机二轮（`eq2` 修复包定向复验，（19:32–19:42，证据前缀 `eq2_*`）全部 PASS：安装成功旧数据保留；播放中面板 `probe` 可用 5 频段（Switch 语义 `启用均衡器`、Slider 语义 `0 dB, 60 Hz`/`+5 dB, 60 Hz`）→ 启用后 session 225 `apply accepted`、flinger `1 Effect Chains`（Equalizer NXP `Enabled=y`）；摇滚 +5.1/+0.5/+0.6/+4.6/+5.3 dB；拖 60Hz → +2.5 dB、`自定义` selected、合成稀疏 swipe 2 次 apply（真实触摸合并一次）；重置 disabled/平直；换歌 session 225→233 自动重挂、停用后 0 chains；强杀重启配置保留、点播 session 297 自动 apply & flinger 链；重置后回归歌词面板 9 行/歌单计数正常；共存包 eq2 安装/启动/面板可用/两包并存/普通包正常；logcat crash 0、无 FATAL/ANR/E flutter/overflow/Unhandled、app.log 5020 行 `[E]` 0/exception 0、meminfo Native Heap 29,092 KB、TOTAL PSS 799,964 KB。无功能性 bug）。
+
+### 遗留 / 注意
+
+- 频谱可视化二期（计划 §4.6，方案 D 自写 AudioProcessor+FFT 或方案 C `Visualizer`+权限）未做，待用户确认再排。
+- 主观听感需真机/有音频输出环境验证（模拟器无音频后端）；真机差异（频段数/增益范围/个别 ROM 权限策略）会自然走不可用/按实际 band 适配路径。
+- 计划 §4 其余非目标不变（无固定 10 段、无 iOS/桌面 EQ、无每曲目 EQ、无 `RECORD_AUDIO`、无 ReplayGain/环绕/前置放大）。
+- 可选后续：原生 probe/apply 日志补各频段频率/增益明细；自定义 chip 选中自动滚入视口；真机验证 `eq2` 共存包（`com.fqapp.fqapp.mod`）。
+- 二轮实机观察：`MergeSemantics` 合并后 Switch 语义节点 bounds 为整行，点行文本处不切换（需点右侧开关本体，功能正常）；Slider 语义值按 0.5 dB 档位量化（可见 +5.1 dB → 读屏 +5 dB）；非音乐 `audioOnly` 播放器不抢占 EQ 的反面路径由单测/代码门控覆盖，未在设备上触发（无听书播放场景）；模拟器已在收尾时关闭（`adb devices` 为空），AVD 内保留 eq2 普通包（13 首/4 `.lrc`/歌单 0/1/0）与共存包（stopped）。
+
+---
+
 ## 2026-12-22（深夜）歌单 / 收藏：schema 迁移 + 曲库页分段/收藏 + 歌单详情页
 
 ### 结论 / 决策

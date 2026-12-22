@@ -7,12 +7,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:path/path.dart' as p;
 
+import 'package:fqapp/services/music_audio_fx.dart';
 import 'package:fqapp/services/music_library_store.dart';
 import 'package:fqapp/services/music_player.dart';
 import 'package:fqapp/services/native_player.dart';
 import 'package:fqapp/services/platform_channel.dart';
 
 const _nativeChannel = 'fqapp/native_player';
+const _audioFxChannel = 'fqapp/music_audio_fx';
 const _eventsChannel = 'fqapp/native_player/events';
 
 /// Native player ids must be unique for the whole test file: `NativePlayer`
@@ -575,6 +577,138 @@ void main() {
       expect(state?.queueIds, isEmpty);
     },
   );
+
+  test(
+    'disabled equalizer performs no audio fx channel calls during playback',
+    () async {
+      await MusicAudioFx.instance.detach();
+      await MusicAudioFx.instance.reset();
+      host.calls.clear();
+      final player = MusicPlayer.forTesting();
+      final track = _track(temp, 'eq-off', durationMs: 30000);
+      await player.playQueue([track], 0);
+      await _settle();
+
+      expect(player.playing, isTrue);
+      expect(host.callsOf('probe'), isEmpty);
+      expect(host.callsOf('apply'), isEmpty);
+      expect(host.callsOf('release'), isEmpty);
+
+      await player.stop();
+      await _settle();
+      expect(host.callsOf('apply'), isEmpty);
+      expect(host.callsOf('release'), isEmpty);
+    },
+  );
+
+  test(
+    'enabled equalizer applies after create and releases on switch and stop',
+    () async {
+      await MusicAudioFx.instance.detach();
+      await MusicAudioFx.instance.applyPreset('rock');
+      host.calls.clear();
+      final player = MusicPlayer.forTesting();
+      final t0 = _track(temp, 'eq0', durationMs: 60000, addedAt: 1);
+      final t1 = _track(temp, 'eq1', durationMs: 60000, addedAt: 2);
+
+      await player.playQueue([t0, t1], 0);
+      await _settle();
+
+      final createIndex = host.calls.indexWhere(
+        (call) => call.method == 'create',
+      );
+      final applyIndex = host.calls.indexWhere(
+        (call) => call.method == 'apply',
+      );
+      expect(createIndex, greaterThanOrEqualTo(0));
+      expect(applyIndex, greaterThan(createIndex));
+      expect(host.callsOf('apply'), hasLength(1));
+      expect(host.lastCall('apply').arguments, {
+        'enabled': true,
+        'levelsMb': [506, 48, 64, 460, 525],
+      });
+
+      host.calls.clear();
+      await player.next();
+      await _settle();
+      final switchMethods = [for (final call in host.calls) call.method];
+      final disposeIndex = switchMethods.indexOf('dispose');
+      final releaseIndex = switchMethods.indexOf('release');
+      final switchCreateIndex = switchMethods.indexOf('create');
+      final switchApplyIndex = switchMethods.indexOf('apply');
+      expect(disposeIndex, greaterThanOrEqualTo(0));
+      expect(releaseIndex, greaterThan(disposeIndex));
+      expect(switchCreateIndex, greaterThan(releaseIndex));
+      expect(switchApplyIndex, greaterThan(switchCreateIndex));
+      expect(host.callsOf('release'), hasLength(1));
+      expect(host.callsOf('apply'), hasLength(1));
+
+      host.calls.clear();
+      await player.stop();
+      await _settle();
+      expect(host.callsOf('release'), hasLength(1));
+      expect(host.callsOf('dispose'), isNotEmpty);
+      final stopMethods = [for (final call in host.calls) call.method];
+      expect(
+        stopMethods.indexOf('release'),
+        greaterThan(stopMethods.indexOf('dispose')),
+      );
+      await MusicAudioFx.instance.detach();
+      expect(host.callsOf('release'), hasLength(1));
+    },
+  );
+
+  test('equalizer failure paths do not leak apply or release calls', () async {
+    await MusicAudioFx.instance.detach();
+    await MusicAudioFx.instance.applyPreset('rock');
+    host.calls.clear();
+    final player = MusicPlayer.forTesting();
+    final track = _track(temp, 'eq-fail', durationMs: 30000);
+
+    host.failCreate = true;
+    await player.playQueue([track], 0);
+    await _settle();
+    expect(player.error, isNotNull);
+    expect(host.callsOf('probe'), isEmpty);
+    expect(host.callsOf('apply'), isEmpty);
+    expect(host.callsOf('release'), isEmpty);
+    await MusicAudioFx.instance.detach();
+    expect(host.callsOf('release'), isEmpty);
+
+    host.failCreate = false;
+    host.failPlay = true;
+    host.calls.clear();
+    await player.toggle();
+    await _settle();
+    expect(player.error, isNotNull);
+    expect(player.playing, isFalse);
+    expect(host.callsOf('apply').length, lessThanOrEqualTo(1));
+    expect(host.callsOf('release').length, lessThanOrEqualTo(1));
+    expect(
+      host.callsOf('release').length,
+      host.callsOf('apply').length,
+      reason:
+          'an applied EQ session must be released and stale attaches cancelled',
+    );
+    final releasesAfterFailure = host.callsOf('release').length;
+    await MusicAudioFx.instance.detach();
+    expect(host.callsOf('release').length, releasesAfterFailure);
+
+    host.failPlay = false;
+    host.calls.clear();
+    await player.toggle();
+    await _settle();
+    expect(player.error, isNull);
+    expect(player.playing, isTrue);
+    expect(host.callsOf('apply'), hasLength(1));
+    expect(host.lastCall('apply').arguments, {
+      'enabled': true,
+      'levelsMb': [506, 48, 64, 460, 525],
+    });
+    await player.stop();
+    await _settle();
+    expect(host.callsOf('release'), hasLength(1));
+  });
 }
 
 Future<void> _wait([int milliseconds = 40]) async {
@@ -639,6 +773,25 @@ class _NativeHost {
   Future<dynamic> invoke(String channel, String method, dynamic args) async {
     final call = MethodCall(method, args);
     calls.add(call);
+    if (channel == _audioFxChannel) {
+      switch (method) {
+        case 'probe':
+          return <String, dynamic>{
+            'available': true,
+            'bands': <Map<String, dynamic>>[
+              {'index': 0, 'centerHz': 60.0, 'minMb': -1500, 'maxMb': 1500},
+              {'index': 1, 'centerHz': 230.0, 'minMb': -1500, 'maxMb': 1500},
+              {'index': 2, 'centerHz': 910.0, 'minMb': -1500, 'maxMb': 1500},
+              {'index': 3, 'centerHz': 3600.0, 'minMb': -1500, 'maxMb': 1500},
+              {'index': 4, 'centerHz': 14000.0, 'minMb': -1500, 'maxMb': 1500},
+            ],
+          };
+        case 'apply':
+          return true;
+        default:
+          return null;
+      }
+    }
     if (channel != _nativeChannel) return null;
     switch (method) {
       case 'create':

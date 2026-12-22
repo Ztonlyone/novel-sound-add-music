@@ -170,7 +170,7 @@ class NativePlaybackStatistics {
 
 /// Flutter-side wrapper of the native ExoPlayer host.
 class NativePlayer {
-  NativePlayer({this.audioOnly = false});
+  NativePlayer({this.audioOnly = false, this.musicFx = false});
 
   /// A one-player override. Unlike the saved preference this forbids hardware
   /// fallback when a runtime recovery requires a software decoder.
@@ -490,6 +490,10 @@ class NativePlayer {
   /// 仍用 Media3 内建的 Sonic，否则视频倍速会跟着变（音频处理与视频渲染
   /// 必须同步走同一套计时）。见 issue #129。
   final bool audioOnly;
+
+  /// 仅本地音乐播放器为 true：原生侧据此为播放器申请并接管 EQ 均衡器会话；
+  /// 听书/朗读等其他纯音频播放器（`audioOnly` 但非音乐）保持 false，不触碰 EQ。
+  final bool musicFx;
   AudioRateEngine? _audioRateEngine;
 
   int? get textureId => _textureId;
@@ -597,6 +601,7 @@ class NativePlayer {
             if (audioOnly) ...{
               'audioOnly': true,
               'audioRateEngine': _audioRateEngine!.name,
+              if (musicFx) 'musicFx': true,
             },
           })
           .then((result) async {

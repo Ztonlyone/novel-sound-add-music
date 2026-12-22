@@ -1018,6 +1018,57 @@ void main() {
     expect(arguments.containsKey('audioOnly'), false);
     expect(arguments.containsKey('audioRateEngine'), false);
   });
+
+  // EQ 会话只由本地音乐播放器申请：普通 audioOnly（听书/朗读）默认不下发
+  // musicFx，显式 musicFx: true 时才带上。
+  for (final musicFx in [false, true]) {
+    testWidgets(
+      'audio players send musicFx only when enabled (musicFx=$musicFx)',
+      (tester) async {
+        AudioPreferences.instance.resetForTest();
+        final player = NativePlayer(audioOnly: true, musicFx: musicFx);
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(_eventMethods, (_) async => null);
+        messenger.setMockMethodCallHandler(_methods, (call) async {
+          calls.add(call);
+          return call.method == 'create' ? {'playerId': 71} : null;
+        });
+        try {
+          final creation = player.create(
+            'https://example.invalid/listen.mp3',
+            '',
+          );
+          await tester.pump();
+          await _sendEvent({'playerId': 71, 'type': 'created', 'value': 9});
+          await tester.pump();
+          expect(await creation, 9);
+          final arguments =
+              calls.firstWhere((call) => call.method == 'create').arguments
+                  as Map<Object?, Object?>;
+          expect(arguments['audioOnly'], true);
+          expect(arguments['audioRateEngine'], 'builtIn');
+          if (musicFx) {
+            expect(arguments['musicFx'], true);
+          } else {
+            expect(arguments.containsKey('musicFx'), false);
+          }
+        } finally {
+          await player.dispose();
+          await tester.pump();
+          await messenger.handlePlatformMessage(
+            _eventMethods.name,
+            null,
+            (_) {},
+          );
+          await tester.pump(const Duration(seconds: 31));
+          messenger.setMockMethodCallHandler(_methods, null);
+          messenger.setMockMethodCallHandler(_eventMethods, null);
+          AudioPreferences.instance.resetForTest();
+        }
+      },
+    );
+  }
 }
 
 Future<void> _createPlayer(WidgetTester tester, NativePlayer player) async {

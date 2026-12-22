@@ -9,12 +9,14 @@ import 'package:path/path.dart' as p;
 
 import '../l10n/app_localizations.dart';
 import '../services/desktop_platform.dart';
+import '../services/music_audio_fx.dart';
 import '../services/music_library_store.dart';
 import '../services/music_lyrics_store.dart';
 import '../services/music_picker.dart';
 import '../services/music_player.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/tablet_layout.dart';
+import 'music_equalizer_sheet.dart';
 import 'music_lyrics_sheet.dart';
 import 'music_playlist_page.dart';
 
@@ -26,6 +28,7 @@ class MusicLibraryPage extends StatefulWidget {
     this.player,
     this.store,
     this.lyricsStore,
+    this.audioFx,
   });
 
   /// 作为根壳层底部导航 tab 内嵌时，为浮动 dock 预留底部间距并隐藏返回按钮。
@@ -36,6 +39,7 @@ class MusicLibraryPage extends StatefulWidget {
   final MusicPlayer? player;
   final MusicLibraryStore? store;
   final MusicLyricsStore? lyricsStore;
+  final MusicAudioFx? audioFx;
 
   @override
   State<MusicLibraryPage> createState() => _MusicLibraryPageState();
@@ -46,6 +50,7 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
   late final MusicPlayer _player;
   late final MusicPicker _picker;
   late final MusicLyricsStore _lyricsStore;
+  late final MusicAudioFx _audioFx;
   late final bool _ownsLyricsStore;
 
   static const String _songsSection = 'songs';
@@ -70,6 +75,7 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
     _picker = widget.picker ?? MusicPicker.forPlatform();
     _ownsLyricsStore = widget.lyricsStore == null;
     _lyricsStore = widget.lyricsStore ?? MusicLyricsStore(library: _store);
+    _audioFx = widget.audioFx ?? MusicAudioFx.instance;
     _store.changes.addListener(_reload);
     _player.addListener(_onPlayerChanged);
     unawaited(_player.restore());
@@ -532,6 +538,18 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
     );
   }
 
+  Future<void> _openEqualizer() {
+    return showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: false,
+      backgroundColor: Colors.transparent,
+      elevation: 0,
+      builder: (_) => MusicEqualizerSheet(audioFx: _audioFx),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
@@ -552,6 +570,12 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
           overflow: TextOverflow.ellipsis,
         ),
         actions: [
+          IconButton(
+            key: const ValueKey('music-eq-open'),
+            tooltip: l10n.musicEqualizerTitle,
+            onPressed: _openEqualizer,
+            icon: const Icon(LucideIcons.sliders_horizontal),
+          ),
           if (_importing && _storeProgress == null)
             IconButton(
               key: const ValueKey('music-import-cancel'),

@@ -167,6 +167,7 @@ class NativePlayerPlugin internal constructor(
         val player: ExoPlayer,
         val videoOutput: NativeVideoOutput,
         val diagnosticUrl: String? = null,
+        val audioFxSessionId: Int = 0,
         val decoderSelectionState: SoftwareDecoderSelectionState? = null,
         var positionUpdater: Runnable? = null,
         var videoDecoderName: String? = null,
@@ -289,6 +290,11 @@ class NativePlayerPlugin internal constructor(
             } catch (error: Throwable) {
                 Log.w(TAG, "dispose failed for player $id: ${error.javaClass.simpleName}")
             }
+        }
+        try {
+            MusicAudioFxController.onEngineDetached()
+        } catch (error: Throwable) {
+            Log.w(TAG, "audio fx detach failed: ${error.javaClass.simpleName}")
         }
         handler.removeCallbacksAndMessages(null)
         pendingPlayerIds.clear()
@@ -427,6 +433,9 @@ class NativePlayerPlugin internal constructor(
                 // 纯音频播放器（听书）才能选系统混音器变速；缺省/未知取值退回
                 // Media3 内建的 Sonic，与本次改动前完全一致（issue #129）。
                 val audioOnly = call.argument<Boolean>("audioOnly") == true
+                // EQ 会话只给本地音乐播放器：其他 audioOnly 播放器（听书/朗读等）
+                // 不申请也不接管均衡器会话，避免抢占/清空正在播放的音乐 EQ。
+                val musicFx = call.argument<Boolean>("musicFx") == true
                 val rateEngine = if (audioOnly) {
                     AudioRateEngine.fromName(call.argument<String>("audioRateEngine"))
                 } else {
@@ -446,6 +455,7 @@ class NativePlayerPlugin internal constructor(
                         rateEngine = rateEngine,
                         strictSoftwareDecoder = strictSoftwareDecoder,
                         decoderSelectionState = decoderSelectionState,
+                        musicFx = musicFx,
                     ),
                     // 起播位置：在 prepare() 之前交给 ExoPlayer，等于「初始播放
                     // 位置」而不是「已准备完再 seek」。负值/缺省当 0。
@@ -753,6 +763,7 @@ class NativePlayerPlugin internal constructor(
         var producer: TextureRegistry.SurfaceProducer? = null
         var player: ExoPlayer? = null
         var output: NativeVideoOutput? = null
+        var audioFxSessionId = 0
         try {
             // SurfaceProducer uses decoder buffers directly on Vulkan. The
             // legacy SurfaceTexture path copies through GL and reallocates a
@@ -761,6 +772,12 @@ class NativePlayerPlugin internal constructor(
             // producer to match the description panel's Flutter rectangle.
             producer = textureRegistry.createSurfaceProducer()
             player = playerFactory(flutterBinding.applicationContext, options)
+            if (options.audioOnly && options.musicFx) {
+                audioFxSessionId = MusicAudioFxController.ensureSessionId(
+                    player, flutterBinding.applicationContext
+                )
+                MusicAudioFxController.onPlayerCreated(audioFxSessionId)
+            }
             output = NativeVideoOutput(player, producer) { diagnostic ->
                 sendEvent(playerId, "surface", diagnostic)
             }
@@ -769,6 +786,7 @@ class NativePlayerPlugin internal constructor(
                 player = player,
                 videoOutput = output,
                 diagnosticUrl = diagnosticUrl,
+                audioFxSessionId = audioFxSessionId,
                 decoderSelectionState = options.decoderSelectionState,
                 playWhenReadyIntent = runCatching { player.playWhenReady }.getOrDefault(false),
             )
@@ -785,6 +803,16 @@ class NativePlayerPlugin internal constructor(
             sendEvent(playerId, "created", output.textureId)
         } catch (error: Throwable) {
             players.remove(playerId)
+            if (audioFxSessionId > 0) {
+                try {
+                    MusicAudioFxController.onPlayerReleased(audioFxSessionId)
+                } catch (releaseError: Throwable) {
+                    android.util.Log.w(
+                        TAG,
+                        "audio fx cleanup failed: ${releaseError.javaClass.simpleName}"
+                    )
+                }
+            }
             if (output != null) {
                 try {
                     output.release("player_creation_failure")
@@ -1251,6 +1279,16 @@ class NativePlayerPlugin internal constructor(
         // must stay cancelled even if the platform thread stalls.
         pendingPlayerIds.remove(id)
         val instance = players.remove(id) ?: return
+        if (instance.audioFxSessionId > 0) {
+            try {
+                MusicAudioFxController.onPlayerReleased(instance.audioFxSessionId)
+            } catch (error: Throwable) {
+                android.util.Log.w(
+                    TAG,
+                    "audio fx release failed for player $id: ${error.javaClass.simpleName}"
+                )
+            }
+        }
         instance.decoderSelectionState?.stopAcceptingEmptyResults()
         instance.positionUpdater?.let(handler::removeCallbacks)
         instance.diagnosticUrl?.let(cryptoStream::clearHttpStatus)
@@ -1527,6 +1565,10 @@ internal enum class AudioRateEngine(val wireName: String) {
  * [audioOnly] 是听书专用播放器：只有这种播放器才能选 [AudioRateEngine.PLATFORM]。
  * 视频/短剧必须走 Media3 内建变速，否则音频处理与视频渲染不再步进同一套计时
  * （画面与声音会错位）。
+ *
+ * [musicFx] 只有本地音乐播放器为 true：仅当 [audioOnly] 与 [musicFx] 同时为
+ * true 时才为播放器申请并接管均衡器（EQ）会话；听书/朗读等其他纯音频播放器
+ * 保持默认 false，不触碰均衡器。
  */
 internal data class PlayerBuildOptions(
     val decoder: VideoDecoderPreference = VideoDecoderPreference.AUTOMATIC,
@@ -1534,6 +1576,7 @@ internal data class PlayerBuildOptions(
     val rateEngine: AudioRateEngine = AudioRateEngine.BUILT_IN,
     val strictSoftwareDecoder: Boolean = false,
     val decoderSelectionState: SoftwareDecoderSelectionState? = null,
+    val musicFx: Boolean = false,
 ) {
     /** 真正生效的变速引擎：视频播放器永远强制内建变速。 */
     val effectiveRateEngine: AudioRateEngine

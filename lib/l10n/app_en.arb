@@ -97,5 +97,20 @@
   "musicPlaylistCreateFailed": "Operation failed: {error}",
   "musicLibraryFavoriteOn": "Add to favorites",
   "musicLibraryFavoriteOff": "Remove from favorites",
-  "musicPlaylistNotFound": "Playlist not found"
+  "musicPlaylistNotFound": "Playlist not found",
+  "musicEqualizerTitle": "Equalizer",
+  "musicEqualizerEnable": "Enable equalizer",
+  "musicEqualizerUnavailable": "Equalizer is not supported on this device",
+  "musicEqualizerLoading": "Loading…",
+  "musicEqualizerReset": "Reset",
+  "musicEqualizerClose": "Close",
+  "musicEqualizerPresetFlat": "Flat",
+  "musicEqualizerPresetPop": "Pop",
+  "musicEqualizerPresetRock": "Rock",
+  "musicEqualizerPresetClassical": "Classical",
+  "musicEqualizerPresetVocal": "Vocal",
+  "musicEqualizerPresetBass": "Bass boost",
+  "musicEqualizerPresetCustom": "Custom",
+  "musicEqualizerBandHz": "{hz} Hz",
+  "musicEqualizerDb": "{value} dB"
 }

@@ -1,0 +1,1598 @@
+import 'dart:async';
+import 'dart:ui' as ui;
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_lucide/flutter_lucide.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'package:fqapp/l10n/app_localizations.dart';
+import 'package:fqapp/pages/music_equalizer_sheet.dart';
+import 'package:fqapp/services/app_theme.dart';
+import 'package:fqapp/services/app_theme_style.dart';
+import 'package:fqapp/services/music_audio_fx.dart';
+import 'package:fqapp/widgets/home/home_design.dart';
+
+/// 5 段测试频段；范围为标准 ±12 dB。
+const List<EqualizerBand> _testBands = <EqualizerBand>[
+  EqualizerBand(index: 0, centerHz: 60, minMb: -1200, maxMb: 1200),
+  EqualizerBand(index: 1, centerHz: 230, minMb: -1200, maxMb: 1200),
+  EqualizerBand(index: 2, centerHz: 910, minMb: -1200, maxMb: 1200),
+  EqualizerBand(index: 3, centerHz: 3600, minMb: -1200, maxMb: 1200),
+  EqualizerBand(index: 4, centerHz: 14000, minMb: -1200, maxMb: 1200),
+];
+
+EqualizerState _availableState({
+  bool available = true,
+  bool enabled = true,
+  String presetId = 'rock',
+  List<int> levelsMb = const <int>[300, 0, -200, 100, 50],
+  List<EqualizerBand> bands = _testBands,
+}) => EqualizerState(
+  available: available,
+  bands: bands,
+  config: EqualizerConfig(
+    enabled: enabled,
+    presetId: presetId,
+    levelsMb: levelsMb,
+  ),
+);
+
+/// 内存 [MusicAudioFx] 替身：不触碰真实通道 / Hive，记录全部调用。
+///
+/// 与真实服务一致：每次写入都会同步更新 [state]、维护按位置对齐的
+/// `levelsMb` 并镜像到 [loadResult]，供面板重新 `load()` 时读到最新配置。
+class _FakeAudioFx implements MusicAudioFx {
+  _FakeAudioFx({
+    EqualizerState initial = const EqualizerState(available: false),
+  }) : state = ValueNotifier<EqualizerState>(initial);
+
+  @override
+  final ValueNotifier<EqualizerState> state;
+
+  EqualizerState loadResult = const EqualizerState(available: false);
+  Object? loadError;
+  Completer<void>? loadGate;
+  int loadCalls = 0;
+
+  Object? mutationError;
+
+  /// 按 `setBandLevelCalls` 的下标注入延迟闸门：可用 Completer 模拟慢回写。
+  final Map<int, Completer<void>> setBandLevelGates = <int, Completer<void>>{};
+
+  final List<String> calls = <String>[];
+  final List<String> applyPresetCalls = <String>[];
+  final List<({int index, int levelMb})> setBandLevelCalls =
+      <({int index, int levelMb})>[];
+  final List<bool> setEnabledCalls = <bool>[];
+  int resetCalls = 0;
+  int attachSessionCalls = 0;
+  int detachCalls = 0;
+  bool disposed = false;
+
+  @override
+  Future<EqualizerState> load() async {
+    loadCalls++;
+    calls.add('load');
+    final gate = loadGate;
+    if (gate != null) await gate.future;
+    final error = loadError;
+    if (error != null) throw error;
+    state.value = loadResult;
+    return state.value;
+  }
+
+  /// 按频段位置对齐的当前增益：长度匹配用原列表，否则按预设补齐。
+  List<int> _currentLevels(EqualizerState current) {
+    if (current.bands.isEmpty) return const <int>[];
+    if (current.config.levelsMb.length == current.bands.length) {
+      return List<int>.of(current.config.levelsMb);
+    }
+    if (current.config.presetId == 'flat') {
+      return List<int>.filled(current.bands.length, 0);
+    }
+    if (current.config.presetId == 'custom') {
+      return List<int>.filled(current.bands.length, 0);
+    }
+    return List<int>.filled(current.bands.length, 300);
+  }
+
+  void _publish(EqualizerState next) {
+    state.value = next;
+    loadResult = next;
+  }
+
+  @override
+  Future<EqualizerState> applyPreset(String presetId) async {
+    calls.add('applyPreset:$presetId');
+    applyPresetCalls.add(presetId);
+    final error = mutationError;
+    if (error != null) throw error;
+    final current = state.value;
+    final List<int> levels;
+    if (presetId == 'flat') {
+      levels = List<int>.filled(current.bands.length, 0);
+    } else if (presetId == 'custom') {
+      levels = _currentLevels(current);
+    } else {
+      levels = List<int>.filled(current.bands.length, 300);
+    }
+    _publish(
+      current.copyWith(
+        config: EqualizerConfig(
+          enabled: true,
+          presetId: presetId,
+          levelsMb: levels,
+        ),
+      ),
+    );
+    return state.value;
+  }
+
+  @override
+  Future<EqualizerState> setBandLevel(int bandIndex, int levelMb) async {
+    final callIndex = setBandLevelCalls.length;
+    calls.add('setBandLevel:$bandIndex:$levelMb');
+    setBandLevelCalls.add((index: bandIndex, levelMb: levelMb));
+    final gate = setBandLevelGates[callIndex];
+    if (gate != null) await gate.future;
+    final error = mutationError;
+    if (error != null) throw error;
+    final current = state.value;
+    if (bandIndex < 0 || bandIndex >= current.bands.length) return current;
+    final band = current.bands[bandIndex];
+    final clamped = levelMb.clamp(band.minMb, band.maxMb).toInt();
+    final levels = _currentLevels(current);
+    levels[bandIndex] = clamped;
+    _publish(
+      current.copyWith(
+        config: EqualizerConfig(
+          enabled: current.config.enabled,
+          presetId: 'custom',
+          levelsMb: levels,
+        ),
+      ),
+    );
+    return state.value;
+  }
+
+  @override
+  Future<EqualizerState> setEnabled(bool enabled) async {
+    calls.add('setEnabled:$enabled');
+    setEnabledCalls.add(enabled);
+    final error = mutationError;
+    if (error != null) throw error;
+    final current = state.value;
+    _publish(
+      current.copyWith(
+        config: EqualizerConfig(
+          enabled: enabled,
+          presetId: current.config.presetId,
+          levelsMb: _currentLevels(current),
+        ),
+      ),
+    );
+    return state.value;
+  }
+
+  @override
+  Future<EqualizerState> reset() async {
+    calls.add('reset');
+    resetCalls++;
+    final error = mutationError;
+    if (error != null) throw error;
+    final current = state.value;
+    _publish(
+      current.copyWith(
+        config: EqualizerConfig(
+          enabled: false,
+          presetId: 'flat',
+          levelsMb: List<int>.filled(current.bands.length, 0),
+        ),
+      ),
+    );
+    return state.value;
+  }
+
+  @override
+  Future<void> attachSession() async {
+    attachSessionCalls++;
+  }
+
+  @override
+  Future<void> detach() async {
+    detachCalls++;
+  }
+
+  @override
+  void dispose() {
+    disposed = true;
+    state.dispose();
+  }
+}
+
+Widget _app(
+  Widget home, {
+  bool disableAnimations = false,
+  bool eink = false,
+  double textScale = 1.0,
+}) => MaterialApp(
+  theme: AppTheme.createTheme(
+    Brightness.light,
+    style: AppThemeStyle.classic,
+    einkMode: eink,
+  ),
+  themeAnimationDuration: Duration.zero,
+  locale: const Locale('zh', 'CN'),
+  supportedLocales: AppLocalizations.supportedLocales,
+  localizationsDelegates: const [
+    AppLocalizations.delegate,
+    ...GlobalMaterialLocalizations.delegates,
+  ],
+  builder: (context, child) => MediaQuery(
+    data: MediaQuery.of(context).copyWith(
+      disableAnimations: disableAnimations,
+      textScaler: TextScaler.linear(textScale),
+    ),
+    child: child!,
+  ),
+  home: home,
+);
+
+/// 通过真实的 `showModalBottomSheet` 路由打开面板的宿主页。
+Widget _sheetHost(
+  _FakeAudioFx audioFx, {
+  bool disableAnimations = false,
+  bool eink = false,
+  double textScale = 1.0,
+}) => _app(
+  Scaffold(
+    body: Builder(
+      builder: (context) => Center(
+        child: ElevatedButton(
+          key: const ValueKey('open-eq-sheet'),
+          onPressed: () => showModalBottomSheet<void>(
+            context: context,
+            isScrollControlled: true,
+            useSafeArea: true,
+            showDragHandle: false,
+            backgroundColor: Colors.transparent,
+            elevation: 0,
+            builder: (_) => MusicEqualizerSheet(audioFx: audioFx),
+          ),
+          child: const Text('open'),
+        ),
+      ),
+    ),
+  ),
+  disableAnimations: disableAnimations,
+  eink: eink,
+  textScale: textScale,
+);
+
+Future<void> _mountSheet(
+  WidgetTester tester,
+  _FakeAudioFx audioFx, {
+  bool disableAnimations = false,
+  bool eink = false,
+  double textScale = 1.0,
+  Size size = const Size(390, 640),
+}) async {
+  await tester.binding.setSurfaceSize(size);
+  addTearDown(() => tester.binding.setSurfaceSize(null));
+  addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+  await tester.pumpWidget(
+    _sheetHost(
+      audioFx,
+      disableAnimations: disableAnimations,
+      eink: eink,
+      textScale: textScale,
+    ),
+  );
+  await tester.pumpAndSettle();
+  await tester.tap(find.byKey(const ValueKey('open-eq-sheet')));
+  await tester.pumpAndSettle();
+}
+
+/// 直接挂载面板（不走 modal 路由），用于依赖切换与卸载场景。
+Widget _directHost(_FakeAudioFx audioFx) =>
+    _app(Scaffold(body: MusicEqualizerSheet(audioFx: audioFx)));
+
+Future<void> _unmount(WidgetTester tester) async {
+  await tester.pumpWidget(const SizedBox.shrink());
+  await tester.pump();
+}
+
+Slider _slider(WidgetTester tester, int index) =>
+    tester.widget<Slider>(find.byKey(ValueKey('music-eq-band-$index')));
+
+ChoiceChip _chip(WidgetTester tester, String id) =>
+    tester.widget<ChoiceChip>(find.byKey(ValueKey('music-eq-preset-$id')));
+
+bool _chipSelected(WidgetTester tester, String id) =>
+    _chip(tester, id).selected;
+
+Switch _enableSwitch(WidgetTester tester) =>
+    tester.widget<Switch>(find.byKey(const ValueKey('music-eq-enable')));
+
+bool _isGrayscale(Color color) => color.r == color.g && color.g == color.b;
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  setUp(() {
+    einkModeNotifier.value = false;
+    oledModeNotifier.value = false;
+  });
+
+  tearDown(() {
+    einkModeNotifier.value = false;
+    oledModeNotifier.value = false;
+  });
+
+  testWidgets('加载中显示静态文案且无进度圈；加载完成后进入不可用态', (tester) async {
+    final gate = Completer<void>();
+    final fx = _FakeAudioFx()
+      ..loadGate = gate
+      ..loadResult = const EqualizerState(available: false);
+    await _mountSheet(tester, fx);
+
+    expect(fx.loadCalls, 1);
+    expect(find.byKey(const ValueKey('music-eq-sheet')), findsOneWidget);
+    expect(find.byKey(const ValueKey('music-eq-handle')), findsOneWidget);
+    expect(find.byKey(const ValueKey('music-eq-close')), findsOneWidget);
+    expect(find.text('均衡器'), findsOneWidget);
+    expect(find.text('加载中…'), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(find.byKey(const ValueKey('music-eq-unavailable')), findsNothing);
+    expect(find.byKey(const ValueKey('music-eq-enable')), findsNothing);
+    expect(find.byType(Slider), findsNothing);
+    expect(find.byType(ChoiceChip), findsNothing);
+
+    gate.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('加载中…'), findsNothing);
+    expect(find.byKey(const ValueKey('music-eq-unavailable')), findsOneWidget);
+    expect(find.text('当前设备不支持均衡器'), findsOneWidget);
+    expect(find.byIcon(LucideIcons.sliders_horizontal), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(find.byKey(const ValueKey('music-eq-enable')), findsNothing);
+    expect(find.byType(Slider), findsNothing);
+    expect(find.byType(ChoiceChip), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('不可用态显示说明文案、无开关/预设/滑块，窄屏矮视口不溢出', (tester) async {
+    for (final size in const <Size>[
+      Size(320, 300),
+      Size(1280, 800),
+      Size(640, 300),
+    ]) {
+      final fx = _FakeAudioFx()
+        ..loadResult = const EqualizerState(available: false);
+      await _mountSheet(tester, fx, size: size, textScale: 1.5);
+      expect(
+        find.byKey(const ValueKey('music-eq-unavailable')),
+        findsOneWidget,
+        reason: '$size',
+      );
+      expect(find.text('当前设备不支持均衡器'), findsOneWidget, reason: '$size');
+      expect(find.byKey(const ValueKey('music-eq-enable')), findsNothing);
+      expect(find.byType(Slider), findsNothing);
+      expect(find.byType(ChoiceChip), findsNothing);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(tester.takeException(), isNull, reason: '$size');
+      final rect = tester.getRect(find.byKey(const ValueKey('music-eq-sheet')));
+      expect(rect.width, lessThanOrEqualTo(640.5), reason: '$size');
+      expect(rect.left, greaterThanOrEqualTo(0), reason: '$size');
+      expect(rect.right, lessThanOrEqualTo(size.width + 0.5), reason: '$size');
+      await _unmount(tester);
+    }
+  });
+
+  testWidgets('可用态显示开关、7 个预设按顺序、频段滑块与频率/增益文本', (tester) async {
+    final fx = _FakeAudioFx()
+      ..loadResult = _availableState(
+        enabled: true,
+        presetId: 'rock',
+        levelsMb: const <int>[300, 0, -200, 100, 50],
+      );
+    await _mountSheet(tester, fx, size: const Size(390, 900));
+
+    expect(find.byKey(const ValueKey('music-eq-unavailable')), findsNothing);
+    expect(find.text('启用均衡器'), findsOneWidget);
+    expect(_enableSwitch(tester).value, isTrue);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+
+    // 7 个预设按契约顺序排列（横向），文案走 l10n。
+    expect(kEqualizerPresetOrder, const <String>[
+      'flat',
+      'pop',
+      'rock',
+      'classical',
+      'vocal',
+      'bass',
+      'custom',
+    ]);
+    const labels = <String, String>{
+      'flat': '平直',
+      'pop': '流行',
+      'rock': '摇滚',
+      'classical': '古典',
+      'vocal': '人声',
+      'bass': '低音增强',
+      'custom': '自定义',
+    };
+    var previousX = double.negativeInfinity;
+    for (final id in kEqualizerPresetOrder) {
+      final chip = find.byKey(ValueKey('music-eq-preset-$id'));
+      expect(chip, findsOneWidget, reason: id);
+      expect(
+        find.descendant(of: chip, matching: find.text(labels[id]!)),
+        findsOneWidget,
+        reason: id,
+      );
+      final x = tester.getTopLeft(chip).dx;
+      expect(x, greaterThan(previousX), reason: 'order at $id');
+      previousX = x;
+      expect(_chipSelected(tester, id), id == 'rock', reason: id);
+    }
+
+    // 每个频段一行：频率文本、dB 文本、Slider 范围与当前值。
+    expect(find.byType(Slider), findsNWidgets(5));
+    const hzTexts = <String>[
+      '60 Hz',
+      '230 Hz',
+      '910 Hz',
+      '3600 Hz',
+      '14000 Hz',
+    ];
+    const dbTexts = <String>['+3 dB', '0 dB', '-2 dB', '+1 dB', '+0.5 dB'];
+    const values = <double>[3.0, 0.0, -2.0, 1.0, 0.5];
+    final palette = HomePalette.of(
+      tester.element(find.byType(MusicEqualizerSheet)),
+    );
+    final sw = _enableSwitch(tester);
+    for (var i = 0; i < _testBands.length; i++) {
+      expect(find.text(hzTexts[i]), findsOneWidget, reason: 'band $i hz');
+      expect(find.text(dbTexts[i]), findsOneWidget, reason: 'band $i db');
+      final slider = _slider(tester, i);
+      expect(slider.min, -12.0, reason: 'band $i min');
+      expect(slider.max, 12.0, reason: 'band $i max');
+      expect(slider.value, values[i], reason: 'band $i value');
+      expect(slider.divisions, 48, reason: 'band $i divisions');
+      expect(slider.activeColor, HomePalette.accent, reason: 'band $i active');
+      expect(slider.activeColor, palette.accentFill, reason: 'band $i accent');
+      expect(slider.inactiveColor, palette.line, reason: 'band $i inactive');
+      expect(slider.thumbColor, palette.accentFill, reason: 'band $i thumb');
+      expect(
+        slider.overlayColor?.resolve(<WidgetState>{}),
+        palette.accentFill.withValues(alpha: 0.12),
+        reason: 'band $i overlay',
+      );
+      expect(slider.label, hzTexts[i], reason: 'band $i slider label');
+      expect(
+        slider.semanticFormatterCallback,
+        isNotNull,
+        reason: 'band $i semantic formatter',
+      );
+    }
+
+    // 非墨水屏：开关/滑块沿用主题 accent 与 line（与墨水屏黑白可区分）。
+    expect(palette.eink, isFalse);
+    expect(_isGrayscale(palette.accentFill), isFalse);
+    expect(sw.activeTrackColor, palette.accentFill);
+    expect(sw.activeThumbColor, palette.onAccent);
+    expect(sw.inactiveTrackColor, palette.line);
+    expect(sw.inactiveThumbColor, palette.surface);
+    expect(sw.trackOutlineColor?.resolve(<WidgetState>{}), palette.line);
+    expect(sw.activeTrackColor, isNot(sw.inactiveTrackColor));
+    expect(sw.activeTrackColor, isNot(Colors.black));
+    expect(sw.inactiveTrackColor, isNot(Colors.white));
+
+    // 重置按钮与卡片/把手/关闭按钮。
+    expect(find.byKey(const ValueKey('music-eq-reset')), findsOneWidget);
+    expect(find.text('重置'), findsOneWidget);
+    expect(find.byKey(const ValueKey('music-eq-handle')), findsOneWidget);
+    expect(find.byKey(const ValueKey('music-eq-close')), findsOneWidget);
+    final sheet = tester.widget<Material>(
+      find.byKey(const ValueKey('music-eq-sheet')),
+    );
+    expect(sheet.color, palette.surface);
+    expect(sheet.borderRadius, isNotNull);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('滑块范围按 ±12 dB 裁剪、divisions 按范围计算', (tester) async {
+    const bands = <EqualizerBand>[
+      EqualizerBand(index: 0, centerHz: 60, minMb: -1500, maxMb: 1500),
+      EqualizerBand(index: 1, centerHz: 230, minMb: -300, maxMb: 300),
+    ];
+    final fx = _FakeAudioFx()
+      ..loadResult = _availableState(
+        bands: bands,
+        levelsMb: const <int>[1200, -300],
+        presetId: 'custom',
+      );
+    await _mountSheet(tester, fx, size: const Size(390, 700));
+
+    final wide = _slider(tester, 0);
+    expect(wide.min, -12.0);
+    expect(wide.max, 12.0);
+    expect(wide.divisions, 48);
+    expect(wide.value, 12.0);
+    expect(find.text('+12 dB'), findsOneWidget);
+
+    final narrow = _slider(tester, 1);
+    expect(narrow.min, -3.0);
+    expect(narrow.max, 3.0);
+    expect(narrow.divisions, 12);
+    expect(narrow.value, -3.0);
+    expect(find.text('-3 dB'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('开关切换调用 setEnabled 并随 state 更新', (tester) async {
+    final fx = _FakeAudioFx()
+      ..loadResult = _availableState(
+        enabled: false,
+        presetId: 'flat',
+        levelsMb: const <int>[0, 0, 0, 0, 0],
+      );
+    await _mountSheet(tester, fx);
+    expect(_enableSwitch(tester).value, isFalse);
+
+    await tester.tap(find.byKey(const ValueKey('music-eq-enable')));
+    await tester.pumpAndSettle();
+    expect(fx.setEnabledCalls, <bool>[true]);
+    expect(_enableSwitch(tester).value, isTrue);
+
+    await tester.tap(find.byKey(const ValueKey('music-eq-enable')));
+    await tester.pumpAndSettle();
+    expect(fx.setEnabledCalls, <bool>[true, false]);
+    expect(_enableSwitch(tester).value, isFalse);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('点击预设 chip 调用 applyPreset，选中态切换（含 custom）', (tester) async {
+    final fx = _FakeAudioFx()
+      ..loadResult = _availableState(
+        enabled: true,
+        presetId: 'flat',
+        levelsMb: const <int>[0, 0, 0, 0, 0],
+      );
+    await _mountSheet(tester, fx, size: const Size(390, 900));
+    expect(_chipSelected(tester, 'flat'), isTrue);
+    expect(_chipSelected(tester, 'rock'), isFalse);
+
+    await tester.tap(find.byKey(const ValueKey('music-eq-preset-rock')));
+    await tester.pumpAndSettle();
+    expect(fx.applyPresetCalls, <String>['rock']);
+    expect(_chipSelected(tester, 'rock'), isTrue);
+    expect(_chipSelected(tester, 'flat'), isFalse);
+    expect(find.text('+3 dB'), findsNWidgets(5));
+
+    // 窄屏下最右侧 custom 可能超出横向视口，先滚动到可见。
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('music-eq-preset-custom')),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('music-eq-preset-custom')));
+    await tester.pumpAndSettle();
+    expect(fx.applyPresetCalls, <String>['rock', 'custom']);
+    expect(_chipSelected(tester, 'custom'), isTrue);
+    expect(_chipSelected(tester, 'rock'), isFalse);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('onChanged 120ms 防抖后只提交一次，按 band 范围裁剪并切到 custom', (tester) async {
+    const bands = <EqualizerBand>[
+      EqualizerBand(index: 0, centerHz: 60, minMb: -600, maxMb: 600),
+      EqualizerBand(index: 1, centerHz: 230, minMb: -1200, maxMb: 1200),
+    ];
+    final fx = _FakeAudioFx()
+      ..loadResult = _availableState(
+        enabled: true,
+        presetId: 'flat',
+        levelsMb: const <int>[0, 0],
+        bands: bands,
+      );
+    await _mountSheet(tester, fx, size: const Size(390, 700));
+    expect(_slider(tester, 0).min, -6.0);
+    expect(_slider(tester, 0).max, 6.0);
+
+    // 9.0 dB 超出 band 范围（±6 dB）→ 裁剪为 600 mB。
+    _slider(tester, 0).onChanged!(9.0);
+    await tester.pump();
+    // 预览立即反映到 UI，但尚未调用服务。
+    expect(fx.setBandLevelCalls, isEmpty);
+    expect(_slider(tester, 0).value, 6.0);
+    expect(find.text('+6 dB'), findsOneWidget);
+
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(fx.setBandLevelCalls, isEmpty);
+
+    await tester.pump(const Duration(milliseconds: 70));
+    await tester.pump();
+    expect(fx.setBandLevelCalls, <({int index, int levelMb})>[
+      (index: 0, levelMb: 600),
+    ]);
+    expect(fx.calls, <String>['load', 'setBandLevel:0:600']);
+    expect(_slider(tester, 0).value, 6.0);
+    expect(find.text('+6 dB'), findsOneWidget);
+    expect(_chipSelected(tester, 'custom'), isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('连续 onChanged 重置计时；onChangeEnd 立即提交一次且不与防抖重复', (tester) async {
+    final fx = _FakeAudioFx()
+      ..loadResult = _availableState(
+        enabled: true,
+        presetId: 'flat',
+        levelsMb: const <int>[0, 0, 0, 0, 0],
+      );
+    await _mountSheet(tester, fx, size: const Size(390, 900));
+
+    _slider(tester, 1).onChanged!(-1.5);
+    await tester.pump(const Duration(milliseconds: 80));
+    _slider(tester, 1).onChanged!(-2.5);
+    await tester.pump(const Duration(milliseconds: 80));
+    // 距第一次 onChanged 已 160ms，但第二次重置了 120ms 计时。
+    expect(fx.setBandLevelCalls, isEmpty);
+    expect(_slider(tester, 1).value, -2.5);
+    expect(find.text('-2.5 dB'), findsOneWidget);
+
+    // 计时到点：只提交最后的值一次。
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.pump();
+    expect(fx.setBandLevelCalls, <({int index, int levelMb})>[
+      (index: 1, levelMb: -250),
+    ]);
+    expect(_slider(tester, 1).value, -2.5);
+
+    // onChanged + onChangeEnd：立即一次，随后不再被 Timer 重复调用。
+    _slider(tester, 1).onChanged!(4.0);
+    await tester.pump();
+    expect(fx.setBandLevelCalls, hasLength(1));
+    _slider(tester, 1).onChangeEnd!(4.0);
+    await tester.pump();
+    expect(fx.setBandLevelCalls, <({int index, int levelMb})>[
+      (index: 1, levelMb: -250),
+      (index: 1, levelMb: 400),
+    ]);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump();
+    expect(fx.setBandLevelCalls, hasLength(2));
+    expect(_slider(tester, 1).value, 4.0);
+    expect(find.text('+4 dB'), findsOneWidget);
+    expect(_chipSelected(tester, 'custom'), isTrue);
+
+    // 仅 onChangeEnd（如点击轨道）也立即提交一次。
+    _slider(tester, 2).onChangeEnd!(-3.0);
+    await tester.pump();
+    expect(fx.setBandLevelCalls.last, (index: 2, levelMb: -300));
+    expect(_slider(tester, 2).value, -3.0);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('真实拖动滑块只提交一次且选中 custom', (tester) async {
+    final fx = _FakeAudioFx()
+      ..loadResult = _availableState(
+        enabled: true,
+        presetId: 'flat',
+        levelsMb: const <int>[0, 0, 0, 0, 0],
+      );
+    await _mountSheet(tester, fx, size: const Size(390, 900));
+    final sliderFinder = find.byKey(const ValueKey('music-eq-band-0'));
+    await tester.ensureVisible(sliderFinder);
+    await tester.pumpAndSettle();
+
+    await tester.drag(sliderFinder, const Offset(60, 0));
+    await tester.pump();
+    expect(fx.setBandLevelCalls, hasLength(1));
+    expect(fx.setBandLevelCalls.single.index, 0);
+    expect(fx.setBandLevelCalls.single.levelMb, inInclusiveRange(-1200, 1200));
+    expect(fx.setBandLevelCalls.single.levelMb, isNot(0));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(fx.setBandLevelCalls, hasLength(1));
+    expect(_chipSelected(tester, 'custom'), isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('切换预设/重置取消防抖并清空预览，不提交拖动值', (tester) async {
+    final fx = _FakeAudioFx()
+      ..loadResult = _availableState(
+        enabled: true,
+        presetId: 'flat',
+        levelsMb: const <int>[0, 0, 0, 0, 0],
+      );
+    await _mountSheet(tester, fx, size: const Size(390, 900));
+
+    _slider(tester, 0).onChanged!(5.0);
+    await tester.pump();
+    expect(_slider(tester, 0).value, 5.0);
+    await tester.tap(find.byKey(const ValueKey('music-eq-preset-rock')));
+    await tester.pumpAndSettle();
+    // 预设写入后滑块值取预设（fake 为 +3 dB），不再保留预览。
+    expect(_slider(tester, 0).value, 3.0);
+    expect(find.text('+3 dB'), findsNWidgets(5));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(fx.setBandLevelCalls, isEmpty);
+    expect(fx.applyPresetCalls, <String>['rock']);
+
+    // 拖动后重置：取消防抖、调用 reset、回到平直与关闭。
+    _slider(tester, 1).onChanged!(-4.0);
+    await tester.pump();
+    expect(_slider(tester, 1).value, -4.0);
+    await tester.tap(find.byKey(const ValueKey('music-eq-reset')));
+    await tester.pumpAndSettle();
+    expect(fx.resetCalls, 1);
+    expect(_enableSwitch(tester).value, isFalse);
+    expect(_chipSelected(tester, 'flat'), isTrue);
+    expect(_chipSelected(tester, 'rock'), isFalse);
+    for (var i = 0; i < 5; i++) {
+      expect(_slider(tester, i).value, 0.0, reason: 'band $i');
+    }
+    expect(find.text('0 dB'), findsNWidgets(5));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(fx.setBandLevelCalls, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('重置按钮调用 reset 并恢复平直/关闭', (tester) async {
+    final fx = _FakeAudioFx()
+      ..loadResult = _availableState(
+        enabled: true,
+        presetId: 'bass',
+        levelsMb: const <int>[600, 500, 300, 0, 0],
+      );
+    await _mountSheet(tester, fx, size: const Size(390, 900));
+    expect(_chipSelected(tester, 'bass'), isTrue);
+    expect(_enableSwitch(tester).value, isTrue);
+    expect(_slider(tester, 0).value, 6.0);
+
+    final reset = find.byKey(const ValueKey('music-eq-reset'));
+    await tester.ensureVisible(reset);
+    await tester.pumpAndSettle();
+    await tester.tap(reset);
+    await tester.pumpAndSettle();
+    expect(fx.resetCalls, 1);
+    expect(_enableSwitch(tester).value, isFalse);
+    expect(_chipSelected(tester, 'flat'), isTrue);
+    expect(_chipSelected(tester, 'bass'), isFalse);
+    expect(_slider(tester, 0).value, 0.0);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('外部 state 变更实时反映并清空预览', (tester) async {
+    final fx = _FakeAudioFx()
+      ..loadResult = _availableState(
+        enabled: true,
+        presetId: 'flat',
+        levelsMb: const <int>[0, 0, 0, 0, 0],
+      );
+    await _mountSheet(tester, fx, size: const Size(390, 900));
+    _slider(tester, 0).onChanged!(2.0);
+    await tester.pump();
+    expect(_slider(tester, 0).value, 2.0);
+
+    // 外部（非本面板拖动）更新配置：预览被清空、挂起的防抖取消，显示新配置值。
+    fx.state.value = _availableState(
+      enabled: false,
+      presetId: 'vocal',
+      levelsMb: const <int>[-100, 200, 400, 200, -100],
+    );
+    await tester.pump();
+    expect(_slider(tester, 0).value, -1.0);
+    expect(find.text('-1 dB'), findsNWidgets(2)); // band 0 与 band 4 均为 -100 mB
+    expect(_chipSelected(tester, 'vocal'), isTrue);
+    expect(_enableSwitch(tester).value, isFalse);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump();
+    expect(fx.setBandLevelCalls, isEmpty);
+    expect(_chipSelected(tester, 'vocal'), isTrue);
+    expect(_slider(tester, 0).value, -1.0);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('关闭按钮通过 maybePop 关闭模态面板', (tester) async {
+    final fx = _FakeAudioFx()..loadResult = _availableState();
+    await _mountSheet(tester, fx);
+    expect(find.byType(MusicEqualizerSheet), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('music-eq-close')));
+    await tester.pumpAndSettle();
+    expect(find.byType(MusicEqualizerSheet), findsNothing);
+    expect(find.byKey(const ValueKey('music-eq-sheet')), findsNothing);
+    expect(find.byKey(const ValueKey('open-eq-sheet')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('320dp/1280dp 与矮视口（640x300）下可用态不溢出且可滚动', (tester) async {
+    for (final size in const <Size>[
+      Size(320, 640),
+      Size(1280, 800),
+      Size(640, 300),
+    ]) {
+      final fx = _FakeAudioFx()
+        ..loadResult = _availableState(
+          levelsMb: const <int>[300, 0, -200, 100, 50],
+        );
+      await _mountSheet(tester, fx, size: size);
+      expect(find.byKey(const ValueKey('music-eq-sheet')), findsOneWidget);
+      expect(find.byType(MusicEqualizerSheet), findsOneWidget);
+      expect(tester.takeException(), isNull, reason: '$size');
+      final rect = tester.getRect(find.byKey(const ValueKey('music-eq-sheet')));
+      expect(rect.width, lessThanOrEqualTo(640.5), reason: '$size');
+      expect(rect.left, greaterThanOrEqualTo(0), reason: '$size');
+      expect(rect.right, lessThanOrEqualTo(size.width + 0.5), reason: '$size');
+      expect(rect.top, greaterThanOrEqualTo(0), reason: '$size');
+      expect(
+        rect.bottom,
+        lessThanOrEqualTo(size.height + 0.5),
+        reason: '$size',
+      );
+      if (size.width > 640) {
+        expect(rect.left, closeTo((size.width - 640) / 2, 0.5));
+      }
+
+      // 横向预设滚动到最右：custom 可见并可点击。
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('music-eq-preset-custom')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('music-eq-preset-custom')));
+      await tester.pumpAndSettle();
+      expect(fx.applyPresetCalls, <String>['custom'], reason: '$size');
+
+      // 纵向滚动到底部重置按钮可点。
+      final reset = find.byKey(const ValueKey('music-eq-reset'));
+      await tester.ensureVisible(reset);
+      await tester.pumpAndSettle();
+      await tester.tap(reset);
+      await tester.pumpAndSettle();
+      expect(fx.resetCalls, 1, reason: '$size');
+      expect(tester.takeException(), isNull, reason: '$size');
+      await _unmount(tester);
+    }
+  });
+
+  testWidgets('墨水屏：面板无彩色、无进度圈，文字仅黑白', (tester) async {
+    einkModeNotifier.value = true;
+    final fx = _FakeAudioFx()
+      ..loadResult = _availableState(
+        enabled: true,
+        presetId: 'flat',
+        levelsMb: const <int>[300, 0, -200, 100, 50],
+      );
+    await _mountSheet(tester, fx, eink: true, size: const Size(390, 900));
+    final sheetContext = tester.element(find.byType(MusicEqualizerSheet));
+    final palette = HomePalette.of(sheetContext);
+    expect(palette.eink, isTrue);
+    expect(palette.ink, Colors.black);
+    expect(palette.muted, Colors.black);
+    expect(palette.accentFill, Colors.black);
+    expect(palette.onAccent, Colors.white);
+    expect(palette.line, Colors.black);
+    expect(palette.surface, Colors.white);
+    expect(Theme.of(sheetContext).colorScheme.primary, Colors.black);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+
+    final allowed = <Color>{Colors.black, Colors.white};
+    for (final element
+        in find
+            .descendant(
+              of: find.byType(MusicEqualizerSheet),
+              matching: find.byType(Text),
+            )
+            .evaluate()) {
+      final text = element.widget as Text;
+      final color = text.style?.color;
+      if (color != null) {
+        expect(allowed.contains(color), isTrue, reason: text.data ?? '$text');
+      }
+    }
+    for (final element
+        in find
+            .descendant(
+              of: find.byType(MusicEqualizerSheet),
+              matching: find.byType(Icon),
+            )
+            .evaluate()) {
+      final icon = element.widget as Icon;
+      if (icon.color != null) {
+        expect(allowed.contains(icon.color), isTrue, reason: '${icon.icon}');
+      }
+    }
+
+    final handle = tester.widget<Container>(
+      find.byKey(const ValueKey('music-eq-handle')),
+    );
+    expect((handle.decoration! as BoxDecoration).color, Colors.black);
+
+    // 墨水屏滑块：黑轨道激活 / 中性灰未激活 / 黑滑块；无彩色。
+    for (var i = 0; i < _testBands.length; i++) {
+      final slider = _slider(tester, i);
+      expect(slider.activeColor, Colors.black);
+      expect(slider.inactiveColor, const Color(0xFFBDBDBD));
+      expect(slider.activeColor, isNot(slider.inactiveColor));
+      expect(slider.thumbColor, Colors.black);
+      final overlay = slider.overlayColor?.resolve(<WidgetState>{});
+      expect(overlay, isNotNull);
+      expect(_isGrayscale(overlay!), isTrue);
+      expect(_isGrayscale(slider.activeColor!), isTrue);
+      expect(_isGrayscale(slider.inactiveColor!), isTrue);
+      expect(_isGrayscale(slider.thumbColor!), isTrue);
+      expect(slider.inactiveColor, isNot(Colors.black));
+      expect(slider.inactiveColor, isNot(Colors.white));
+    }
+
+    // 墨水屏开关：开 = 黑轨白滑块；关 = 白轨黑描边黑滑块，黑白反转可辨。
+    final sw = _enableSwitch(tester);
+    expect(sw.value, isTrue);
+    expect(sw.activeThumbColor, Colors.white);
+    expect(sw.activeTrackColor, Colors.black);
+    expect(sw.inactiveThumbColor, Colors.black);
+    expect(sw.inactiveTrackColor, Colors.white);
+    expect(sw.trackOutlineColor?.resolve(<WidgetState>{}), Colors.black);
+    expect(sw.activeTrackColor, isNot(sw.inactiveTrackColor));
+    expect(sw.activeThumbColor, isNot(sw.inactiveThumbColor));
+    expect(_isGrayscale(sw.activeThumbColor!), isTrue);
+    expect(_isGrayscale(sw.activeTrackColor!), isTrue);
+    expect(_isGrayscale(sw.inactiveThumbColor!), isTrue);
+    expect(_isGrayscale(sw.inactiveTrackColor!), isTrue);
+
+    // 主题色板本身亦无彩色残留（黑白灰以外不应出现）。
+    final scheme = Theme.of(sheetContext).colorScheme;
+    for (final color in <Color>[
+      scheme.primary,
+      scheme.onPrimary,
+      scheme.primaryContainer,
+      scheme.onPrimaryContainer,
+      scheme.secondary,
+      scheme.onSecondary,
+      scheme.secondaryContainer,
+      scheme.onSecondaryContainer,
+      scheme.tertiary,
+      scheme.onTertiary,
+      scheme.error,
+      scheme.onError,
+      scheme.errorContainer,
+      scheme.onErrorContainer,
+      scheme.surface,
+      scheme.onSurface,
+      scheme.onSurfaceVariant,
+      scheme.outline,
+      scheme.outlineVariant,
+      scheme.shadow,
+      scheme.scrim,
+      scheme.inverseSurface,
+      scheme.onInverseSurface,
+      scheme.inversePrimary,
+      scheme.surfaceTint,
+    ]) {
+      expect(_isGrayscale(color), isTrue, reason: '$color');
+    }
+
+    // 选中的预设 chip：黑底白字；未选中：白底黑字。
+    final flatChip = _chip(tester, 'flat');
+    expect(flatChip.labelStyle?.color, Colors.white);
+    expect(flatChip.selectedColor, Colors.black);
+    expect(flatChip.backgroundColor, Colors.white);
+    final popChip = _chip(tester, 'pop');
+    expect(popChip.labelStyle?.color, Colors.black);
+    expect(popChip.selectedColor, Colors.black);
+    expect(popChip.backgroundColor, Colors.white);
+
+    // 关态：白轨黑滑块，与开态相反且仍无彩色。
+    await tester.tap(find.byKey(const ValueKey('music-eq-enable')));
+    await tester.pumpAndSettle();
+    final offSwitch = _enableSwitch(tester);
+    expect(offSwitch.value, isFalse);
+    expect(offSwitch.inactiveTrackColor, Colors.white);
+    expect(offSwitch.inactiveThumbColor, Colors.black);
+    expect(offSwitch.inactiveTrackColor, isNot(offSwitch.activeTrackColor));
+    expect(offSwitch.inactiveThumbColor, isNot(offSwitch.activeThumbColor));
+    expect(_isGrayscale(offSwitch.inactiveTrackColor!), isTrue);
+    expect(_isGrayscale(offSwitch.inactiveThumbColor!), isTrue);
+
+    // 可用态切到不可用态同样无进度圈、文字黑白。
+    fx.state.value = const EqualizerState(available: false);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('music-eq-unavailable')), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    final unavailable = tester.widget<Text>(
+      find.byKey(const ValueKey('music-eq-unavailable')),
+    );
+    expect(unavailable.style?.color, Colors.black);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('load 抛异常不崩溃并显示不可用态', (tester) async {
+    final fx = _FakeAudioFx()..loadError = StateError('probe failed');
+    await _mountSheet(tester, fx);
+    expect(fx.loadCalls, 1);
+    expect(find.text('加载中…'), findsNothing);
+    expect(find.byKey(const ValueKey('music-eq-unavailable')), findsOneWidget);
+    expect(find.text('当前设备不支持均衡器'), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('各操作抛异常时面板不崩溃且保持当前状态', (tester) async {
+    final fx = _FakeAudioFx()
+      ..loadResult = _availableState(
+        enabled: false,
+        presetId: 'flat',
+        levelsMb: const <int>[0, 0, 0, 0, 0],
+      );
+    await _mountSheet(tester, fx, size: const Size(390, 900));
+    fx.mutationError = StateError('channel failed');
+
+    await tester.tap(find.byKey(const ValueKey('music-eq-enable')));
+    await tester.pumpAndSettle();
+    expect(fx.setEnabledCalls, <bool>[true]);
+    expect(_enableSwitch(tester).value, isFalse);
+
+    await tester.tap(find.byKey(const ValueKey('music-eq-preset-rock')));
+    await tester.pumpAndSettle();
+    expect(fx.applyPresetCalls, <String>['rock']);
+    expect(_chipSelected(tester, 'flat'), isTrue);
+
+    _slider(tester, 0).onChangeEnd!(4.0);
+    await tester.pumpAndSettle();
+    expect(fx.setBandLevelCalls, <({int index, int levelMb})>[
+      (index: 0, levelMb: 400),
+    ]);
+    expect(_slider(tester, 0).value, 0.0);
+
+    final reset = find.byKey(const ValueKey('music-eq-reset'));
+    await tester.ensureVisible(reset);
+    await tester.pumpAndSettle();
+    await tester.tap(reset);
+    await tester.pumpAndSettle();
+    expect(fx.resetCalls, 1);
+    expect(_enableSwitch(tester).value, isFalse);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('加载中卸载面板后迟到的 load 结果被忽略且不抛异常', (tester) async {
+    final gate = Completer<void>();
+    final fx = _FakeAudioFx()
+      ..loadGate = gate
+      ..loadResult = _availableState();
+    await tester.binding.setSurfaceSize(const Size(390, 640));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(_directHost(fx));
+    await tester.pump();
+    expect(find.text('加载中…'), findsOneWidget);
+    expect(fx.loadCalls, 1);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    gate.complete();
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    // 监听已移除，迟到通知不会触发已卸载面板的 setState。
+    fx.state.value = _availableState();
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('didUpdateWidget 更换 audioFx 切换监听并重新加载', (tester) async {
+    final fxA = _FakeAudioFx()
+      ..loadResult = _availableState(
+        presetId: 'rock',
+        levelsMb: const <int>[300, 0, -200, 100, 50],
+      );
+    final fxB = _FakeAudioFx()
+      ..loadResult = _availableState(
+        enabled: false,
+        presetId: 'flat',
+        levelsMb: const <int>[0, 0, 0, 0, 0],
+      );
+    await tester.binding.setSurfaceSize(const Size(390, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+
+    await tester.pumpWidget(_directHost(fxA));
+    await tester.pumpAndSettle();
+    expect(fxA.loadCalls, 1);
+    expect(_chipSelected(tester, 'rock'), isTrue);
+
+    await tester.pumpWidget(_directHost(fxB));
+    await tester.pumpAndSettle();
+    expect(fxB.loadCalls, 1);
+    expect(_chipSelected(tester, 'flat'), isTrue);
+    expect(_enableSwitch(tester).value, isFalse);
+
+    // 旧 fake 的后续通知不再影响面板。
+    fxA.state.value = _availableState(
+      enabled: true,
+      presetId: 'vocal',
+      levelsMb: const <int>[0, 0, 0, 0, 0],
+    );
+    await tester.pump();
+    expect(_chipSelected(tester, 'flat'), isTrue);
+    expect(_chipSelected(tester, 'vocal'), isFalse);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('标题语义为 header 且只朗读一次；关闭按钮有 tooltip', (tester) async {
+    final handle = tester.ensureSemantics();
+    try {
+      final fx = _FakeAudioFx()..loadResult = _availableState();
+      await _mountSheet(tester, fx);
+      final headerFinder = find.byWidgetPredicate(
+        (widget) =>
+            widget is Semantics &&
+            widget.properties.header == true &&
+            widget.properties.label == '均衡器',
+      );
+      expect(headerFinder, findsOneWidget);
+      final node = tester.getSemantics(headerFinder);
+      expect(node.flagsCollection.isHeader, isTrue);
+      expect(node.label, '均衡器');
+      // 文案被 ExcludeSemantics 包裹，避免语义树重复朗读。
+      expect(
+        find.descendant(
+          of: find.byType(ExcludeSemantics),
+          matching: find.text('均衡器'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.bySemanticsLabel('均衡器'), findsOneWidget);
+      final close = tester.widget<IconButton>(
+        find.byKey(const ValueKey('music-eq-close')),
+      );
+      expect(close.tooltip, '关闭');
+      expect(tester.takeException(), isNull);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  testWidgets('读屏语义：启用行合并标签与 toggled 状态，滑块含频率与 dB', (tester) async {
+    final handle = tester.ensureSemantics();
+    try {
+      final fx = _FakeAudioFx()
+        ..loadResult = _availableState(
+          enabled: true,
+          presetId: 'rock',
+          levelsMb: const <int>[300, 0, -200, 100, 50],
+        );
+      await _mountSheet(tester, fx, size: const Size(390, 900));
+
+      final enableFinder = find.byKey(const ValueKey('music-eq-enable'));
+      final enableNode = tester.getSemantics(enableFinder);
+      expect(enableNode.label, '启用均衡器');
+      expect(enableNode.flagsCollection.isToggled, ui.Tristate.isTrue);
+      expect(
+        enableNode.getSemanticsData().hasAction(ui.SemanticsAction.tap),
+        isTrue,
+      );
+      expect(find.bySemanticsLabel('启用均衡器'), findsOneWidget);
+
+      const hzTexts = <String>[
+        '60 Hz',
+        '230 Hz',
+        '910 Hz',
+        '3600 Hz',
+        '14000 Hz',
+      ];
+      const dbTexts = <String>['+3 dB', '0 dB', '-2 dB', '+1 dB', '+0.5 dB'];
+      for (var i = 0; i < _testBands.length; i++) {
+        final nodeFinder = find.descendant(
+          of: find.byKey(ValueKey('music-eq-band-$i')),
+          matching: find.bySemanticsLabel(hzTexts[i]),
+        );
+        expect(nodeFinder, findsOneWidget, reason: 'band $i semantics node');
+        final node = tester.getSemantics(nodeFinder);
+        expect(node.label, hzTexts[i], reason: 'band $i label');
+        expect(node.value, dbTexts[i], reason: 'band $i value');
+        final data = node.getSemanticsData();
+        expect(
+          data.hasAction(ui.SemanticsAction.increase),
+          isTrue,
+          reason: 'band $i increase',
+        );
+        expect(
+          data.hasAction(ui.SemanticsAction.decrease),
+          isTrue,
+          reason: 'band $i decrease',
+        );
+      }
+
+      // 关闭后 toggled 状态同步变化，标签仍与开关合并。
+      await tester.tap(enableFinder);
+      await tester.pumpAndSettle();
+      final offNode = tester.getSemantics(enableFinder);
+      expect(offNode.label, '启用均衡器');
+      expect(offNode.flagsCollection.isToggled, ui.Tristate.isFalse);
+      expect(tester.takeException(), isNull);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  testWidgets('防抖提交后原地松手不重复提交；停顿后改值松手再提交一次', (tester) async {
+    final fx = _FakeAudioFx()
+      ..loadResult = _availableState(
+        enabled: true,
+        presetId: 'flat',
+        levelsMb: const <int>[0, 0, 0, 0, 0],
+      );
+    await _mountSheet(tester, fx, size: const Size(390, 900));
+
+    _slider(tester, 0).onChanged!(4.0);
+    await tester.pump(const Duration(milliseconds: 150));
+    await tester.pump();
+    expect(fx.setBandLevelCalls, <({int index, int levelMb})>[
+      (index: 0, levelMb: 400),
+    ]);
+    expect(fx.state.value.config.levelsMb[0], 400);
+
+    // 计时已提交后原地松手同一值：仍只一次调用。
+    _slider(tester, 0).onChangeEnd!(4.0);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(fx.setBandLevelCalls, hasLength(1));
+    expect(_slider(tester, 0).value, 4.0);
+
+    // 停顿后再改 5.0 松手：提交第 2 次且不重复。
+    _slider(tester, 0).onChanged!(5.0);
+    await tester.pump();
+    _slider(tester, 0).onChangeEnd!(5.0);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(fx.setBandLevelCalls, <({int index, int levelMb})>[
+      (index: 0, levelMb: 400),
+      (index: 0, levelMb: 500),
+    ]);
+    expect(fx.state.value.config.levelsMb[0], 500);
+    expect(_slider(tester, 0).value, 5.0);
+    expect(_chipSelected(tester, 'custom'), isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('两个滑块依次 onChanged 不松手：各自 120ms 防抖互不取消，各提交一次', (tester) async {
+    final fx = _FakeAudioFx()
+      ..loadResult = _availableState(
+        enabled: true,
+        presetId: 'flat',
+        levelsMb: const <int>[0, 0, 0, 0, 0],
+      );
+    await _mountSheet(tester, fx, size: const Size(390, 900));
+
+    _slider(tester, 0).onChanged!(2.0);
+    _slider(tester, 1).onChanged!(-3.5);
+    await tester.pump(const Duration(milliseconds: 119));
+    await tester.pump();
+    expect(fx.setBandLevelCalls, isEmpty);
+    expect(_slider(tester, 0).value, 2.0);
+    expect(_slider(tester, 1).value, -3.5);
+
+    await tester.pump(const Duration(milliseconds: 1));
+    await tester.pump();
+    expect(fx.setBandLevelCalls, hasLength(2));
+    expect(
+      fx.setBandLevelCalls,
+      containsAll(<({int index, int levelMb})>[
+        (index: 0, levelMb: 200),
+        (index: 1, levelMb: -350),
+      ]),
+    );
+    expect(fx.state.value.config.levelsMb[0], 200);
+    expect(fx.state.value.config.levelsMb[1], -350);
+    expect(_chipSelected(tester, 'custom'), isTrue);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(fx.setBandLevelCalls, hasLength(2));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('band0 提交在途时拖 band1：旧回写不清 band1 预览且最终一致', (tester) async {
+    final fx = _FakeAudioFx()
+      ..loadResult = _availableState(
+        enabled: true,
+        presetId: 'flat',
+        levelsMb: const <int>[0, 0, 0, 0, 0],
+      );
+    final gate0 = Completer<void>();
+    fx.setBandLevelGates[0] = gate0;
+    await _mountSheet(tester, fx, size: const Size(390, 900));
+
+    _slider(tester, 0).onChanged!(4.0);
+    await tester.pump(const Duration(milliseconds: 120));
+    await tester.pump();
+    expect(fx.setBandLevelCalls, <({int index, int levelMb})>[
+      (index: 0, levelMb: 400),
+    ]);
+    expect(fx.state.value.config.levelsMb[0], 0, reason: '回写尚未完成');
+    expect(_slider(tester, 0).value, 4.0);
+
+    // band0 在途时拖 band1（尚未触发防抖提交）。
+    _slider(tester, 1).onChanged!(5.0);
+    await tester.pump();
+    expect(_slider(tester, 1).value, 5.0);
+    expect(find.text('+5 dB'), findsOneWidget);
+
+    // band0 旧回写到达：state 更新为 band0=400，不得清掉 band1 的预览。
+    gate0.complete();
+    await tester.pump();
+    expect(fx.state.value.config.levelsMb[0], 400);
+    expect(_slider(tester, 0).value, 4.0);
+    expect(_slider(tester, 1).value, 5.0, reason: '旧回写不清 band1 预览');
+    expect(find.text('+5 dB'), findsOneWidget);
+
+    // band1 防抖到点提交，最终显示与 state 一致。
+    await tester.pump(const Duration(milliseconds: 120));
+    await tester.pump();
+    expect(fx.setBandLevelCalls, <({int index, int levelMb})>[
+      (index: 0, levelMb: 400),
+      (index: 1, levelMb: 500),
+    ]);
+    expect(fx.state.value.config.levelsMb[0], 400);
+    expect(fx.state.value.config.levelsMb[1], 500);
+    expect(fx.state.value.config.presetId, 'custom');
+    expect(_slider(tester, 0).value, 4.0);
+    expect(_slider(tester, 1).value, 5.0);
+    expect(_chipSelected(tester, 'custom'), isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('band0 提交在途时切预设：旧回写不清新拖动预览且最终一致', (tester) async {
+    final fx = _FakeAudioFx()
+      ..loadResult = _availableState(
+        enabled: true,
+        presetId: 'flat',
+        levelsMb: const <int>[0, 0, 0, 0, 0],
+      );
+    final gate0 = Completer<void>();
+    fx.setBandLevelGates[0] = gate0;
+    await _mountSheet(tester, fx, size: const Size(390, 900));
+
+    _slider(tester, 0).onChanged!(4.0);
+    await tester.pump(const Duration(milliseconds: 120));
+    await tester.pump();
+    expect(fx.setBandLevelCalls, hasLength(1));
+
+    // 旧提交仍在途时切换预设：立即清空旧预览并请求 rock。
+    await tester.tap(find.byKey(const ValueKey('music-eq-preset-rock')));
+    await tester.pumpAndSettle();
+    expect(fx.applyPresetCalls, <String>['rock']);
+    expect(_chipSelected(tester, 'rock'), isTrue);
+    for (var i = 0; i < _testBands.length; i++) {
+      expect(_slider(tester, i).value, 3.0, reason: 'band $i rock');
+    }
+
+    // 切预设后开始拖 band1，旧提交才完成并回写。
+    _slider(tester, 1).onChanged!(5.0);
+    await tester.pump();
+    gate0.complete();
+    await tester.pump();
+    // 旧回写（fake 按当前状态叠加 band0=400）不清 band1 预览。
+    expect(_slider(tester, 0).value, 4.0);
+    expect(_slider(tester, 1).value, 5.0);
+    expect(find.text('+5 dB'), findsOneWidget);
+
+    await tester.pump(const Duration(milliseconds: 120));
+    await tester.pump();
+    expect(fx.setBandLevelCalls, <({int index, int levelMb})>[
+      (index: 0, levelMb: 400),
+      (index: 1, levelMb: 500),
+    ]);
+    // 最终显示与 state / 调用一致。
+    expect(fx.state.value.config.levelsMb, <int>[400, 500, 300, 300, 300]);
+    expect(_slider(tester, 0).value, 4.0);
+    expect(_slider(tester, 1).value, 5.0);
+    expect(_slider(tester, 2).value, 3.0);
+    expect(_chipSelected(tester, 'custom'), isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('切预设后旧提交完成不清理同频段新拖动预览，最终以新提交为准', (tester) async {
+    final fx = _FakeAudioFx()
+      ..loadResult = _availableState(
+        enabled: true,
+        presetId: 'flat',
+        levelsMb: const <int>[0, 0, 0, 0, 0],
+      );
+    final gate0 = Completer<void>();
+    fx.setBandLevelGates[0] = gate0;
+    await _mountSheet(tester, fx, size: const Size(390, 900));
+
+    _slider(tester, 0).onChanged!(4.0);
+    await tester.pump(const Duration(milliseconds: 120));
+    await tester.pump();
+    expect(fx.setBandLevelCalls, hasLength(1));
+
+    await tester.tap(find.byKey(const ValueKey('music-eq-preset-rock')));
+    await tester.pumpAndSettle();
+    expect(_slider(tester, 0).value, 3.0);
+
+    // 新预览出现后（防抖未到点），旧提交才完成并回写。
+    _slider(tester, 0).onChanged!(6.0);
+    await tester.pump();
+    expect(_slider(tester, 0).value, 6.0);
+    gate0.complete();
+    await tester.pump();
+    expect(_slider(tester, 0).value, 6.0, reason: '旧回调不清理新预览');
+    expect(find.text('+6 dB'), findsOneWidget);
+
+    await tester.pump(const Duration(milliseconds: 120));
+    await tester.pump();
+    expect(fx.setBandLevelCalls, <({int index, int levelMb})>[
+      (index: 0, levelMb: 400),
+      (index: 0, levelMb: 600),
+    ]);
+    expect(fx.state.value.config.levelsMb[0], 600);
+    expect(_slider(tester, 0).value, 6.0);
+    expect(_slider(tester, 1).value, 3.0);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('接近零的负增益（-4 mB 等）显示为 0 dB 而非 -0 dB', (tester) async {
+    final fx = _FakeAudioFx()
+      ..loadResult = _availableState(
+        enabled: true,
+        presetId: 'custom',
+        levelsMb: const <int>[-4, 4, -40, -1, 100],
+      );
+    await _mountSheet(tester, fx, size: const Size(390, 900));
+
+    expect(find.text('0 dB'), findsNWidgets(3));
+    expect(find.text('-0 dB'), findsNothing);
+    expect(find.text('+0 dB'), findsNothing);
+    expect(find.text('-0.4 dB'), findsOneWidget);
+    expect(find.text('+1 dB'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('卸载时仍有防抖计时器/在途提交：不泄漏、不提交、不 setState', (tester) async {
+    final fx = _FakeAudioFx()
+      ..loadResult = _availableState(
+        enabled: true,
+        presetId: 'flat',
+        levelsMb: const <int>[0, 0, 0, 0, 0],
+      );
+    final gate = Completer<void>();
+    fx.setBandLevelGates[0] = gate;
+    await tester.binding.setSurfaceSize(const Size(390, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(_directHost(fx));
+    await tester.pumpAndSettle();
+
+    // band0 提交进入在途；band1 仅挂起防抖计时器。
+    _slider(tester, 0).onChanged!(4.0);
+    await tester.pump(const Duration(milliseconds: 120));
+    await tester.pump();
+    expect(fx.setBandLevelCalls, hasLength(1));
+    _slider(tester, 1).onChanged!(5.0);
+    await tester.pump();
+    expect(fx.setBandLevelCalls, hasLength(1));
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(fx.setBandLevelCalls, hasLength(1), reason: '挂起的防抖不应再提交');
+
+    // 卸载后在途提交完成：不触发已卸载面板 setState，也不抛异常。
+    gate.complete();
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('不可用态动态切换为可用态显示控件，再切回不可用态', (tester) async {
+    final fx = _FakeAudioFx()
+      ..loadResult = const EqualizerState(available: false);
+    await _mountSheet(tester, fx, size: const Size(390, 900));
+    expect(find.byKey(const ValueKey('music-eq-unavailable')), findsOneWidget);
+    expect(find.byKey(const ValueKey('music-eq-enable')), findsNothing);
+    expect(find.byType(Slider), findsNothing);
+
+    fx.state.value = _availableState(
+      enabled: true,
+      presetId: 'rock',
+      levelsMb: const <int>[300, 0, -200, 100, 50],
+    );
+    await tester.pump();
+    expect(find.byKey(const ValueKey('music-eq-unavailable')), findsNothing);
+    expect(find.byKey(const ValueKey('music-eq-enable')), findsOneWidget);
+    expect(find.byType(Slider), findsNWidgets(5));
+    expect(find.byType(ChoiceChip), findsNWidgets(7));
+    expect(find.byKey(const ValueKey('music-eq-reset')), findsOneWidget);
+    expect(_enableSwitch(tester).value, isTrue);
+    expect(_chipSelected(tester, 'rock'), isTrue);
+    expect(_slider(tester, 0).value, 3.0);
+
+    fx.state.value = const EqualizerState(available: false);
+    await tester.pump();
+    expect(find.byKey(const ValueKey('music-eq-unavailable')), findsOneWidget);
+    expect(find.byKey(const ValueKey('music-eq-enable')), findsNothing);
+    expect(find.byType(Slider), findsNothing);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('可用态 320dp + textScale 1.5 不溢出且控件可操作', (tester) async {
+    final fx = _FakeAudioFx()
+      ..loadResult = _availableState(
+        enabled: true,
+        presetId: 'rock',
+        levelsMb: const <int>[300, 0, -200, 100, 50],
+      );
+    await _mountSheet(tester, fx, size: const Size(320, 640), textScale: 1.5);
+    expect(find.byKey(const ValueKey('music-eq-sheet')), findsOneWidget);
+    expect(find.byKey(const ValueKey('music-eq-enable')), findsOneWidget);
+    expect(find.byType(Slider), findsNWidgets(5));
+    expect(tester.takeException(), isNull);
+    final rect = tester.getRect(find.byKey(const ValueKey('music-eq-sheet')));
+    expect(rect.left, greaterThanOrEqualTo(0));
+    expect(rect.right, lessThanOrEqualTo(320.5));
+    expect(rect.bottom, lessThanOrEqualTo(640.5));
+
+    final reset = find.byKey(const ValueKey('music-eq-reset'));
+    await tester.ensureVisible(reset);
+    await tester.pumpAndSettle();
+    await tester.tap(reset);
+    await tester.pumpAndSettle();
+    expect(fx.resetCalls, 1);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('fake 写入后同步 loadResult 并按位置维护 levelsMb（对齐真实服务）', (tester) async {
+    final fx = _FakeAudioFx()
+      ..loadResult = _availableState(
+        enabled: true,
+        presetId: 'flat',
+        levelsMb: const <int>[0, 0, 0, 0, 0],
+      );
+    await _mountSheet(tester, fx, size: const Size(390, 900));
+
+    await tester.tap(find.byKey(const ValueKey('music-eq-preset-rock')));
+    await tester.pumpAndSettle();
+    expect(fx.loadResult.config.enabled, isTrue);
+    expect(fx.loadResult.config.presetId, 'rock');
+    expect(fx.loadResult.config.levelsMb, <int>[300, 300, 300, 300, 300]);
+
+    _slider(tester, 1).onChangeEnd!(
+      9.0,
+    ); // clamp 到 band 上限 +12 dB? 不，9 dB=900 在 ±1200 内
+    await tester.pump();
+    expect(fx.state.value.config.presetId, 'custom');
+    expect(fx.state.value.config.levelsMb, <int>[300, 900, 300, 300, 300]);
+    expect(fx.loadResult, same(fx.state.value));
+
+    const narrowBands = <EqualizerBand>[
+      EqualizerBand(index: 0, centerHz: 60, minMb: -300, maxMb: 300),
+      EqualizerBand(index: 1, centerHz: 230, minMb: -300, maxMb: 300),
+    ];
+    fx.state.value = _availableState(
+      bands: narrowBands,
+      enabled: true,
+      presetId: 'custom',
+      levelsMb: const <int>[0, 0],
+    );
+    await tester.pump();
+    _slider(tester, 0).onChangeEnd!(9.0);
+    await tester.pump();
+    expect(fx.setBandLevelCalls.last, (index: 0, levelMb: 300));
+    expect(fx.state.value.config.levelsMb, <int>[300, 0]);
+    expect(fx.loadResult, same(fx.state.value));
+
+    // 直接调用 fake：超出 band 范围的值被 clamp，且按列表位置写入。
+    await fx.setBandLevel(1, -900);
+    expect(fx.state.value.config.presetId, 'custom');
+    expect(fx.state.value.config.levelsMb, <int>[300, -300]);
+    expect(fx.loadResult, same(fx.state.value));
+    await tester.pump();
+
+    await tester.ensureVisible(find.byKey(const ValueKey('music-eq-reset')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('music-eq-reset')));
+    await tester.pumpAndSettle();
+    expect(fx.state.value.config.enabled, isFalse);
+    expect(fx.state.value.config.presetId, 'flat');
+    expect(fx.state.value.config.levelsMb, <int>[0, 0]);
+    expect(fx.loadResult, same(fx.state.value));
+    expect(tester.takeException(), isNull);
+  });
+}

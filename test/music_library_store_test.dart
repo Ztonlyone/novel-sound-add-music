@@ -3789,6 +3789,141 @@ void main() {
     expect(failing.playlistById(created.id)!.name, '恢复');
     expect(failing.changes.value, before + 1);
   });
+
+  test(
+    'state:equalizer round-trips without bumping changes or touching other records',
+    () async {
+      final track = await importOne('01 - 均衡.mp3');
+      await store.savePlaybackState(
+        const MusicPlaybackState(
+          queueIds: ['music_a'],
+          index: 2,
+          positionMs: 1500,
+        ),
+      );
+      final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+      final schemaBefore = box.get('meta:schemaVersion');
+      final changesBefore = store.changes.value;
+      final config = <String, dynamic>{
+        'enabled': true,
+        'presetId': 'rock',
+        'levelsMb': [506, 48, 64, 460, 525],
+      };
+
+      await store.saveEqualizerConfig(config);
+
+      expect(box.get('state:equalizer'), config);
+      expect(store.changes.value, changesBefore);
+      expect(box.get('meta:schemaVersion'), schemaBefore);
+      final playback = await store.playbackState();
+      expect(playback?.queueIds, ['music_a']);
+      expect(playback?.index, 2);
+      expect(playback?.positionMs, 1500);
+      expect(store.trackById(track.id), isNotNull);
+      expect(store.changes.value, changesBefore);
+
+      final read = store.equalizerConfig();
+      expect(read, config);
+      read!['enabled'] = false;
+      (read['levelsMb'] as List).add(999);
+      expect(store.equalizerConfig(), config);
+    },
+  );
+
+  test('equalizerConfig tolerates missing and corrupt records', () async {
+    final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+    expect(store.equalizerConfig(), isNull);
+    for (final raw in <Object?>[
+      'oops',
+      42,
+      [1, 2],
+      true,
+    ]) {
+      await box.put('state:equalizer', raw);
+      expect(store.equalizerConfig(), isNull, reason: '$raw');
+    }
+    await box.put('state:equalizer', {
+      'enabled': true,
+      'presetId': 'bass',
+      'levelsMb': [1],
+    });
+    expect(store.equalizerConfig(), {
+      'enabled': true,
+      'presetId': 'bass',
+      'levelsMb': [1],
+    });
+    await box.delete('state:equalizer');
+    expect(store.equalizerConfig(), isNull);
+  });
+
+  test(
+    'saveEqualizerConfig throws StateError when the box is unavailable',
+    () async {
+      final unavailable = MusicLibraryStore(
+        hive: _BrokenHive(),
+        directoryResolver: () async => temp,
+      );
+      expect(unavailable.equalizerConfig(), isNull);
+      await expectLater(
+        unavailable.saveEqualizerConfig({
+          'enabled': true,
+          'presetId': 'flat',
+          'levelsMb': [],
+        }),
+        throwsA(
+          isA<StateError>().having(
+            (error) => error.message,
+            'message',
+            '音乐库存储不可用',
+          ),
+        ),
+      );
+    },
+  );
+
+  test(
+    'saveEqualizerConfig propagates put failures without bumping changes',
+    () async {
+      final hive = _FailPutHive();
+      final failing = MusicLibraryStore(
+        hive: hive,
+        directoryResolver: () async => temp,
+      );
+      await failing.warmUp();
+      await failing.saveEqualizerConfig({
+        'enabled': false,
+        'presetId': 'flat',
+        'levelsMb': [],
+      });
+      expect(failing.changes.value, 0);
+      hive.failPut = true;
+      await expectLater(
+        failing.saveEqualizerConfig({
+          'enabled': true,
+          'presetId': 'rock',
+          'levelsMb': [1],
+        }),
+        throwsA(isA<HiveError>()),
+      );
+      expect(failing.changes.value, 0);
+      expect(failing.equalizerConfig(), {
+        'enabled': false,
+        'presetId': 'flat',
+        'levelsMb': [],
+      });
+      hive.failPut = false;
+      await failing.saveEqualizerConfig({
+        'enabled': true,
+        'presetId': 'rock',
+        'levelsMb': [1],
+      });
+      expect(failing.equalizerConfig(), {
+        'enabled': true,
+        'presetId': 'rock',
+        'levelsMb': [1],
+      });
+    },
+  );
 }
 
 Future<bool> _lockAudioFile(String path) async {

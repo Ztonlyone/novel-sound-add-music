@@ -208,6 +208,24 @@ class AppLocalizations {
   String get musicLibraryFavoriteOn => lookup('musicLibraryFavoriteOn');
   String get musicLibraryFavoriteOff => lookup('musicLibraryFavoriteOff');
   String get musicPlaylistNotFound => lookup('musicPlaylistNotFound');
+  String get musicEqualizerTitle => lookup('musicEqualizerTitle');
+  String get musicEqualizerEnable => lookup('musicEqualizerEnable');
+  String get musicEqualizerUnavailable => lookup('musicEqualizerUnavailable');
+  String get musicEqualizerLoading => lookup('musicEqualizerLoading');
+  String get musicEqualizerReset => lookup('musicEqualizerReset');
+  String get musicEqualizerClose => lookup('musicEqualizerClose');
+  String get musicEqualizerPresetFlat => lookup('musicEqualizerPresetFlat');
+  String get musicEqualizerPresetPop => lookup('musicEqualizerPresetPop');
+  String get musicEqualizerPresetRock => lookup('musicEqualizerPresetRock');
+  String get musicEqualizerPresetClassical =>
+      lookup('musicEqualizerPresetClassical');
+  String get musicEqualizerPresetVocal => lookup('musicEqualizerPresetVocal');
+  String get musicEqualizerPresetBass => lookup('musicEqualizerPresetBass');
+  String get musicEqualizerPresetCustom => lookup('musicEqualizerPresetCustom');
+  String musicEqualizerBandHz(String hz) =>
+      _formatMessage('musicEqualizerBandHz', {'hz': hz});
+  String musicEqualizerDb(String value) =>
+      _formatMessage('musicEqualizerDb', {'value': value});
 
   static const Map<String, String> _zhMessages = <String, String>{
     'appTitle': '什锦铺',
@@ -310,6 +328,21 @@ class AppLocalizations {
     'musicLibraryFavoriteOn': '收藏',
     'musicLibraryFavoriteOff': '取消收藏',
     'musicPlaylistNotFound': '歌单不存在',
+    'musicEqualizerTitle': '均衡器',
+    'musicEqualizerEnable': '启用均衡器',
+    'musicEqualizerUnavailable': '当前设备不支持均衡器',
+    'musicEqualizerLoading': '加载中…',
+    'musicEqualizerReset': '重置',
+    'musicEqualizerClose': '关闭',
+    'musicEqualizerPresetFlat': '平直',
+    'musicEqualizerPresetPop': '流行',
+    'musicEqualizerPresetRock': '摇滚',
+    'musicEqualizerPresetClassical': '古典',
+    'musicEqualizerPresetVocal': '人声',
+    'musicEqualizerPresetBass': '低音增强',
+    'musicEqualizerPresetCustom': '自定义',
+    'musicEqualizerBandHz': '{hz} Hz',
+    'musicEqualizerDb': '{value} dB',
   };
 
   static const Map<String, String> _zhHantMessages = <String, String>{
@@ -413,6 +446,21 @@ class AppLocalizations {
     'musicLibraryFavoriteOn': '收藏',
     'musicLibraryFavoriteOff': '取消收藏',
     'musicPlaylistNotFound': '歌單不存在',
+    'musicEqualizerTitle': '等化器',
+    'musicEqualizerEnable': '啟用等化器',
+    'musicEqualizerUnavailable': '目前裝置不支援等化器',
+    'musicEqualizerLoading': '載入中…',
+    'musicEqualizerReset': '重設',
+    'musicEqualizerClose': '關閉',
+    'musicEqualizerPresetFlat': '平直',
+    'musicEqualizerPresetPop': '流行',
+    'musicEqualizerPresetRock': '搖滾',
+    'musicEqualizerPresetClassical': '古典',
+    'musicEqualizerPresetVocal': '人聲',
+    'musicEqualizerPresetBass': '低音增強',
+    'musicEqualizerPresetCustom': '自訂',
+    'musicEqualizerBandHz': '{hz} Hz',
+    'musicEqualizerDb': '{value} dB',
   };
 
   static const Map<String, String> _enMessages = <String, String>{
@@ -523,6 +571,21 @@ class AppLocalizations {
     'musicLibraryFavoriteOn': 'Add to favorites',
     'musicLibraryFavoriteOff': 'Remove from favorites',
     'musicPlaylistNotFound': 'Playlist not found',
+    'musicEqualizerTitle': 'Equalizer',
+    'musicEqualizerEnable': 'Enable equalizer',
+    'musicEqualizerUnavailable': 'Equalizer is not supported on this device',
+    'musicEqualizerLoading': 'Loading…',
+    'musicEqualizerReset': 'Reset',
+    'musicEqualizerClose': 'Close',
+    'musicEqualizerPresetFlat': 'Flat',
+    'musicEqualizerPresetPop': 'Pop',
+    'musicEqualizerPresetRock': 'Rock',
+    'musicEqualizerPresetClassical': 'Classical',
+    'musicEqualizerPresetVocal': 'Vocal',
+    'musicEqualizerPresetBass': 'Bass boost',
+    'musicEqualizerPresetCustom': 'Custom',
+    'musicEqualizerBandHz': '{hz} Hz',
+    'musicEqualizerDb': '{value} dB',
   };
 }
 

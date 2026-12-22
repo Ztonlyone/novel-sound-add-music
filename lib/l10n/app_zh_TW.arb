@@ -97,5 +97,20 @@
   "musicPlaylistCreateFailed": "操作失敗：{error}",
   "musicLibraryFavoriteOn": "收藏",
   "musicLibraryFavoriteOff": "取消收藏",
-  "musicPlaylistNotFound": "歌單不存在"
+  "musicPlaylistNotFound": "歌單不存在",
+  "musicEqualizerTitle": "等化器",
+  "musicEqualizerEnable": "啟用等化器",
+  "musicEqualizerUnavailable": "目前裝置不支援等化器",
+  "musicEqualizerLoading": "載入中…",
+  "musicEqualizerReset": "重設",
+  "musicEqualizerClose": "關閉",
+  "musicEqualizerPresetFlat": "平直",
+  "musicEqualizerPresetPop": "流行",
+  "musicEqualizerPresetRock": "搖滾",
+  "musicEqualizerPresetClassical": "古典",
+  "musicEqualizerPresetVocal": "人聲",
+  "musicEqualizerPresetBass": "低音增強",
+  "musicEqualizerPresetCustom": "自訂",
+  "musicEqualizerBandHz": "{hz} Hz",
+  "musicEqualizerDb": "{value} dB"
 }

@@ -260,6 +260,7 @@ class MusicLibraryStore {
   static const String favoritesPlaylistId = 'favorites';
   static const _keyPrefix = 'track:';
   static const _stateKey = 'state:playback';
+  static const _equalizerKey = 'state:equalizer';
   static const _playlistPrefix = 'playlist:';
   static const _schemaVersionKey = 'meta:schemaVersion';
   static const _schemaVersion = 2;
@@ -1063,6 +1064,43 @@ class MusicLibraryStore {
       'queueIds': state.queueIds,
       'index': state.index,
       'positionMs': state.positionMs,
+    });
+  }
+
+  /// 读取 `state:equalizer` 的原始配置 map（box 不可用/非 Map → null）。
+  /// 返回独立副本，调用方修改不会影响已存储记录。
+  Map<String, dynamic>? equalizerConfig() {
+    final box = _box;
+    if (box == null || !box.isOpen) return null;
+    final raw = box.get(_equalizerKey);
+    if (raw is! Map) return null;
+    try {
+      final copy = <String, dynamic>{};
+      for (final entry in raw.entries) {
+        final key = entry.key;
+        if (key is! String) return null;
+        final value = entry.value;
+        copy[key] = value is List ? List<Object?>.of(value) : value;
+      }
+      return copy;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 经 `_serialize` 写 `state:equalizer`；box 不可用抛
+  /// `StateError('音乐库存储不可用')`，写失败原样抛出；不 bump [changes]。
+  Future<void> saveEqualizerConfig(Map<String, dynamic> config) {
+    return _serialize(() async {
+      final box = await _ready();
+      if (box == null) throw StateError('音乐库存储不可用');
+      final copy = <String, dynamic>{
+        for (final entry in config.entries)
+          entry.key: entry.value is List
+              ? List<Object?>.of(entry.value as List)
+              : entry.value,
+      };
+      await box.put(_equalizerKey, copy);
     });
   }
 

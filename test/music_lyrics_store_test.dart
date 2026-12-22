@@ -708,6 +708,13 @@ class _FakeLibrary implements MusicLibraryStore {
   @override
   Future<void> savePlaybackState(MusicPlaybackState state) async {}
 
+  // 均衡器配置与歌词加载无关，测试中未使用：保持最小桩。
+  @override
+  Map<String, dynamic>? equalizerConfig() => null;
+
+  @override
+  Future<void> saveEqualizerConfig(Map<String, dynamic> config) async {}
+
   // 歌单/收藏 API 与歌词加载无关，测试中未使用：保持最小桩。
   @override
   List<MusicPlaylist> playlists() => const <MusicPlaylist>[];

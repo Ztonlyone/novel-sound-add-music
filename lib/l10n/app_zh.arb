@@ -97,5 +97,20 @@
   "musicPlaylistCreateFailed": "操作失败：{error}",
   "musicLibraryFavoriteOn": "收藏",
   "musicLibraryFavoriteOff": "取消收藏",
-  "musicPlaylistNotFound": "歌单不存在"
+  "musicPlaylistNotFound": "歌单不存在",
+  "musicEqualizerTitle": "均衡器",
+  "musicEqualizerEnable": "启用均衡器",
+  "musicEqualizerUnavailable": "当前设备不支持均衡器",
+  "musicEqualizerLoading": "加载中…",
+  "musicEqualizerReset": "重置",
+  "musicEqualizerClose": "关闭",
+  "musicEqualizerPresetFlat": "平直",
+  "musicEqualizerPresetPop": "流行",
+  "musicEqualizerPresetRock": "摇滚",
+  "musicEqualizerPresetClassical": "古典",
+  "musicEqualizerPresetVocal": "人声",
+  "musicEqualizerPresetBass": "低音增强",
+  "musicEqualizerPresetCustom": "自定义",
+  "musicEqualizerBandHz": "{hz} Hz",
+  "musicEqualizerDb": "{value} dB"
 }
