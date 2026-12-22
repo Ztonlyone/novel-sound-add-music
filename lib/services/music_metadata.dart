@@ -21,6 +21,7 @@ class MusicTags {
     this.year,
     this.pictureData,
     this.pictureMime,
+    this.lyrics,
   });
 
   /// 没有读取到任何字段时的空结果。
@@ -32,7 +33,8 @@ class MusicTags {
       trackNumber = null,
       year = null,
       pictureData = null,
-      pictureMime = null;
+      pictureMime = null,
+      lyrics = null;
 
   /// 标题（ID3 `TIT2`/`TT2`、FLAC `TITLE`、M4A `©nam`）。
   final String? title;
@@ -58,13 +60,17 @@ class MusicTags {
   /// 封面 MIME 类型，例如 `image/jpeg`。
   final String? pictureMime;
 
+  /// 内嵌歌词原文（ID3 `USLT`/`ULT`、FLAC `LYRICS`/`UNSYNCEDLYRICS`、
+  /// M4A `©lyr`）。保留原始文本与换行，只去掉末尾 NUL；没有时为 `null`。
+  final String? lyrics;
+
   /// 是否带有非空封面。
   bool get hasPicture {
     final data = pictureData;
     return data != null && data.isNotEmpty;
   }
 
-  /// 没有任何可用字段（文本、序号、年份和封面都为空）。
+  /// 没有任何可用字段（文本、序号、年份、封面和歌词都为空）。
   bool get isEmpty =>
       title == null &&
       artist == null &&
@@ -72,7 +78,8 @@ class MusicTags {
       albumArtist == null &&
       trackNumber == null &&
       year == null &&
-      !hasPicture;
+      !hasPicture &&
+      lyrics == null;
 }
 
 /// 只解析标签所需的前若干 MB；限制读取量，避免损坏文件声称超大标签时拖垮内存。
@@ -91,12 +98,12 @@ final RegExp _yearPattern = RegExp(r'\d{4}');
 /// 解析内存里的音频标签，永不抛出异常。
 ///
 /// 支持：
-/// - MP3 / 任意带 ID3v2 的文件：ID3v2.2 / 2.3 / 2.4（文本帧与 `APIC`/`PIC` 封面），
-///   并用文件末尾 128 字节的 ID3v1 补齐缺失字段；
+/// - MP3 / 任意带 ID3v2 的文件：ID3v2.2 / 2.3 / 2.4（文本帧、`USLT`/`ULT`
+///   内嵌歌词与 `APIC`/`PIC` 封面），并用文件末尾 128 字节的 ID3v1 补齐缺失字段；
 /// - 仅带 ID3v1 的文件；
-/// - FLAC：`VORBIS_COMMENT` 与 `PICTURE` 元数据块；
+/// - FLAC：`VORBIS_COMMENT`（含 `LYRICS`/`UNSYNCEDLYRICS`）与 `PICTURE` 元数据块；
 /// - MP4 / M4A：`moov.udta.meta.ilst` 下的 `©nam` / `©ART` / `©alb` / `©day` /
-///   `aART` / `trkn` / `covr`。
+///   `aART` / `trkn` / `covr` / `©lyr`。
 ///
 /// 无法识别、截断、损坏或没有任何可用字段时返回 `null`。
 MusicTags? parseMusicTags(Uint8List bytes) {
@@ -585,6 +592,7 @@ MusicTags? _mergeMissing(MusicTags? primary, MusicTags? fallback) {
     pictureMime: primary.pictureData != null
         ? primary.pictureMime
         : fallback.pictureMime,
+    lyrics: primary.lyrics ?? fallback.lyrics,
   );
 }
 
@@ -799,6 +807,8 @@ void _consumeId3Frame(
         acc.addYear(_firstYear(_decodeId3Text(data)));
       case 'PIC':
         _consumeId3Picture(acc, data, 2);
+      case 'ULT':
+        _consumeId3Lyrics(acc, data);
       default:
         break;
     }
@@ -820,26 +830,47 @@ void _consumeId3Frame(
       acc.addYear(_firstYear(_decodeId3Text(data)));
     case 'APIC':
       _consumeId3Picture(acc, data, 4);
+    case 'USLT':
+      _consumeId3Lyrics(acc, data);
     default:
       break;
   }
 }
 
+/// 按 ID3 编码字节解码文本（不拆分 NUL，也不去掉空白）。
 /// 编码字节：0=Latin-1、1=UTF-16（带 BOM）、2=UTF-16BE、3=UTF-8。
+String _decodeId3Encoded(int encoding, Uint8List bytes) {
+  return switch (encoding) {
+    0 => latin1.decode(bytes),
+    1 => _decodeUtf16(bytes, bigEndianDefault: false),
+    2 => _decodeUtf16(bytes, bigEndianDefault: true),
+    3 => _decodeUtf8(bytes),
+    _ => latin1.decode(bytes),
+  };
+}
+
 List<String> _decodeId3Text(Uint8List frame) {
   if (frame.isEmpty) {
     return const <String>[];
   }
-  final encoding = frame[0];
-  final payload = Uint8List.sublistView(frame, 1);
-  final decoded = switch (encoding) {
-    0 => latin1.decode(payload),
-    1 => _decodeUtf16(payload, bigEndianDefault: false),
-    2 => _decodeUtf16(payload, bigEndianDefault: true),
-    3 => _decodeUtf8(payload),
-    _ => latin1.decode(payload),
-  };
+  final decoded = _decodeId3Encoded(frame[0], Uint8List.sublistView(frame, 1));
   return _splitTextValues(decoded);
+}
+
+/// `USLT` / `ULT`：编码(1) + 语言(3) + 以 NUL 结尾的描述 + 歌词正文。
+/// 结构损坏（缺描述终止符、缺正文）时安全跳过；第一条非空歌词生效。
+void _consumeId3Lyrics(_TagAccumulator acc, Uint8List frame) {
+  if (frame.length < 4) {
+    return;
+  }
+  final encoding = frame[0];
+  final textStart = _skipDescription(frame, 4, encoding);
+  if (textStart == null || textStart >= frame.length) {
+    return;
+  }
+  acc.addLyrics(
+    _decodeId3Encoded(encoding, Uint8List.sublistView(frame, textStart)),
+  );
 }
 
 void _consumeId3Picture(_TagAccumulator acc, Uint8List frame, int version) {
@@ -1285,6 +1316,8 @@ void _consumeMp4Data(_TagAccumulator acc, String item, Uint8List payload) {
       acc.addAlbum(_decodeMp4Text(dataType, value));
     case 'aART':
       acc.addAlbumArtist(_decodeMp4Text(dataType, value));
+    case '\u00A9lyr':
+      acc.addLyrics(_decodeMp4RawText(dataType, value));
     case '\u00A9day':
       acc.addYear(_firstYear(_decodeMp4Text(dataType, value)));
     case 'trkn':
@@ -1308,21 +1341,25 @@ void _consumeMp4Data(_TagAccumulator acc, String item, Uint8List payload) {
   }
 }
 
-List<String> _decodeMp4Text(int dataType, Uint8List payload) {
-  final decoded = switch (dataType) {
-    2 => _decodeUtf16(payload, bigEndianDefault: true),
-    _ => _decodeUtf8(payload),
-  };
-  return _splitTextValues(decoded);
-}
+String _decodeMp4RawText(int dataType, Uint8List payload) => switch (dataType) {
+  2 => _decodeUtf16(payload, bigEndianDefault: true),
+  _ => _decodeUtf8(payload),
+};
+
+List<String> _decodeMp4Text(int dataType, Uint8List payload) =>
+    _splitTextValues(_decodeMp4RawText(dataType, payload));
 
 // ---------------------------------------------------------------------------
 // 标签累积器
 // ---------------------------------------------------------------------------
 
+/// 内嵌歌词文本上限（UTF-16 code unit）；超出部分截断，避免畸形标签撑爆内存。
+const int _maxLyricsChars = 64 * 1024;
+
 class _TagAccumulator {
   String? title;
   String? album;
+  String? lyrics;
   int? trackNumber;
   int? year;
   final Set<String> artists = <String>{};
@@ -1378,6 +1415,34 @@ class _TagAccumulator {
     }
   }
 
+  /// 第一条非空歌词生效；保留原文与换行，只去掉末尾 NUL 和开头的 BOM，
+  /// 超过 [_maxLyricsChars] 时截断。
+  void addLyrics(String raw) {
+    if (lyrics != null) {
+      return;
+    }
+    var end = raw.length;
+    while (end > 0 && raw.codeUnitAt(end - 1) == 0) {
+      end--;
+    }
+    var value = raw.substring(0, end);
+    if (value.startsWith('\uFEFF')) {
+      value = value.substring(1);
+    }
+    if (value.trim().isEmpty) {
+      return;
+    }
+    if (value.length > _maxLyricsChars) {
+      var cut = _maxLyricsChars;
+      final last = value.codeUnitAt(cut - 1);
+      if (last >= 0xD800 && last <= 0xDBFF) {
+        cut--;
+      }
+      value = value.substring(0, cut);
+    }
+    lyrics = value;
+  }
+
   void addPicture({
     required Uint8List? data,
     String? mime,
@@ -1414,6 +1479,10 @@ class _TagAccumulator {
       case 'DATE':
       case 'YEAR':
         addYear(_parseYear(value));
+      case 'LYRICS':
+      case 'UNSYNCEDLYRICS':
+      case 'UNSYNCED LYRICS':
+        addLyrics(value);
       default:
         break;
     }
@@ -1435,6 +1504,7 @@ class _TagAccumulator {
       year: year,
       pictureData: pictureData,
       pictureMime: pictureData == null ? null : pictureMime,
+      lyrics: lyrics,
     );
     return tags.isEmpty ? null : tags;
   }

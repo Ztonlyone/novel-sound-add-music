@@ -57,5 +57,12 @@
   "musicLibraryPrevious": "上一首",
   "musicLibraryPlay": "播放",
   "musicLibraryPause": "暂停",
-  "musicLibraryNext": "下一首"
+  "musicLibraryNext": "下一首",
+  "musicLibraryImportCancel": "取消导入",
+  "musicLibraryImportCancelled": "已取消，已导入 {count} 首",
+  "musicLibraryImportUnsupported": "{count} 个文件格式不支持",
+  "musicLibraryImportUnsupportedList": "不支持的格式：{names}",
+  "musicLibraryImportStorageFull": "存储空间不足或文件过大",
+  "musicLibraryImportReadFailed": "无法读取「{name}」",
+  "musicLibraryImportTooLarge": "「{name}」过大，已跳过"
 }

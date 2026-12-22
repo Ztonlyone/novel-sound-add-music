@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import 'app_log.dart';
+import 'music_formats.dart';
 import 'music_metadata.dart';
 
 /// One imported local audio file.
@@ -96,6 +97,35 @@ int _asInt(Object? value) {
 }
 
 /// A picked file waiting to be copied into the private music directory.
+/// Why one source could not be imported by [MusicLibraryStore.importSources].
+///
+/// [reason] is one of `unsupported`, `too_large`, `storage` or `read_failed`.
+@immutable
+class MusicImportFailure {
+  const MusicImportFailure({required this.name, required this.reason});
+
+  final String name;
+  final String reason;
+}
+
+/// Outcome of one [MusicLibraryStore.importSources] batch.
+///
+/// [imported] and [skipped] keep the historical counters; [failures] breaks
+/// down the skipped sources that failed for a concrete reason (duplicates and
+/// missing files are still counted in [skipped] without a failure entry).
+@immutable
+class MusicImportResult {
+  const MusicImportResult({
+    required this.imported,
+    required this.skipped,
+    this.failures = const <MusicImportFailure>[],
+  });
+
+  final int imported;
+  final int skipped;
+  final List<MusicImportFailure> failures;
+}
+
 @immutable
 class MusicImportSource {
   const MusicImportSource({required this.path, required this.name});
@@ -210,12 +240,25 @@ class MusicLibraryStore {
     return dir;
   }
 
+  /// Files larger than this use a chunked stream copy when [onFileProgress]
+  /// is provided so byte-level progress can be reported.
+  static const _chunkedCopyThresholdBytes = 1024 * 1024;
+  static const _progressReportBytes = 256 * 1024;
+  static const _progressReportIntervalMs = 100;
+
   /// Copies picked files into the private music directory. Files already
   /// imported (same name and size) are skipped. Concurrent calls are
   /// serialized so the same file cannot be imported twice in parallel.
-  Future<({int imported, int skipped})> importSources(
+  ///
+  /// Sources whose extension is not in [kSupportedAudioExtensions] are
+  /// rejected before any I/O and reported through [MusicImportResult.failures]
+  /// with reason `unsupported`. [onFileProgress] receives byte progress
+  /// `(name, copiedBytes, totalBytes)` while copying files larger than 1 MiB
+  /// and a final callback with `copiedBytes == totalBytes` per copied file.
+  Future<MusicImportResult> importSources(
     List<MusicImportSource> sources, {
     void Function(int done, int total)? onProgress,
+    void Function(String name, int copiedBytes, int totalBytes)? onFileProgress,
   }) {
     final previous = _importTail;
     final release = Completer<void>();
@@ -223,16 +266,21 @@ class MusicLibraryStore {
     return () async {
       await previous;
       try {
-        return await _importSourcesSerial(sources, onProgress: onProgress);
+        return await _importSourcesSerial(
+          sources,
+          onProgress: onProgress,
+          onFileProgress: onFileProgress,
+        );
       } finally {
         release.complete();
       }
     }();
   }
 
-  Future<({int imported, int skipped})> _importSourcesSerial(
+  Future<MusicImportResult> _importSourcesSerial(
     List<MusicImportSource> sources, {
     void Function(int done, int total)? onProgress,
+    void Function(String name, int copiedBytes, int totalBytes)? onFileProgress,
   }) async {
     final box = await _ready();
     if (box == null) throw StateError('音乐库存储不可用');
@@ -242,53 +290,73 @@ class MusicLibraryStore {
     var directory = await _musicDirectory();
     var imported = 0;
     var skipped = 0;
+    final failures = <MusicImportFailure>[];
     for (var i = 0; i < sources.length; i++) {
       final source = sources[i];
       File? target;
       var coverPath = '';
       try {
-        final file = File(source.path);
-        if (!await file.exists()) {
+        if (!isSupportedAudioName(source.name)) {
+          failures.add(
+            MusicImportFailure(name: source.name, reason: 'unsupported'),
+          );
           skipped++;
         } else {
-          final sizeBytes = await file.length();
-          if (!known.add('${source.name}|$sizeBytes')) {
+          final file = File(source.path);
+          if (!await file.exists()) {
             skipped++;
           } else {
-            final id = _newId();
-            final extension = p.extension(source.name).toLowerCase();
-            target = File(p.join(directory.path, '$id$extension'));
-            await file.copy(target.path);
-            // 从已落盘的副本解析标签：元数据与库里实际保留的字节一致；
-            // 解析永不抛出（readMusicTags 契约），仍兜底避免拖垮导入。
-            MusicTags? tags;
-            try {
-              tags = await readMusicTags(target.path);
-            } catch (error) {
-              AppLog.w('music', '读取标签失败 ${source.name}: $error');
+            final sizeBytes = await file.length();
+            if (!known.add('${source.name}|$sizeBytes')) {
+              skipped++;
+            } else {
+              final id = _newId();
+              final extension = canonicalAudioExtension(source.name);
+              target = File(p.join(directory.path, '$id.$extension'));
+              if (onFileProgress != null &&
+                  sizeBytes > _chunkedCopyThresholdBytes) {
+                await _copyWithProgress(
+                  file,
+                  target,
+                  sizeBytes,
+                  source.name,
+                  onFileProgress,
+                );
+              } else {
+                await file.copy(target.path);
+                onFileProgress?.call(source.name, sizeBytes, sizeBytes);
+              }
+              // 从已落盘的副本解析标签：元数据与库里实际保留的字节一致；
+              // 解析永不抛出（readMusicTags 契约），仍兜底避免拖垮导入。
+              MusicTags? tags;
+              try {
+                tags = await readMusicTags(target.path);
+              } catch (error) {
+                AppLog.w('music', '读取标签失败 ${source.name}: $error');
+              }
+              final tagTitle = tags?.title?.trim();
+              final title = tagTitle != null && tagTitle.isNotEmpty
+                  ? tagTitle
+                  : _titleFromName(source.name);
+              final artist = tags?.artist?.trim() ?? '';
+              final album = tags?.album?.trim() ?? '';
+              coverPath = tags != null && tags.hasPicture
+                  ? await _writeCover(id, tags, directory)
+                  : '';
+              final track = MusicTrack(
+                id: id,
+                title: title,
+                artist: artist,
+                album: album,
+                filePath: target.path,
+                sourceName: source.name,
+                sizeBytes: sizeBytes,
+                addedAt: DateTime.now().millisecondsSinceEpoch,
+                coverPath: coverPath,
+              );
+              await box.put('$_keyPrefix$id', track.toMap());
+              imported++;
             }
-            final tagTitle = tags?.title?.trim();
-            final title = tagTitle != null && tagTitle.isNotEmpty
-                ? tagTitle
-                : _titleFromName(source.name);
-            final artist = tags?.artist?.trim() ?? '';
-            final album = tags?.album?.trim() ?? '';
-            coverPath = tags != null && tags.hasPicture
-                ? await _writeCover(id, tags, directory)
-                : '';
-            final track = MusicTrack(
-              id: id,
-              title: title,
-              artist: artist,
-              album: album,
-              filePath: target.path,
-              sourceName: source.name,
-              sizeBytes: sizeBytes,
-              addedAt: DateTime.now().millisecondsSinceEpoch,
-              coverPath: coverPath,
-            );
-            await box.put('$_keyPrefix$id', track.toMap());
-            imported++;
           }
         }
       } catch (error) {
@@ -296,6 +364,12 @@ class MusicLibraryStore {
         // 任一步失败都清理本次已落盘的音频与封面，不留半截/孤儿文件；
         // 只删本次新建的 target，不碰旧记录的文件。
         await _cleanupImportArtifacts(target, coverPath);
+        failures.add(
+          MusicImportFailure(
+            name: source.name,
+            reason: _failureReasonFor(error),
+          ),
+        );
         if (error is FileSystemException) {
           // 目录可能被外部删除：重置缓存，后续来源可重建目录。
           _directoryFuture = null;
@@ -310,7 +384,75 @@ class MusicLibraryStore {
       onProgress?.call(i + 1, sources.length);
     }
     if (imported > 0) changes.value++;
-    return (imported: imported, skipped: skipped);
+    return MusicImportResult(
+      imported: imported,
+      skipped: skipped,
+      failures: List<MusicImportFailure>.unmodifiable(failures),
+    );
+  }
+
+  /// Maps an import exception to a [MusicImportFailure.reason]. Out-of-space
+  /// errors (POSIX ENOSPC 28, Windows ERROR_DISK_FULL 112 /
+  /// ERROR_HANDLE_DISK_FULL 39, or known English message fragments) are
+  /// attributed to `storage`; everything else is `read_failed`.
+  static String _failureReasonFor(Object error) {
+    if (error is FileSystemException) {
+      final code = error.osError?.errorCode;
+      final message = '${error.message} ${error.osError?.message ?? ''}'
+          .toLowerCase();
+      if (code == 28 ||
+          code == 39 ||
+          code == 112 ||
+          message.contains('no space') ||
+          message.contains('not enough space') ||
+          message.contains('disk full')) {
+        return 'storage';
+      }
+    }
+    return 'read_failed';
+  }
+
+  /// Streams [source] into [target] in bounded chunks and reports byte
+  /// progress at most every 100 ms or 256 KiB. The final callback always
+  /// arrives with `copiedBytes == totalBytes`.
+  Future<void> _copyWithProgress(
+    File source,
+    File target,
+    int totalBytes,
+    String name,
+    void Function(String name, int copiedBytes, int totalBytes) onFileProgress,
+  ) async {
+    final sink = target.openWrite();
+    var copied = 0;
+    var reported = 0;
+    final stopwatch = Stopwatch()..start();
+    var lastReportMs = 0;
+    try {
+      await for (final chunk in source.openRead()) {
+        sink.add(chunk);
+        copied += chunk.length;
+        final nowMs = stopwatch.elapsedMilliseconds;
+        if (copied - reported >= _progressReportBytes ||
+            nowMs - lastReportMs >= _progressReportIntervalMs) {
+          reported = copied;
+          lastReportMs = nowMs;
+          onFileProgress(name, copied, totalBytes);
+        }
+      }
+      // 不要先 flush：IOSink 在写入异步失败后 flush() 可能永不完成，
+      // close() 会正常暴露错误，让 importSources 能清理半成品并继续。
+      await sink.close();
+    } catch (_) {
+      try {
+        await sink.close();
+      } catch (_) {
+        // 关闭半成品流失败不影响错误归因；target 交由外层统一清理。
+      }
+      rethrow;
+    }
+    if (reported < totalBytes) {
+      onFileProgress(name, totalBytes, totalBytes);
+    }
   }
 
   Future<void> _cleanupImportArtifacts(File? target, String coverPath) async {

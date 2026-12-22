@@ -489,12 +489,18 @@ class MusicPlayer extends ChangeNotifier {
       title: track.title,
       episode: track.subtitle.isEmpty ? '本地音乐' : track.subtitle,
       chapterId: track.id,
+      // 本地封面（导入时落盘的 covers/ 图片）走 file:// URI，原生侧只读应用
+      // 私有目录；无封面时传空串，通知退回应用图标。
+      coverUrl: track.coverPath.isEmpty
+          ? ''
+          : Uri.file(track.coverPath).toString(),
       playing: playing,
       hasPrev: hasPrevious,
       hasNext: hasNext,
       positionMs: position.inMilliseconds,
       durationMs: duration.inMilliseconds,
       owner: _owner,
+      music: true,
     );
   }
 

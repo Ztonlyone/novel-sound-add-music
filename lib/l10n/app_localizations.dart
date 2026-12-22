@@ -156,6 +156,19 @@ class AppLocalizations {
   String get musicLibraryPlay => lookup('musicLibraryPlay');
   String get musicLibraryPause => lookup('musicLibraryPause');
   String get musicLibraryNext => lookup('musicLibraryNext');
+  String get musicLibraryImportCancel => lookup('musicLibraryImportCancel');
+  String musicLibraryImportCancelled(int count) =>
+      _formatMessage('musicLibraryImportCancelled', {'count': '$count'});
+  String musicLibraryImportUnsupported(int count) =>
+      _formatMessage('musicLibraryImportUnsupported', {'count': '$count'});
+  String musicLibraryImportUnsupportedList(String names) =>
+      _formatMessage('musicLibraryImportUnsupportedList', {'names': names});
+  String get musicLibraryImportStorageFull =>
+      lookup('musicLibraryImportStorageFull');
+  String musicLibraryImportReadFailed(String name) =>
+      _formatMessage('musicLibraryImportReadFailed', {'name': name});
+  String musicLibraryImportTooLarge(String name) =>
+      _formatMessage('musicLibraryImportTooLarge', {'name': name});
 
   static const Map<String, String> _zhMessages = <String, String>{
     'appTitle': '什锦铺',
@@ -218,6 +231,13 @@ class AppLocalizations {
     'musicLibraryPlay': '播放',
     'musicLibraryPause': '暂停',
     'musicLibraryNext': '下一首',
+    'musicLibraryImportCancel': '取消导入',
+    'musicLibraryImportCancelled': '已取消，已导入 {count} 首',
+    'musicLibraryImportUnsupported': '{count} 个文件格式不支持',
+    'musicLibraryImportUnsupportedList': '不支持的格式：{names}',
+    'musicLibraryImportStorageFull': '存储空间不足或文件过大',
+    'musicLibraryImportReadFailed': '无法读取「{name}」',
+    'musicLibraryImportTooLarge': '「{name}」过大，已跳过',
   };
 
   static const Map<String, String> _zhHantMessages = <String, String>{
@@ -281,6 +301,13 @@ class AppLocalizations {
     'musicLibraryPlay': '播放',
     'musicLibraryPause': '暫停',
     'musicLibraryNext': '下一首',
+    'musicLibraryImportCancel': '取消匯入',
+    'musicLibraryImportCancelled': '已取消，已匯入 {count} 首',
+    'musicLibraryImportUnsupported': '{count} 個檔案格式不支援',
+    'musicLibraryImportUnsupportedList': '不支援的格式：{names}',
+    'musicLibraryImportStorageFull': '儲存空間不足或檔案過大',
+    'musicLibraryImportReadFailed': '無法讀取「{name}」',
+    'musicLibraryImportTooLarge': '「{name}」過大，已略過',
   };
 
   static const Map<String, String> _enMessages = <String, String>{
@@ -349,6 +376,13 @@ class AppLocalizations {
     'musicLibraryPlay': 'Play',
     'musicLibraryPause': 'Pause',
     'musicLibraryNext': 'Next track',
+    'musicLibraryImportCancel': 'Cancel import',
+    'musicLibraryImportCancelled': 'Cancelled; imported {count}',
+    'musicLibraryImportUnsupported': '{count} unsupported file(s)',
+    'musicLibraryImportUnsupportedList': 'Unsupported format: {names}',
+    'musicLibraryImportStorageFull': 'Not enough storage or file too large',
+    'musicLibraryImportReadFailed': 'Could not read "{name}"',
+    'musicLibraryImportTooLarge': '"{name}" is too large and was skipped',
   };
 }
 

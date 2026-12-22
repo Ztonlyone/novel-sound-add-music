@@ -326,13 +326,25 @@ void main() {
     ) async {
       await tester.binding.setSurfaceSize(const Size(360, 800));
       addTearDown(() => tester.binding.setSurfaceSize(null));
+      // 模拟 RootShell 的 extendBody 壳层：dock 占位 90dp 会进入 body 的
+      // MediaQuery.padding.bottom，页面用它加 8dp 作为收尾留白，且内部
+      // SafeArea 不应再次消费该底部 inset。
       await tester.pumpWidget(
-        _app(home: const MusicLibraryPage(embeddedInShell: true)),
+        _app(
+          home: Scaffold(
+            extendBody: true,
+            bottomNavigationBar: const SizedBox(height: 90),
+            body: const MusicLibraryPage(embeddedInShell: true),
+          ),
+        ),
       );
       await tester.pumpAndSettle();
 
       expect(find.byType(MusicLibraryPage), findsOneWidget);
       expect(find.byType(BackButton), findsNothing);
+      final clearance = find.byKey(const ValueKey('music-dock-clearance'));
+      expect(clearance, findsOneWidget);
+      expect(tester.getSize(clearance).height, 98.0);
       final message = find.text(_emptyMessage);
       expect(message, findsOneWidget);
       final notice = tester.getRect(
@@ -340,7 +352,7 @@ void main() {
       );
       final gap = 800 - notice.bottom;
       expect(gap, greaterThanOrEqualTo(DockLayout.height));
-      expect(notice.bottom, lessThan(800));
+      expect(notice.bottom, lessThan(800 - 90));
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     });
@@ -364,6 +376,7 @@ void main() {
 
       expect(find.byType(MusicLibraryPage), findsOneWidget);
       expect(find.byType(BackButton), findsOneWidget);
+      expect(find.byKey(const ValueKey('music-dock-clearance')), findsNothing);
       final message = find.text(_emptyMessage);
       expect(message, findsOneWidget);
       final notice = tester.getRect(

@@ -232,6 +232,28 @@ internal object DocumentPickerBridge {
         return listOf(openDocument, getContent)
     }
 
+    fun buildAudioPickerIntents(): List<Intent> {
+        val audioMimes = arrayOf("audio/*", "application/ogg")
+        val openDocument = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "audio/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, audioMimes)
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        // Fallback for ROMs whose DocumentsUI is stricter about
+        // ACTION_OPEN_DOCUMENT MIME filtering. Never add
+        // application/octet-stream here: it would make every file selectable.
+        val getContent = Intent(Intent.ACTION_GET_CONTENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "audio/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, audioMimes)
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        return listOf(openDocument, getContent)
+    }
+
     fun buildBookPickerIntents(multiple: Boolean, folder: Boolean): List<Intent> {
         if (folder) {
             return listOf(

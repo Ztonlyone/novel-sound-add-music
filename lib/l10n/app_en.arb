@@ -57,5 +57,12 @@
   "musicLibraryPrevious": "Previous track",
   "musicLibraryPlay": "Play",
   "musicLibraryPause": "Pause",
-  "musicLibraryNext": "Next track"
+  "musicLibraryNext": "Next track",
+  "musicLibraryImportCancel": "Cancel import",
+  "musicLibraryImportCancelled": "Cancelled; imported {count}",
+  "musicLibraryImportUnsupported": "{count} unsupported file(s)",
+  "musicLibraryImportUnsupportedList": "Unsupported format: {names}",
+  "musicLibraryImportStorageFull": "Not enough storage or file too large",
+  "musicLibraryImportReadFailed": "Could not read \"{name}\"",
+  "musicLibraryImportTooLarge": "\"{name}\" is too large and was skipped"
 }

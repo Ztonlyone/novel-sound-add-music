@@ -75,6 +75,7 @@ class MainActivity : FlutterActivity() {
         flutterEngine.plugins.add(SystemTtsPlugin())
         flutterEngine.plugins.add(SecureKeyPlugin())
         flutterEngine.plugins.add(LocalBookPickerPlugin())
+        flutterEngine.plugins.add(MusicPickerPlugin())
         flutterEngine.plugins.add(LocalPdfRendererPlugin())
         flutterEngine.plugins.add(LibraryBackupPlugin())
         flutterEngine.plugins.add(SyncStoragePlugin())

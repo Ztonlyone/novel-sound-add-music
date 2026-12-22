@@ -5,6 +5,62 @@
 
 ---
 
+## 2026-12-22 P0 导入链路加固 + 手尾功能落地 + 模拟器全流程验证
+
+### 结论 / 决策
+
+- 按 `../后续功能详细计划-2026-12-22.md` 的 P0 主线完成：Android 导入从 `file_selector_android`（整文件入内存、singleTask 丢回调风险）迁到 `DocumentPickerBridge` + 原生 `MusicPickerPlugin` 流式暂存（64 KiB 缓冲、字节级进度、可取消、格式白名单、失败回滚）；iOS/桌面保留 `file_selector` 并共用格式白名单与 store 校验。
+- 手尾 §5.1/§5.2 同步完成：音乐通知大图支持应用私有目录 `file://` 封面，音乐通知动作文案改为「上一首/下一首」（听书「上一章/下一章」不变），本地封面同时写入 `METADATA_KEY_ALBUM_ART`。
+- §5.4 补曲目行 `Semantics(selected:)` 与高亮语义测试；歌词 groundwork 完成：纯 Dart `music_lyrics.dart` LRC 解析器 + `MusicTags.lyrics` 内嵌歌词解析（ID3 USLT/ULT、FLAC LYRICS、MP4 ©lyr），尚未接入 UI/store。
+- 第 5 个底部 tab 内嵌页实测发现底部留白过大（dock 预留重复计算），已改为 `MediaQuery.removePadding(removeBottom: embedded)` + `music-dock-clearance`（`padding.bottom + 8`）并在模拟器复验通过。
+- 独立对抗审查发现 6 类问题（大文件写入失败可能挂起、Windows 磁盘满错误归因、文件选择器过滤丢失 oga、多文件复制进度回退、并发 token 边界、取消按钮在非原生阶段无效、Semantics 标题重复、SnackBar 名称过长），已逐一修复并补测试（主要问题聚焦 92/92 通过），全量 22 文件 **304 项全过**。
+- 最终 APK（含全部 P0 + 审查修复）：普通包 `D:/flutter-install/apk/novel-sound-music-debug-arm64-1.0.207-p0final-20261222.apk`（108,681,505 B，sha1 `00b42158681ab6635122844aa01370f1ef101f89`）；共存包 `novel-sound-music-coexist-debug-arm64-1.0.207-p0final-20261222.apk`（108,681,509 B，sha1 `505d378a76adc91e8ad9378c223fd41b5250b97e`）。
+
+### 完成
+
+1. **Android 原生导入（`android/app/src/main/kotlin/com/fqapp/fqapp/`）**
+   - 新 `MusicPickerPlugin.kt`：通道 `fqapp/music_library`（`pickAudio`/`cancelImport`/`discardStaged`/`supportedExtensions`）+ `fqapp/music_library/import_progress`；`DocumentPickerBridge` 经 `standard` `DocumentPickerActivity` 发系统选择器，onActivityResult 后 `ioExecutor` 上 64 KiB 流式复制 content URI → `cacheDir/music_pick_stage/<token>-<seq>.part`，`fd.sync()` 后原子 rename 为 `.audio`；256 KiB/100ms 限流进度、取消（关流 + AtomicBoolean）、24h 暂存清扫、`StatFs` 空间上限、文件名清洗、`Outcome.release()` 全路径只调一次、detach 鲁棒。
+   - `DocumentPickerActivity.kt` 新增 `buildAudioPickerIntents()`：`ACTION_OPEN_DOCUMENT` → `ACTION_GET_CONTENT` 回退，`audio/*` + `application/ogg`，多选、READ 临时授权、不加 `application/octet-stream`。
+   - `MainActivity.kt` 注册插件。
+2. **Dart 导入链路**
+   - 新 `lib/services/music_formats.dart`：白名单 mp3/flac/m4a/mp4/m4b/aac/ogg/oga/opus/wav，`canonicalAudioExtension`（oga→ogg）、`isSupportedAudioName`、`displayExtension`。
+   - 新 `lib/services/music_picker.dart`：`MusicPicker` 抽象 + `AndroidMusicPicker`（客户端 token、cancelImport、discardStaged、EventChannel 进度映射）+ `FileSelectorMusicPicker`（非 Android）+ `mergeImportProgress`（原生复制 0–60% + store 0–40% 合并，多文件按 done/total 不回退）。
+   - `lib/services/music_library_store.dart`：`MusicImportResult{imported, skipped, failures}`、`onFileProgress`（>1 MiB 走 32KiB 分块复制并上报字节，失败 close 不挂起）、白名单校验 + 规范扩展名、磁盘空间/读取失败归因、`_importTail` 并发互斥保持。
+   - `lib/pages/music_library_page.dart`：可注入 `picker/player/store`；新 `_import` 接原生 outcome、失败/不支持/取消汇总 SnackBar、进度条、取消按钮（仅原生复制阶段）、`finally` 清理暂存；内嵌 dock 间距修复；行 `Semantics(selected:)` 且避免重复 label；拒绝名单最多 3 个名称。
+   - l10n 新增 7 个 key（三语 ARB + 手写 `app_localizations.dart`）。
+3. **通知栏与歌词 groundwork**
+   - `lib/services/music_player.dart` `_syncForeground()` 传 `coverUrl: Uri.file(coverPath).toString()` + `music: true`；`NativePlayer.startListenForeground` 新增 `music` 参数（默认 false，听书不变）；`NativePlayerPlugin` 写 `EXTRA_MUSIC`。
+   - `ListenKeepAliveService.kt`：`decodeCover` 分流本地 `file://`（限定 `filesDir`、canonical 路径校验、inSampleSize=2）与 http(s)；`ensureCover` 先于通知构建清理旧封面；`isMusic` 选择 `listen_prev_track/listen_next_track`（上一首/下一首），strings.xml 新增两条、旧字符串不变。
+   - `lib/services/music_lyrics.dart`：LRC 解析（多时间戳、offset、UTF-8/UTF-16/GBK 编码探测、二分查找当前行、永不抛异常）+ 9 个 fixtures + 32 项单测。`lib/services/music_metadata.dart`：`MusicTags.lyrics` + ID3 USLT/ULT、FLAC LYRICS/UNSYNCEDLYRICS、MP4 ©lyr 解析（64 KiB 上限、永不抛异常）+ 15 项新单测。尚未接 UI/store。
+4. **测试与 CI**：新增 `music_formats_test`（17）、`music_picker_test`（41）、`music_lyrics_test`（32）；改写 `music_library_store_test`（35）、`music_library_page_test`（16），metadata +15、player +1、tab-nav 内嵌断言；`.github/workflows/music-verify.yml` 测试清单 14→17 文件。
+5. **对抗审查修复**：`_copyWithProgress` 去掉 `flush()` 避免异步写失败死锁；Windows ENOSPC 39/112；`FileSelectorMusicPicker` filter 保留 oga；多文件复制进度按 `done/total`；取消按钮仅在 `copying/picking` 阶段显示；Semantics 不重复标题；SnackBar 名称截断。
+
+### 验证结果
+
+- `flutter analyze --no-pub`：No issues found；`git diff --check` 干净；`format_all.sh --check --since 2f4254af` 17 files 0 changed。
+- 全量 22 个测试文件 **304 passed**（1:03）；审查修复后聚焦 3 文件 92/92 通过。
+- 普通/共存 APK 均构建成功（Kotlin 编译通过），最终包见上。
+- **模拟器端到端（`emulator-5554`，普通包）**：
+  - 第 5 个 tab 内嵌留白：播放器白条底 y=2147、dock 胶囊顶 y=2169，间隙 21px≈8dp（修复前白条 1404–1919 + 灰区约 95dp）。
+  - 原生多选导入 `flac_meta.flac` + `plain_tone.mp3`：SnackBar 计数正确、文件与封面落盘、`sourceName` 保留原名；前台 Activity 确认为 `com.fqapp.fqapp/.DocumentPickerActivity`。
+  - 大文件 `large_60m.flac`（61,260,502 B）：导入成功，内存 Native Heap 23.2→26.6 MB、TOTAL PSS 895→868 MB，进度截图 `p0_2b_prog1/2.png`，无 ANR/崩溃。
+  - 重复导入：不新增文件（`dumps/p0_2c_files.txt`）；取消：多选 `aac_tone.aac` + 377MB FLAC，0.9s 时点取消 → SnackBar「已导入 1 首 / 已取消，已导入 1 首」，未完成文件不入库、暂存目录为空（`p0b_2d2_*`）。
+  - 不支持格式：`sample.wma`/`sample.ape` 在 DocumentsUI 可见；选 `sample.wma` → SnackBar「不支持的格式：sample.wma」，无新文件入库（`dumps/manual_2e_selected.xml`、`shots/manual_2e_unsupported.png`）。
+  - 通知：带封面曲目通知大图 `BITMAP 120x120`、动作「上一首/暂停/下一首/关闭」、媒体卡片显示封面；无封面曲目 `largeIcon=null`、无残留、动作仍为上一首/下一首（`p0b_2g_*`）。
+  - `dispatch next/previous` 中途播放态：media_session 从 测试歌曲A → 测试歌曲C → 测试歌曲A，均 PLAYING 且 metadata 正确（`p0b_2h_*`）。
+  - logcat 无 FATAL/ANR/E flutter（uiautomator 子进程除外）。
+- 证据：`D:/flutter-install/verify/shots/` 与 `dumps/` 下 `p0_*`、`p0b_*`、`manual_*` 前缀文件。
+
+### 遗留 / 注意
+
+- 歌词解析与 LRC 解析器已就绪但**尚未接入 UI/store**（`MusicTrack` 无 lyricsPath、无歌词面板）；歌单/收藏、EQ/频谱未实施；按计划后续推进。
+- 格式矩阵中 aac/opus/m4b/mp4 的可播放性未逐项实测（wma/ape 已被拒绝提示覆盖）；`sample.ape` 内容是改名 MP3，只验证拒绝链路。
+- 模拟器保持运行（app 停在曲库页）；共存包未上机（上一版真机验证已通过，本版仅构建）。
+- 两个验证/审查代理因模型 429 限额中断，剩余项由 main 接手完成；审查 Workflow 5 维度中 2 个 finder 完成、3 个因限额失败，已对完成的 2 维度全部修复。
+- 下个工作日入口：`../后续功能详细计划-2026-12-22.md` 的歌词 UI/store 接入、歌单/收藏、EQ，以及格式矩阵实测回填。
+
+---
+
 ## 2026-12-21（深夜）第 5 个底部 tab「本地音乐」上线 + 明日功能详细计划
 
 ### 结论 / 决策

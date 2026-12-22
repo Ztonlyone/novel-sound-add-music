@@ -154,6 +154,36 @@ List<int> _apicPayload({
   return out;
 }
 
+List<int> _id3LyricsPayload({
+  required String text,
+  String language = 'eng',
+  String descriptor = '',
+  int encoding = 3,
+}) {
+  final out = <int>[encoding, ...latin1.encode(language)];
+  switch (encoding) {
+    case 0:
+      out.addAll(latin1.encode(descriptor));
+      out.add(0);
+      out.addAll(latin1.encode(text));
+    case 1:
+      if (descriptor.isNotEmpty) {
+        out.addAll(_utf16(descriptor, littleEndian: true, bom: true));
+      }
+      out.addAll(const [0, 0]);
+      out.addAll(_utf16(text, littleEndian: true, bom: true));
+    case 2:
+      out.addAll(_utf16(descriptor, littleEndian: false, bom: false));
+      out.addAll(const [0, 0]);
+      out.addAll(_utf16(text, littleEndian: false, bom: false));
+    default:
+      out.addAll(utf8.encode(descriptor));
+      out.add(0);
+      out.addAll(utf8.encode(text));
+  }
+  return out;
+}
+
 Uint8List _buildId3v1({
   String? title,
   String? artist,
@@ -906,6 +936,364 @@ void main() {
     });
   });
 
+  group('内嵌歌词', () {
+    const multiLineLyrics =
+        '[00:00.00]第一句歌词\n[00:05.50]第二句歌词\n\n[00:10.00]副歌：中文 English';
+
+    test('ID3v2.3 USLT UTF-16 with descriptor keeps title and lyrics', () {
+      final tag = _buildId3v2(
+        bodyParts: [
+          _id3Frame('TIT2', _id3TextPayload('歌词标题', encoding: 3)),
+          _id3Frame('TPE1', _id3TextPayload('歌词歌手', encoding: 3)),
+          _id3Frame(
+            'USLT',
+            _id3LyricsPayload(
+              text: multiLineLyrics,
+              descriptor: '歌词说明',
+              encoding: 1,
+            ),
+          ),
+        ],
+      );
+
+      final tags = parseMusicTags(tag);
+      expect(tags, isNotNull);
+      expect(tags!.lyrics, multiLineLyrics);
+      expect(tags.title, '歌词标题');
+      expect(tags.artist, '歌词歌手');
+      expect(tags.isEmpty, isFalse);
+    });
+
+    test(
+      'ID3v2.4 USLT UTF-8: skips malformed/empty frames and keeps first non-empty',
+      () {
+        const first = '  保留行首空格\n结尾换行保留\n';
+        final tag = _buildId3v2(
+          version: 4,
+          bodyParts: [
+            // 不足 4 字节（缺语言和描述终止符）。
+            _id3Frame('USLT', [3, ...latin1.encode('eng')], version: 4),
+            // 描述缺少 NUL 终止符。
+            _id3Frame('USLT', [
+              3,
+              ...latin1.encode('eng'),
+              ...utf8.encode('没有终止符'),
+            ], version: 4),
+            // 空正文。
+            _id3Frame(
+              'USLT',
+              _id3LyricsPayload(text: '', encoding: 3),
+              version: 4,
+            ),
+            // 正文后跟两个 NUL 终止符。
+            _id3Frame('USLT', [
+              ..._id3LyricsPayload(text: first, encoding: 3),
+              0,
+              0,
+            ], version: 4),
+            _id3Frame(
+              'USLT',
+              _id3LyricsPayload(text: '第二段不应覆盖', encoding: 3),
+              version: 4,
+            ),
+            _id3Frame(
+              'TIT2',
+              _id3TextPayload('仍解析标题', encoding: 3),
+              version: 4,
+            ),
+          ],
+        );
+
+        final tags = parseMusicTags(tag);
+        expect(tags, isNotNull);
+        expect(tags!.lyrics, first);
+        expect(tags.title, '仍解析标题');
+      },
+    );
+
+    test('ID3v2.4 USLT supports UTF-16BE and Latin-1 encodings', () {
+      final be = _buildId3v2(
+        version: 4,
+        bodyParts: [
+          _id3Frame(
+            'USLT',
+            _id3LyricsPayload(text: '大端 UTF16\n第二行', encoding: 2),
+            version: 4,
+          ),
+        ],
+      );
+      final beTags = parseMusicTags(be);
+      expect(beTags, isNotNull);
+      expect(beTags!.lyrics, '大端 UTF16\n第二行');
+
+      final latin = _buildId3v2(
+        version: 4,
+        bodyParts: [
+          _id3Frame(
+            'USLT',
+            _id3LyricsPayload(
+              text: 'Café lyrics\nline 2',
+              descriptor: 'desc',
+              encoding: 0,
+            ),
+            version: 4,
+          ),
+        ],
+      );
+      final latinTags = parseMusicTags(latin);
+      expect(latinTags, isNotNull);
+      expect(latinTags!.lyrics, 'Café lyrics\nline 2');
+    });
+
+    test('ID3v2.2 ULT lyrics frame', () {
+      final tag = _buildId3v2(
+        version: 2,
+        bodyParts: [
+          _id3Frame('TT2', _id3TextPayload('老标题', encoding: 3), version: 2),
+          _id3Frame(
+            'ULT',
+            _id3LyricsPayload(text: '旧版歌词\n第二行', descriptor: '说明', encoding: 1),
+            version: 2,
+          ),
+        ],
+      );
+
+      final tags = parseMusicTags(tag);
+      expect(tags, isNotNull);
+      expect(tags!.title, '老标题');
+      expect(tags.lyrics, '旧版歌词\n第二行');
+    });
+
+    test('lyrics-only tag is non-empty and only trailing NULs are trimmed', () {
+      final tag = _buildId3v2(
+        bodyParts: [
+          _id3Frame('USLT', [
+            ..._id3LyricsPayload(text: '  前导空格保留\n末尾换行保留\n', encoding: 3),
+            0,
+            0,
+            0,
+          ]),
+        ],
+      );
+
+      final tags = parseMusicTags(tag);
+      expect(tags, isNotNull);
+      expect(tags!.title, isNull);
+      expect(tags.isEmpty, isFalse);
+      expect(tags.lyrics, '  前导空格保留\n末尾换行保留\n');
+      expect(const MusicTags.empty().lyrics, isNull);
+      expect(const MusicTags.empty().isEmpty, isTrue);
+    });
+
+    test('ID3v1 fallback merge preserves ID3v2 lyrics', () {
+      final v2 = _buildId3v2(
+        bodyParts: [
+          _id3Frame('USLT', _id3LyricsPayload(text: 'v2 歌词', encoding: 3)),
+        ],
+      );
+      final bytes = Uint8List.fromList([
+        ...v2,
+        ...List<int>.filled(256, 0x44),
+        ..._buildId3v1(title: 'V1 标题', artist: 'V1 歌手', asUtf8: true),
+      ]);
+
+      final tags = parseMusicTags(bytes);
+      expect(tags, isNotNull);
+      expect(tags!.lyrics, 'v2 歌词');
+      expect(tags.title, 'V1 标题');
+      expect(tags.artist, 'V1 歌手');
+    });
+
+    test('caps oversized lyrics at 64 KiB without throwing', () {
+      final huge = 'a' * (70 * 1024);
+      final tag = _buildId3v2(
+        bodyParts: [
+          _id3Frame('USLT', _id3LyricsPayload(text: huge, encoding: 3)),
+        ],
+      );
+
+      final tags = parseMusicTags(tag);
+      expect(tags, isNotNull);
+      expect(tags!.lyrics, huge.substring(0, 64 * 1024));
+    });
+
+    test('tags without lyrics frames report null lyrics', () {
+      final id3 = _buildId3v2(
+        bodyParts: [
+          _id3Frame('TIT2', _id3TextPayload('无歌词标题', encoding: 3)),
+          _id3Frame('APIC', _apicPayload(data: [1, 2, 3])),
+        ],
+      );
+      final id3Tags = parseMusicTags(id3);
+      expect(id3Tags, isNotNull);
+      expect(id3Tags!.lyrics, isNull);
+
+      final v1Only = Uint8List.fromList([
+        ...List<int>.filled(64, 0x11),
+        ..._buildId3v1(title: 'V1Title'),
+      ]);
+      final v1Tags = parseMusicTags(v1Only);
+      expect(v1Tags, isNotNull);
+      expect(v1Tags!.lyrics, isNull);
+    });
+
+    test('FLAC LYRICS / UNSYNCEDLYRICS are case-insensitive, first wins', () {
+      final flac = _buildFlac([
+        (0, List<int>.filled(34, 0)),
+        (
+          4,
+          _vorbisComment([
+            'title=FLAC 有歌词',
+            'artist=FLAC 歌手',
+            'lyrics=',
+            'UnSyncedLyrics=$multiLineLyrics',
+            'UNSYNCEDLYRICS=后面的歌词不应覆盖',
+            'UNSYNCED LYRICIST=不是歌词',
+          ]),
+        ),
+      ]);
+
+      final tags = parseMusicTags(flac);
+      expect(tags, isNotNull);
+      expect(tags!.title, 'FLAC 有歌词');
+      expect(tags.artist, 'FLAC 歌手');
+      expect(tags.lyrics, multiLineLyrics);
+
+      final lowerLyrics = _buildFlac([
+        (0, List<int>.filled(34, 0)),
+        (4, _vorbisComment(['lyrics=第一段\n第二段', 'LYRICS=不应覆盖'])),
+      ]);
+      final lowerTags = parseMusicTags(lowerLyrics);
+      expect(lowerTags, isNotNull);
+      expect(lowerTags!.title, isNull);
+      expect(lowerTags.lyrics, '第一段\n第二段');
+    });
+
+    test('FLAC without lyrics reports null lyrics', () {
+      final flac = _buildFlac([
+        (0, List<int>.filled(34, 0)),
+        (
+          4,
+          _vorbisComment(['TITLE=无歌词', 'ARTIST=歌手', 'UNSYNCED LYRICIST=词作者']),
+        ),
+      ]);
+
+      final tags = parseMusicTags(flac);
+      expect(tags, isNotNull);
+      expect(tags!.title, '无歌词');
+      expect(tags.lyrics, isNull);
+    });
+
+    test('MP4 ©lyr atom supports UTF-8 and UTF-16 with title alongside', () {
+      final mp4 = _buildMp4(
+        ilst: [
+          ..._mp4Item('\u00A9nam', [_mp4Data(1, utf8.encode('M4A 有歌词'))]),
+          ..._mp4Item('\u00A9lyr', [_mp4Data(1, utf8.encode(multiLineLyrics))]),
+        ],
+      );
+      final tags = parseMusicTags(mp4);
+      expect(tags, isNotNull);
+      expect(tags!.title, 'M4A 有歌词');
+      expect(tags.lyrics, multiLineLyrics);
+
+      final mp4Utf16 = _buildMp4(
+        ilst: [
+          ..._mp4Item('\u00A9lyr', [
+            _mp4Data(
+              2,
+              _utf16('UTF16 歌词\n第二行', littleEndian: false, bom: true),
+            ),
+          ]),
+        ],
+      );
+      final utf16Tags = parseMusicTags(mp4Utf16);
+      expect(utf16Tags, isNotNull);
+      expect(utf16Tags!.lyrics, 'UTF16 歌词\n第二行');
+    });
+
+    test('MP4 without ©lyr reports null lyrics', () {
+      final mp4 = _buildMp4(
+        ilst: [
+          ..._mp4Item('\u00A9nam', [_mp4Data(1, utf8.encode('无歌词'))]),
+          ..._mp4Item('\u00A9ART', [_mp4Data(1, utf8.encode('歌手'))]),
+        ],
+      );
+
+      final tags = parseMusicTags(mp4);
+      expect(tags, isNotNull);
+      expect(tags!.title, '无歌词');
+      expect(tags.lyrics, isNull);
+    });
+
+    test('truncated prefixes of lyrics-bearing files never throw', () {
+      final mp3 = _buildId3v2(
+        bodyParts: [
+          _id3Frame(
+            'USLT',
+            _id3LyricsPayload(
+              text: multiLineLyrics,
+              descriptor: '说明',
+              encoding: 1,
+            ),
+          ),
+          _id3Frame('TIT2', _id3TextPayload('标题', encoding: 3)),
+        ],
+      );
+      final flac = _buildFlac([
+        (0, List<int>.filled(34, 0)),
+        (4, _vorbisComment(['LYRICS=$multiLineLyrics', 'TITLE=标题'])),
+      ]);
+      final mp4 = _buildMp4(
+        ilst: [
+          ..._mp4Item('\u00A9lyr', [_mp4Data(1, utf8.encode(multiLineLyrics))]),
+          ..._mp4Item('\u00A9nam', [_mp4Data(1, utf8.encode('标题'))]),
+        ],
+      );
+
+      for (final fixture in [mp3, flac, mp4]) {
+        for (var length = 0; length <= fixture.length; length++) {
+          final prefix = Uint8List.sublistView(fixture, 0, length);
+          expect(() => parseMusicTags(prefix), returnsNormally);
+        }
+      }
+    });
+
+    test('malformed and random lyrics payloads never throw', () {
+      for (final encoding in [0, 1, 2, 3, 7]) {
+        final latin1Only = encoding == 0 || encoding == 7;
+        final payload = _id3LyricsPayload(
+          text: latin1Only ? 'lyrics\nline' : '歌词\nline',
+          descriptor: latin1Only ? 'desc' : '说明',
+          encoding: encoding,
+        );
+        for (var length = 0; length <= payload.length; length++) {
+          final tag = _buildId3v2(
+            bodyParts: [
+              _id3Frame('USLT', payload.sublist(0, length)),
+              _id3Frame('TIT2', _id3TextPayload('标题', encoding: 3)),
+            ],
+          );
+          expect(() => parseMusicTags(tag), returnsNormally);
+        }
+      }
+
+      final random = Random(20261222);
+      for (var i = 0; i < 60; i++) {
+        final payload = List<int>.generate(
+          random.nextInt(80),
+          (_) => random.nextInt(256),
+        );
+        final tag = _buildId3v2(
+          bodyParts: [
+            _id3Frame('USLT', payload),
+            _id3Frame('TIT2', _id3TextPayload('标题', encoding: 3)),
+          ],
+        );
+        expect(() => parseMusicTags(tag), returnsNormally);
+      }
+    });
+  });
+
   group('容错', () {
     test('truncated ID3v2 / FLAC / MP4 prefixes never throw', () {
       final cover = List<int>.filled(64, 0xFF);
@@ -1291,6 +1679,49 @@ void main() {
 
       final tinyFile = await writeFixture('tiny.mp3', const [0x49, 0x44, 0x33]);
       expect(await readMusicTags(tinyFile.path), isNull);
+    });
+
+    test('reads embedded lyrics from ID3v2, FLAC and M4A files', () async {
+      const lyrics = '[00:01.00]文件歌词\n第二行';
+      final id3 = _buildId3v2(
+        bodyParts: [
+          _id3Frame('TIT2', _id3TextPayload('MP3 歌词标题', encoding: 3)),
+          _id3Frame('USLT', _id3LyricsPayload(text: lyrics, encoding: 1)),
+        ],
+      );
+      final mp3File = await writeFixture('lyrics.mp3', [
+        ...id3,
+        ...List<int>.filled(64 * 1024, 0x55),
+      ]);
+      final mp3Tags = await readMusicTags(mp3File.path);
+      expect(mp3Tags, isNotNull);
+      expect(mp3Tags!.title, 'MP3 歌词标题');
+      expect(mp3Tags.lyrics, lyrics);
+
+      final flac = _buildFlac([
+        (0, List<int>.filled(34, 0)),
+        (4, _vorbisComment(['TITLE=FLAC 歌词标题', 'LYRICS=$lyrics'])),
+        (1, List<int>.filled(1024, 0)),
+      ], audio: List<int>.filled(64 * 1024, 0x22));
+      final flacFile = await writeFixture('lyrics.flac', flac);
+      final flacTags = await readMusicTags(flacFile.path);
+      expect(flacTags, isNotNull);
+      expect(flacTags!.title, 'FLAC 歌词标题');
+      expect(flacTags.lyrics, lyrics);
+
+      final mp4 = _buildMp4(
+        ilst: [
+          ..._mp4Item('\u00A9nam', [_mp4Data(1, utf8.encode('M4A 歌词标题'))]),
+          ..._mp4Item('\u00A9lyr', [_mp4Data(1, utf8.encode(lyrics))]),
+        ],
+        mdatAudio: List<int>.filled(64 * 1024, 0x33),
+        moovAfterMdat: true,
+      );
+      final mp4File = await writeFixture('lyrics.m4a', mp4);
+      final mp4Tags = await readMusicTags(mp4File.path);
+      expect(mp4Tags, isNotNull);
+      expect(mp4Tags!.title, 'M4A 歌词标题');
+      expect(mp4Tags.lyrics, lyrics);
     });
   });
 }

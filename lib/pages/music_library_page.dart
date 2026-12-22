@@ -1,57 +1,58 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:file_selector/file_selector.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../l10n/app_localizations.dart';
 import '../services/desktop_platform.dart';
 import '../services/music_library_store.dart';
+import '../services/music_picker.dart';
 import '../services/music_player.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/tablet_layout.dart';
-import '../widgets/wenku/src/dock_layout.dart';
-
-const List<String> _audioExtensions = <String>[
-  'mp3',
-  'flac',
-  'm4a',
-  'aac',
-  'ogg',
-  'opus',
-  'wav',
-  'aiff',
-  'aif',
-  'ape',
-  'wma',
-  'mp4',
-  'm4b',
-];
 
 class MusicLibraryPage extends StatefulWidget {
-  const MusicLibraryPage({super.key, this.embeddedInShell = false});
+  const MusicLibraryPage({
+    super.key,
+    this.embeddedInShell = false,
+    this.picker,
+    this.player,
+    this.store,
+  });
 
   /// 作为根壳层底部导航 tab 内嵌时，为浮动 dock 预留底部间距并隐藏返回按钮。
   final bool embeddedInShell;
+
+  /// 测试与嵌入方可注入的依赖；为空时分别回退到平台实现与单例。
+  final MusicPicker? picker;
+  final MusicPlayer? player;
+  final MusicLibraryStore? store;
 
   @override
   State<MusicLibraryPage> createState() => _MusicLibraryPageState();
 }
 
 class _MusicLibraryPageState extends State<MusicLibraryPage> {
-  final MusicLibraryStore _store = MusicLibraryStore.instance;
-  final MusicPlayer _player = MusicPlayer.instance;
+  late final MusicLibraryStore _store;
+  late final MusicPlayer _player;
+  late final MusicPicker _picker;
 
   List<MusicTrack> _tracks = const <MusicTrack>[];
   bool _loading = true;
   bool _importing = false;
-  double _importProgress = 0;
+  MusicImportProgress _copyProgress = const MusicImportProgress();
+  MusicImportProgress? _storeProgress;
+  StreamSubscription<MusicImportProgress>? _progressSubscription;
   String? _loadError;
 
   @override
   void initState() {
     super.initState();
+    _store = widget.store ?? MusicLibraryStore.instance;
+    _player = widget.player ?? MusicPlayer.instance;
+    _picker = widget.picker ?? MusicPicker.forPlatform();
     _store.changes.addListener(_reload);
     _player.addListener(_onPlayerChanged);
     unawaited(_player.restore());
@@ -60,9 +61,25 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
 
   @override
   void dispose() {
+    _cancelProgressSubscription();
     _store.changes.removeListener(_reload);
     _player.removeListener(_onPlayerChanged);
     super.dispose();
+  }
+
+  void _cancelProgressSubscription() {
+    final subscription = _progressSubscription;
+    _progressSubscription = null;
+    if (subscription == null) return;
+    unawaited(subscription.cancel().catchError((Object _) {}));
+  }
+
+  void _listenToPickerProgress() {
+    _cancelProgressSubscription();
+    _progressSubscription = _picker.progress.listen(
+      _onPickerProgress,
+      onError: (Object _) {},
+    );
   }
 
   void _onPlayerChanged() {
@@ -87,59 +104,221 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
     }
   }
 
+  double? get _progressFraction =>
+      mergeImportProgress(copy: _copyProgress, store: _storeProgress).fraction;
+
+  void _onPickerProgress(MusicImportProgress progress) {
+    if (!mounted || !_importing || _storeProgress != null) return;
+    setState(() => _copyProgress = progress);
+  }
+
   Future<void> _import() async {
     if (_importing) return;
     final l10n = AppLocalizations.of(context);
-    final List<XFile> files;
-    try {
-      files = await openFiles(
-        acceptedTypeGroups: [
-          XTypeGroup(
-            label: l10n.musicLibraryAudioTypeLabel,
-            extensions: _audioExtensions,
-            mimeTypes: const ['audio/*'],
-            uniformTypeIdentifiers: const ['public.audio'],
-          ),
-        ],
-        confirmButtonText: l10n.musicLibraryImportConfirm,
-      );
-    } catch (_) {
-      if (!mounted) return;
-      _showMessage(l10n.musicLibraryPickerFailed);
-      return;
-    }
-    if (files.isEmpty || !mounted) return;
+    MusicPickOutcome? outcome;
     setState(() {
       _importing = true;
-      _importProgress = 0;
+      _copyProgress = const MusicImportProgress(
+        stage: MusicImportStage.picking,
+      );
+      _storeProgress = null;
     });
+    _listenToPickerProgress();
     try {
-      final result = await _store.importSources(
-        [
-          for (final file in files)
-            MusicImportSource(path: file.path, name: file.name),
-        ],
-        onProgress: (done, total) {
-          if (!mounted) return;
-          setState(() => _importProgress = total == 0 ? 0 : done / total);
-        },
-      );
-      if (!mounted) return;
-      _showMessage(
-        result.imported == 0
-            ? l10n.musicLibraryImportNone
-            : '${l10n.musicLibraryImported(result.imported)}'
-                  '${result.skipped > 0 ? l10n.musicLibraryImportSkipped(result.skipped) : ''}',
-      );
-    } catch (error) {
-      if (mounted) _showMessage(l10n.musicLibraryImportFailed('$error'));
-    } finally {
-      if (mounted) {
-        setState(() {
-          _importing = false;
-          _importProgress = 0;
-        });
+      try {
+        outcome = await _picker.pickAudio(
+          chooserTitle: l10n.musicLibraryImportConfirm,
+        );
+      } on PlatformException catch (error) {
+        if (!mounted) return;
+        final code = error.code.toUpperCase();
+        final message =
+            const <String>{
+              'PICKER_BUSY',
+              'NO_ACTIVITY',
+              'PICKER_UNAVAILABLE',
+            }.contains(code)
+            ? l10n.musicLibraryPickerFailed
+            : l10n.musicLibraryImportFailed(
+                (error.message ?? '').trim().isNotEmpty
+                    ? error.message!
+                    : error.code,
+              );
+        _showMessage(message);
+        return;
+      } on MissingPluginException {
+        if (mounted) _showMessage(l10n.musicLibraryPickerFailed);
+        return;
+      } catch (_) {
+        if (mounted) _showMessage(l10n.musicLibraryPickerFailed);
+        return;
       }
+      if (!mounted) return;
+      final files = outcome.files;
+      final rejected = outcome.rejected;
+      if (files.isEmpty && rejected.isEmpty) {
+        // 用户取消或空结果：保持原有行为，不弹提示。
+        return;
+      }
+      MusicImportResult? result;
+      var failedToImport = false;
+      if (files.isNotEmpty) {
+        setState(() {
+          _storeProgress = MusicImportProgress(
+            total: files.length,
+            stage: MusicImportStage.importing,
+          );
+        });
+        try {
+          result = await _store.importSources(
+            [
+              for (final file in files)
+                MusicImportSource(path: file.stagedPath, name: file.name),
+            ],
+            onProgress: (done, total) {
+              if (!mounted) return;
+              setState(() {
+                _storeProgress = MusicImportProgress(
+                  done: done,
+                  total: total,
+                  stage: done >= total && total > 0
+                      ? MusicImportStage.done
+                      : MusicImportStage.importing,
+                );
+              });
+            },
+            onFileProgress: (_, copiedBytes, totalBytes) {
+              if (!mounted) return;
+              setState(() {
+                final previous = _storeProgress;
+                _storeProgress = MusicImportProgress(
+                  copiedBytes: copiedBytes,
+                  totalBytes: totalBytes,
+                  done: previous?.done ?? 0,
+                  total: previous?.total ?? 0,
+                  stage: MusicImportStage.importing,
+                );
+              });
+            },
+          );
+        } catch (error) {
+          failedToImport = true;
+          if (mounted) _showMessage(l10n.musicLibraryImportFailed('$error'));
+        }
+      }
+      if (!mounted || failedToImport) return;
+      final imported = result?.imported ?? 0;
+      final skipped = result?.skipped ?? 0;
+      final failures = result?.failures ?? const <MusicImportFailure>[];
+      final message = _importSummary(
+        l10n,
+        imported: imported,
+        skipped: skipped,
+        rejected: rejected,
+        failures: failures,
+        cancelled: outcome.cancelled,
+      );
+      if (message != null) _showMessage(message);
+    } finally {
+      final staged = outcome?.files ?? const <MusicPickedFile>[];
+      try {
+        await _picker.discardStaged(staged);
+      } catch (_) {
+        // 暂存清理尽力而为，不能影响页面状态复位。
+      }
+      _cancelProgressSubscription();
+      _copyProgress = const MusicImportProgress();
+      _storeProgress = null;
+      if (mounted) {
+        setState(() => _importing = false);
+      } else {
+        _importing = false;
+      }
+    }
+  }
+
+  String? _importSummary(
+    AppLocalizations l10n, {
+    required int imported,
+    required int skipped,
+    required List<MusicRejectedFile> rejected,
+    required List<MusicImportFailure> failures,
+    required bool cancelled,
+  }) {
+    final segments = <String>[];
+    if (imported > 0) {
+      final skippedPart = skipped > 0
+          ? l10n.musicLibraryImportSkipped(skipped)
+          : '';
+      segments.add('${l10n.musicLibraryImported(imported)}$skippedPart');
+    } else if (skipped > 0 && rejected.isEmpty && failures.isEmpty) {
+      segments.add(l10n.musicLibraryImportNone);
+    }
+    final unsupportedNames = <String>{
+      for (final item in rejected)
+        if (item.reason == 'unsupported' && item.name.trim().isNotEmpty)
+          item.name,
+      for (final failure in failures)
+        if (failure.reason == 'unsupported' && failure.name.trim().isNotEmpty)
+          failure.name,
+    };
+    if (unsupportedNames.isNotEmpty) {
+      if (unsupportedNames.length > 1) {
+        segments.add(
+          l10n.musicLibraryImportUnsupported(unsupportedNames.length),
+        );
+      }
+      final names = unsupportedNames.toList(growable: false);
+      final shown = names.take(3).join(', ');
+      segments.add(
+        l10n.musicLibraryImportUnsupportedList(
+          names.length > 3 ? '$shown …' : shown,
+        ),
+      );
+    }
+    for (final item in rejected) {
+      if (item.reason == 'too_large' && item.name.trim().isNotEmpty) {
+        segments.add(l10n.musicLibraryImportTooLarge(item.name));
+      }
+    }
+    for (final failure in failures) {
+      if (failure.reason == 'too_large' && failure.name.trim().isNotEmpty) {
+        segments.add(l10n.musicLibraryImportTooLarge(failure.name));
+      }
+    }
+    final hasStorage =
+        rejected.any((item) => item.reason == 'storage') ||
+        failures.any((item) => item.reason == 'storage');
+    if (hasStorage) segments.add(l10n.musicLibraryImportStorageFull);
+    final readFailed = <String>{
+      for (final item in rejected)
+        if (item.reason == 'read_failed' && item.name.trim().isNotEmpty)
+          item.name,
+      for (final failure in failures)
+        if (failure.reason != 'unsupported' &&
+            failure.reason != 'storage' &&
+            failure.reason != 'too_large' &&
+            failure.name.trim().isNotEmpty)
+          failure.name,
+    };
+    for (final name in readFailed) {
+      segments.add(l10n.musicLibraryImportReadFailed(name));
+    }
+    if (cancelled && imported > 0) {
+      segments.add(l10n.musicLibraryImportCancelled(imported));
+    }
+    if (segments.isEmpty && skipped > 0) {
+      segments.add(l10n.musicLibraryImportNone);
+    }
+    if (segments.isEmpty) return null;
+    return segments.join('\n');
+  }
+
+  Future<void> _cancelImport() async {
+    try {
+      await _picker.cancelCurrent();
+    } catch (_) {
+      // 取消失败由 pickAudio 的最终结果反馈，按钮点击不抛异常。
     }
   }
 
@@ -189,9 +368,7 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
         widget.embeddedInShell &&
         !isWindowsDesktop &&
         !TabletLayout.activeOf(context);
-    final bottomClearance = embedded
-        ? DockLayout.scrollPaddingOf(context) - 24.0
-        : 0.0;
+    final dockFootprint = embedded ? MediaQuery.paddingOf(context).bottom : 0.0;
     return Scaffold(
       backgroundColor: palette.canvas,
       appBar: AppBar(
@@ -199,15 +376,12 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
         automaticallyImplyLeading: !embedded,
         title: Text(l10n.settingsMusicTitle),
         actions: [
-          if (_importing)
-            const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 18),
-              child: Center(
-                child: SizedBox.square(
-                  dimension: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                ),
-              ),
+          if (_importing && _storeProgress == null)
+            IconButton(
+              key: const ValueKey('music-import-cancel'),
+              tooltip: l10n.musicLibraryImportCancel,
+              onPressed: _cancelImport,
+              icon: const Icon(LucideIcons.x),
             )
           else
             IconButton(
@@ -218,17 +392,23 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
             ),
         ],
       ),
-      body: Column(
-        children: [
-          if (_importing)
-            LinearProgressIndicator(
-              value: _importProgress == 0 ? null : _importProgress,
-            ),
-          Expanded(child: _buildBody(palette, l10n)),
-          if (_player.current != null)
-            _MusicPlayerBar(player: _player, palette: palette),
-          if (bottomClearance > 0) SizedBox(height: bottomClearance),
-        ],
+      body: MediaQuery.removePadding(
+        context: context,
+        removeTop: false,
+        removeBottom: embedded,
+        child: Column(
+          children: [
+            if (_importing) LinearProgressIndicator(value: _progressFraction),
+            Expanded(child: _buildBody(palette, l10n)),
+            if (_player.current != null)
+              _MusicPlayerBar(player: _player, palette: palette),
+            if (embedded)
+              SizedBox(
+                key: const ValueKey('music-dock-clearance'),
+                height: dockFootprint + 8.0,
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -267,68 +447,78 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
       itemBuilder: (context, index) {
         final track = _tracks[index];
         final active = track.id == currentId;
-        return InkWell(
-          key: ValueKey('music-track-${track.id}'),
-          onTap: () => _play(track),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 10, 8, 10),
-            child: Row(
-              children: [
-                _TrackLeading(
-                  coverPath: track.coverPath,
-                  active: active,
-                  playing: _player.playing,
-                  palette: palette,
-                ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        track.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 15,
-                          height: 1.3,
-                          fontWeight: active
-                              ? FontWeight.w600
-                              : FontWeight.w400,
-                          color: active ? palette.accentFill : palette.ink,
-                        ),
-                      ),
-                      if (track.subtitle.isNotEmpty)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 2),
-                          child: Text(
-                            track.subtitle,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              color: palette.muted,
-                            ),
+        return Semantics(
+          selected: active,
+          button: true,
+          // 不设 label：子树的 Text 已提供标题/副标题/时长，重复设置会让
+          // TalkBack 把标题念两遍。
+          child: InkWell(
+            key: ValueKey('music-track-${track.id}'),
+            onTap: () => _play(track),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 8, 10),
+              child: Row(
+                children: [
+                  _TrackLeading(
+                    coverPath: track.coverPath,
+                    active: active,
+                    playing: _player.playing,
+                    palette: palette,
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          track.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 15,
+                            height: 1.3,
+                            fontWeight: active
+                                ? FontWeight.w600
+                                : FontWeight.w400,
+                            color: active ? palette.accentFill : palette.ink,
                           ),
                         ),
-                    ],
-                  ),
-                ),
-                if (track.durationMs > 0)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    child: Text(
-                      _formatMs(track.durationMs),
-                      style: TextStyle(fontSize: 12, color: palette.muted),
+                        if (track.subtitle.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 2),
+                            child: Text(
+                              track.subtitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                color: palette.muted,
+                              ),
+                            ),
+                          ),
+                      ],
                     ),
                   ),
-                IconButton(
-                  key: ValueKey('music-delete-${track.id}'),
-                  tooltip: l10n.actionDelete,
-                  onPressed: () => _delete(track),
-                  icon: Icon(LucideIcons.trash, size: 18, color: palette.muted),
-                ),
-              ],
+                  if (track.durationMs > 0)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      child: Text(
+                        _formatMs(track.durationMs),
+                        style: TextStyle(fontSize: 12, color: palette.muted),
+                      ),
+                    ),
+                  IconButton(
+                    key: ValueKey('music-delete-${track.id}'),
+                    tooltip: l10n.actionDelete,
+                    onPressed: () => _delete(track),
+                    icon: Icon(
+                      LucideIcons.trash,
+                      size: 18,
+                      color: palette.muted,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         );

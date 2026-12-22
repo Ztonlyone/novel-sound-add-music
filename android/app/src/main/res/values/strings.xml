@@ -8,6 +8,9 @@
     <string name="listen_play">播放</string>
     <string name="listen_pause">暂停</string>
     <string name="listen_next">下一章</string>
+    <!-- 音乐播放（本地曲目）的通知动作文案；听书/听视频仍用 listen_prev/listen_next。 -->
+    <string name="listen_prev_track">上一首</string>
+    <string name="listen_next_track">下一首</string>
     <string name="listen_stop">关闭</string>
     <!-- AI 校对请求前台服务（不包含书名/章节名，避免锁屏泄露）。 -->
     <string name="ai_request_channel_name">AI 校对请求</string>

@@ -438,6 +438,43 @@ void main() {
           host.lastCall('startListenForeground').arguments as Map;
       expect(foreground['positionMs'], 12000);
       expect(foreground['playing'], isTrue);
+      expect(foreground['coverUrl'], '');
+      expect(foreground['music'], isTrue);
+
+      await player.stop();
+      await _settle();
+    },
+  );
+
+  test(
+    'foreground notification sends local cover URI, music flag and clears cover when switching',
+    () async {
+      final player = MusicPlayer.forTesting();
+      final cover = p.join(temp.path, 'music', 'covers', 'c0.jpg');
+      final withCover = _track(
+        temp,
+        'c0',
+        durationMs: 60000,
+        addedAt: 1,
+        coverPath: cover,
+      );
+      final withoutCover = _track(temp, 'c1', durationMs: 60000, addedAt: 2);
+      await player.playQueue([withCover, withoutCover], 0);
+      await _settle();
+
+      var foreground = host.lastCall('startListenForeground').arguments as Map;
+      expect(foreground['coverUrl'], Uri.file(cover).toString());
+      expect(foreground['music'], isTrue);
+      expect(foreground['title'], withCover.title);
+
+      await player.next();
+      await _settle();
+
+      expect(player.current?.id, withoutCover.id);
+      foreground = host.lastCall('startListenForeground').arguments as Map;
+      expect(foreground['coverUrl'], '');
+      expect(foreground['music'], isTrue);
+      expect(foreground['title'], withoutCover.title);
 
       await player.stop();
       await _settle();
@@ -561,6 +598,7 @@ MusicTrack _track(
   String album = '',
   int durationMs = 0,
   int addedAt = 0,
+  String coverPath = '',
 }) {
   final fileName = '$id.mp3';
   return MusicTrack(
@@ -573,6 +611,7 @@ MusicTrack _track(
     sizeBytes: 1024,
     addedAt: addedAt,
     durationMs: durationMs,
+    coverPath: coverPath,
   );
 }
 

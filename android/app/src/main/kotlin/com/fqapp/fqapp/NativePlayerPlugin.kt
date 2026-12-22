@@ -551,11 +551,18 @@ class NativePlayerPlugin internal constructor(
                 val intent = Intent(context, ListenKeepAliveService::class.java).apply {
                     putExtra(ListenKeepAliveService.EXTRA_TITLE, call.argument<String>("title"))
                     putExtra(ListenKeepAliveService.EXTRA_EPISODE, call.argument<String>("episode"))
-                    // 通知大图与媒体卡封面用当前作品封面（issue #123）。空串时
-                    // 服务退回应用图标。
+                    // 通知大图与媒体卡封面用当前作品封面（issue #123）。支持
+                    // http(s) 地址与应用私有目录内的 file:// 本地封面（音乐）；
+                    // 空串时服务退回应用图标。
                     putExtra(
                         ListenKeepAliveService.EXTRA_COVER_URL,
                         call.argument<String>("coverUrl")
+                    )
+                    // 音乐场景：通知动作文案用「上一首/下一首」；缺省 false
+                    // 保持听书/听视频的「上一章/下一章」。
+                    putExtra(
+                        ListenKeepAliveService.EXTRA_MUSIC,
+                        call.argument<Boolean>("music") == true
                     )
                     putExtra(
                         ListenKeepAliveService.EXTRA_PLAYING,

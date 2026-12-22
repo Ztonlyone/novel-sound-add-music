@@ -360,9 +360,10 @@ void main() {
       '123.mp3': '123',
       // The whole base is stripped; existing rule falls back to base.
       '05-.mp3': '05-',
-      // No extension.
-      '晴天': '晴天',
-      '01 - 无扩展名': '无扩展名',
+      // The old no-extension cases still exercise base stripping after the
+      // format whitelist started rejecting extensionless files.
+      '晴天.mp3': '晴天',
+      '01 - 无扩展名.mp3': '无扩展名',
       // Only the last extension is removed; inner dots remain.
       '01 - 晴天.live.mp3': '晴天.live',
       'song.flac.mp3': 'song.flac',
@@ -377,6 +378,7 @@ void main() {
     final result = await store.importSources(items);
 
     expect((result.imported, result.skipped), (items.length, 0));
+    expect(result.failures, isEmpty);
     expect(store.changes.value, 1);
     final byName = {
       for (final track in store.tracks()) track.sourceName: track.title,
@@ -385,11 +387,11 @@ void main() {
       expect(byName[entry.key], entry.value, reason: entry.key);
     }
 
-    final noExtension = store.tracks().singleWhere(
-      (track) => track.sourceName == '晴天',
+    final yesterday = store.tracks().singleWhere(
+      (track) => track.sourceName == '晴天.mp3',
     );
-    expect(p.basename(noExtension.filePath), noExtension.id);
-    expect(File(noExtension.filePath).existsSync(), isTrue);
+    expect(p.basename(yesterday.filePath), '${yesterday.id}.mp3');
+    expect(File(yesterday.filePath).existsSync(), isTrue);
 
     final upper = store.tracks().singleWhere(
       (track) => track.sourceName == '04 - 大写.MP3',
@@ -1286,6 +1288,9 @@ void main() {
       // The source copied into the stale directory fails and is skipped;
       // the directory is rebuilt so the following source imports normally.
       expect((second.imported, second.skipped), (1, 1));
+      expect(second.failures.map((f) => (f.name, f.reason)).toList(), [
+        ('02 - 重建中.mp3', 'read_failed'),
+      ]);
       expect(progress, [(1, 2), (2, 2)]);
       expect(calls, 2);
       expect(musicDir.existsSync(), isTrue);
@@ -1385,6 +1390,133 @@ void main() {
     expect(store.tracks().single.sourceName, '01 - 并发.mp3');
     expect(musicFiles(), hasLength(1));
   });
+
+  test(
+    'importSources rejects unsupported extensions without copying',
+    () async {
+      final ape = source('song.ape', [1, 2, 3]);
+      final wma = source('voice.wma', [4, 5, 6]);
+      final noExt = source('plain', [7, 8]);
+      final aiff = source('track.aiff', [9, 10]);
+      final ok = source('good.mp3', [11, 12]);
+      final progress = <(int, int)>[];
+      final result = await store.importSources([
+        ape,
+        wma,
+        noExt,
+        aiff,
+        ok,
+      ], onProgress: (done, total) => progress.add((done, total)));
+
+      expect((result.imported, result.skipped), (1, 4));
+      expect(progress, [(1, 5), (2, 5), (3, 5), (4, 5), (5, 5)]);
+      expect(result.failures.map((f) => (f.name, f.reason)).toList(), [
+        ('song.ape', 'unsupported'),
+        ('voice.wma', 'unsupported'),
+        ('plain', 'unsupported'),
+        ('track.aiff', 'unsupported'),
+      ]);
+      expect(store.changes.value, 1);
+      expect(store.tracks().single.sourceName, 'good.mp3');
+      expect(musicFiles(), hasLength(1));
+      expect(
+        p.basename(musicFiles().single.path),
+        '${store.tracks().single.id}.mp3',
+      );
+      // Rejected sources are never modified or deleted by the store.
+      for (final rejected in [ape, wma, noExt, aiff]) {
+        expect(File(rejected.path).existsSync(), isTrue, reason: rejected.name);
+      }
+      expect(File(ape.path).readAsBytesSync(), [1, 2, 3]);
+    },
+  );
+
+  test(
+    'importSources stores .oga sources with the canonical .ogg extension',
+    () async {
+      final result = await store.importSources([
+        source('Voice.OGA', [1, 2, 3, 4]),
+      ]);
+
+      expect((result.imported, result.skipped), (1, 0));
+      expect(result.failures, isEmpty);
+      final track = store.tracks().single;
+      expect(track.sourceName, 'Voice.OGA');
+      expect(p.basename(track.filePath), '${track.id}.ogg');
+      expect(File(track.filePath).readAsBytesSync(), [1, 2, 3, 4]);
+    },
+  );
+
+  test(
+    'importSources reports monotonic byte progress for large files',
+    () async {
+      const sizeBytes = 8 * 1024 * 1024 + 12345;
+      final large = File(p.join(sources.path, 'large.flac'));
+      final handle = await large.open(mode: FileMode.write);
+      final block = List<int>.filled(64 * 1024, 7);
+      var remaining = sizeBytes;
+      while (remaining > 0) {
+        final chunk = remaining < block.length ? remaining : block.length;
+        await handle.writeFrom(block, 0, chunk);
+        remaining -= chunk;
+      }
+      await handle.close();
+
+      final events = <(String, int, int)>[];
+      final progress = <(int, int)>[];
+      final result = await store.importSources(
+        [MusicImportSource(path: large.path, name: 'large.flac')],
+        onProgress: (done, total) => progress.add((done, total)),
+        onFileProgress: (name, copied, total) =>
+            events.add((name, copied, total)),
+      );
+
+      expect((result.imported, result.skipped), (1, 0));
+      expect(progress, [(1, 1)]);
+      expect(events.length, greaterThanOrEqualTo(2));
+      expect(events.every((e) => e.$1 == 'large.flac'), isTrue);
+      for (var i = 1; i < events.length; i++) {
+        expect(
+          events[i].$2,
+          greaterThanOrEqualTo(events[i - 1].$2),
+          reason: 'copied bytes must be monotonic',
+        );
+        expect(events[i].$2, lessThanOrEqualTo(events[i].$3));
+      }
+      expect(events.last.$2, sizeBytes);
+      expect(events.last.$3, sizeBytes);
+      // Final event after completion carries copied == total.
+      expect(events.last.$2, events.last.$3);
+
+      final track = store.tracks().single;
+      expect(track.sizeBytes, sizeBytes);
+      expect(p.basename(track.filePath), '${track.id}.flac');
+      expect(File(track.filePath).lengthSync(), sizeBytes);
+      final copied = File(track.filePath).openRead();
+      var totalRead = 0;
+      await for (final chunk in copied) {
+        totalRead += chunk.length;
+      }
+      expect(totalRead, sizeBytes);
+    },
+  );
+
+  test(
+    'importSources reports a final byte progress callback for small files',
+    () async {
+      final events = <(String, int, int)>[];
+      final result = await store.importSources(
+        [
+          source('small.mp3', [1, 2, 3, 4]),
+        ],
+        onFileProgress: (name, copied, total) =>
+            events.add((name, copied, total)),
+      );
+
+      expect((result.imported, result.skipped), (1, 0));
+      expect(events, [('small.mp3', 4, 4)]);
+    },
+  );
 }
 
 Future<bool> _lockAudioFile(String path) async {

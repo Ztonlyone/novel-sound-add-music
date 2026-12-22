@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:material_ui/material_ui.dart';
@@ -11,12 +13,58 @@ import 'package:fqapp/pages/music_library_page.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/music_library_store.dart';
+import 'package:fqapp/services/music_picker.dart';
+import 'package:fqapp/services/music_player.dart';
+import 'package:fqapp/services/native_player.dart';
+import 'package:fqapp/services/platform_channel.dart';
+import 'package:fqapp/widgets/home/home_design.dart';
 
 import 'support/temp_dir.dart';
 
 const _emptyMessage = '曲库还是空的。导入本地音频文件后，就能在这里播放。';
-const _pathProviderChannel = MethodChannel('plugins.flutter.io/path_provider');
-const _fileSelectorChannel = MethodChannel('plugins.flutter.io/file_selector');
+
+const _nativeChannel = 'fqapp/native_player';
+const _eventsChannel = 'fqapp/native_player/events';
+int _playerIdCounter = 5000;
+
+/// Minimal native-player mock for the §5.4 semantics/highlight test.
+class _NativeHost {
+  _NativeHost(this._events);
+
+  final StreamController<dynamic> _events;
+
+  Future<dynamic> invoke(String channel, String method, dynamic args) async {
+    if (channel != _nativeChannel) return null;
+    switch (method) {
+      case 'create':
+        final playerId = _playerIdCounter++;
+        scheduleMicrotask(() {
+          if (!_events.isClosed) {
+            _events.add({
+              'playerId': playerId,
+              'type': 'created',
+              'value': playerId,
+            });
+          }
+        });
+        return <String, dynamic>{'playerId': playerId};
+      case 'play':
+        final id = (args as Map)['id'] as int;
+        if (!_events.isClosed) {
+          _events.add({'playerId': id, 'type': 'playing', 'value': true});
+        }
+        return null;
+      case 'pause':
+        final id = (args as Map)['id'] as int;
+        if (!_events.isClosed) {
+          _events.add({'playerId': id, 'type': 'playing', 'value': false});
+        }
+        return null;
+      default:
+        return null;
+    }
+  }
+}
 
 Widget _app(Widget home) => MaterialApp(
   theme: AppTheme.createTheme(Brightness.light, style: AppThemeStyle.classic),
@@ -28,44 +76,133 @@ Widget _app(Widget home) => MaterialApp(
   home: home,
 );
 
+/// In-memory store double; never touches Hive or the real music directory.
+class _FakeStore extends MusicLibraryStore {
+  _FakeStore({List<MusicTrack> tracks = const <MusicTrack>[]})
+    : _tracks = List<MusicTrack>.of(tracks);
+
+  final List<MusicTrack> _tracks;
+  final List<List<MusicImportSource>> batches = <List<MusicImportSource>>[];
+  MusicImportResult nextResult = const MusicImportResult(
+    imported: 1,
+    skipped: 0,
+  );
+  Object? importError;
+  Completer<void>? importGate;
+  void Function(int done, int total)? lastOnProgress;
+  void Function(String name, int copiedBytes, int totalBytes)?
+  lastOnFileProgress;
+  int removeCalls = 0;
+
+  @override
+  bool get isReady => true;
+
+  @override
+  Future<void> warmUp() async {}
+
+  @override
+  List<MusicTrack> tracks() {
+    final rows = List<MusicTrack>.of(_tracks);
+    rows.sort((a, b) {
+      final byAdded = a.addedAt.compareTo(b.addedAt);
+      return byAdded != 0 ? byAdded : a.title.compareTo(b.title);
+    });
+    return List<MusicTrack>.unmodifiable(rows);
+  }
+
+  @override
+  MusicTrack? trackById(String id) {
+    for (final track in _tracks) {
+      if (track.id == id) return track;
+    }
+    return null;
+  }
+
+  @override
+  Future<MusicImportResult> importSources(
+    List<MusicImportSource> sources, {
+    void Function(int done, int total)? onProgress,
+    void Function(String name, int copiedBytes, int totalBytes)? onFileProgress,
+  }) async {
+    batches.add(List<MusicImportSource>.of(sources));
+    lastOnProgress = onProgress;
+    lastOnFileProgress = onFileProgress;
+    final gate = importGate;
+    if (gate != null) await gate.future;
+    final error = importError;
+    if (error != null) throw error;
+    return nextResult;
+  }
+
+  @override
+  Future<void> remove(MusicTrack track) async {
+    removeCalls++;
+    _tracks.removeWhere((item) => item.id == track.id);
+    changes.value++;
+  }
+}
+
+/// Controllable picker double; records every contract call.
+class _FakePicker implements MusicPicker {
+  MusicPickOutcome outcome = const MusicPickOutcome(cancelled: true);
+  Object? pickError;
+  Completer<MusicPickOutcome>? pendingPick;
+  StreamController<MusicImportProgress>? _progress;
+  int pickCalls = 0;
+  final List<String?> chooserTitles = <String?>[];
+  int cancelCalls = 0;
+  final List<List<MusicPickedFile>> discarded = <List<MusicPickedFile>>[];
+
+  StreamController<MusicImportProgress> _controller() =>
+      _progress ??= StreamController<MusicImportProgress>.broadcast();
+
+  void emit(MusicImportProgress progress) => _controller().add(progress);
+
+  Future<void> close() async {
+    await _progress?.close();
+  }
+
+  @override
+  Stream<MusicImportProgress> get progress => _controller().stream;
+
+  @override
+  Future<MusicPickOutcome> pickAudio({String? chooserTitle}) async {
+    pickCalls++;
+    chooserTitles.add(chooserTitle);
+    final pending = pendingPick;
+    if (pending != null) return pending.future;
+    final error = pickError;
+    if (error != null) throw error;
+    return outcome;
+  }
+
+  @override
+  Future<void> cancelCurrent() async {
+    cancelCalls++;
+  }
+
+  @override
+  Future<void> discardStaged(Iterable<MusicPickedFile> files) async {
+    discarded.add(List<MusicPickedFile>.of(files));
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   late Directory hiveDir;
-  late Directory supportDir;
-  late Box<dynamic> box;
-  late TestDefaultBinaryMessenger messenger;
+  late _FakePicker picker;
+  late _FakeStore store;
 
   setUpAll(() async {
     hiveDir = await Directory.systemTemp.createTemp('fqapp-music-page-');
-    supportDir = await Directory.systemTemp.createTemp(
-      'fqapp-music-page-support-',
-    );
-    messenger =
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    // MusicLibraryStore copies imported files into
-    // <application support>/music; keep that directory alive for the whole
-    // file because the singleton caches its resolved directory.
-    messenger.setMockMethodCallHandler(_pathProviderChannel, (call) async {
-      return switch (call.method) {
-        'getApplicationSupportDirectory' ||
-        'getApplicationDocumentsDirectory' ||
-        'getTemporaryDirectory' => supportDir.path,
-        _ => null,
-      };
-    });
     Hive.init(hiveDir.path);
-    // Open the singleton's box outside the widget test's fake-async zone so
-    // the page's initState warmUp() completes without real I/O.
+    // Open the singleton's box outside the widget test's fake-async zone:
+    // MusicPlayer.restore() reads the singleton store's playback state.
     await MusicLibraryStore.instance.warmUp();
-    box = Hive.box<dynamic>(MusicLibraryStore.boxName);
   });
 
   tearDownAll(() async {
-    messenger.setMockMethodCallHandler(_pathProviderChannel, null);
-    messenger.setMockMethodCallHandler(_fileSelectorChannel, null);
-    // Hive's box change stream may still hold a listener scheduled in the
-    // last widget test's fake zone; do not let close() block the test run.
     try {
       await Hive.close().timeout(
         const Duration(seconds: 2),
@@ -73,22 +210,17 @@ void main() {
       );
     } catch (_) {}
     await deleteTempDir(hiveDir);
-    await deleteTempDir(supportDir);
   });
 
-  setUp(() async {
+  setUp(() {
     einkModeNotifier.value = false;
     oledModeNotifier.value = false;
-    // Reuse one open Hive box for the whole file, clearing records between
-    // tests in the real zone. Tests must not trigger Hive writes from the
-    // widget test's fake-async zone: an unresolved write future there leaves
-    // Hive's write lock held and stalls the next test's setUp / Hive.close().
-    final keys = box.keys.toList();
-    if (keys.isNotEmpty) await box.deleteAll(keys);
+    picker = _FakePicker();
+    store = _FakeStore();
   });
 
   tearDown(() async {
-    messenger.setMockMethodCallHandler(_fileSelectorChannel, null);
+    await picker.close();
   });
 
   Map<String, dynamic> trackMap({
@@ -113,6 +245,8 @@ void main() {
     'durationMs': durationMs,
   };
 
+  MusicTrack trackFromMap(Map<String, dynamic> map) => MusicTrack.fromMap(map)!;
+
   File audioFile(String name, {List<int> bytes = const [1, 2, 3, 4]}) {
     final dir = Directory(p.join(hiveDir.path, 'media'))
       ..createSync(recursive: true);
@@ -121,20 +255,27 @@ void main() {
     return file;
   }
 
-  Future<void> seedTracks(
-    WidgetTester tester,
-    List<Map<String, dynamic>> tracks,
-  ) async {
-    await tester.runAsync(() async {
-      for (final track in tracks) {
-        await box.put('track:${track['id']}', track);
-      }
-    });
-  }
+  MusicPickedFile picked(String name, {String token = 'tok'}) =>
+      MusicPickedFile(
+        token: token,
+        name: name,
+        stagedPath: p.join(hiveDir.path, 'stage', name),
+        sizeBytes: 4,
+      );
 
-  Future<void> mountPage(WidgetTester tester) async {
+  Future<void> mountPage(
+    WidgetTester tester, {
+    MusicPlayer? player,
+    _FakeStore? customStore,
+    _FakePicker? customPicker,
+  }) async {
+    final page = MusicLibraryPage(
+      picker: customPicker ?? picker,
+      store: customStore ?? store,
+      player: player ?? MusicPlayer.forTesting(),
+    );
     addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
-    await tester.pumpWidget(_app(const MusicLibraryPage()));
+    await tester.pumpWidget(_app(page));
     await tester.pumpAndSettle();
   }
 
@@ -167,6 +308,103 @@ void main() {
     fail(reason ?? 'Condition was not met after $attempts attempts');
   }
 
+  /// Waits until an import run finished (picker.discarded got a new entry and
+  /// the plus button is back), giving real I/O/microtask turns via runAsync.
+  Future<void> waitForImportIdle(
+    WidgetTester tester, {
+    required int discardedCount,
+  }) async {
+    await pumpUntil(
+      tester,
+      () =>
+          picker.discarded.length >= discardedCount &&
+          find.byKey(const ValueKey('music-import')).evaluate().isNotEmpty,
+      reason: 'import should finish and restore the plus action',
+    );
+    await tester.pumpAndSettle();
+  }
+
+  group('mergeImportProgress', () {
+    test('weights native copy 0-60% and store import 60-100%', () {
+      expect(
+        mergeImportProgress(
+          copy: const MusicImportProgress(stage: MusicImportStage.picking),
+        ).fraction,
+        isNull,
+      );
+      expect(
+        mergeImportProgress(
+          copy: const MusicImportProgress(
+            stage: MusicImportStage.copying,
+            copiedBytes: 50,
+            totalBytes: 100,
+          ),
+        ).fraction,
+        closeTo(0.3, 1e-9),
+      );
+      expect(
+        mergeImportProgress(
+          copy: const MusicImportProgress(
+            stage: MusicImportStage.copying,
+            copiedBytes: 50,
+            totalBytes: 100,
+          ),
+          store: const MusicImportProgress(
+            stage: MusicImportStage.importing,
+            done: 1,
+            total: 2,
+          ),
+        ).fraction,
+        closeTo(0.8, 1e-9),
+      );
+      expect(
+        mergeImportProgress(
+          copy: const MusicImportProgress(),
+          store: const MusicImportProgress(
+            stage: MusicImportStage.importing,
+            done: 0,
+            total: 2,
+            copiedBytes: 50,
+            totalBytes: 100,
+          ),
+        ).fraction,
+        closeTo(0.7, 1e-9),
+      );
+      expect(
+        mergeImportProgress(
+          copy: const MusicImportProgress(),
+          store: const MusicImportProgress(
+            stage: MusicImportStage.done,
+            done: 2,
+            total: 2,
+          ),
+        ).fraction,
+        1.0,
+      );
+      // MusicImportProgress.fraction contract.
+      expect(
+        const MusicImportProgress(
+          stage: MusicImportStage.importing,
+          done: 1,
+          total: 2,
+        ).fraction,
+        0.5,
+      );
+      expect(
+        const MusicImportProgress(
+          stage: MusicImportStage.copying,
+          copiedBytes: 10,
+          totalBytes: 0,
+        ).fraction,
+        isNull,
+      );
+      expect(
+        const MusicImportProgress(copiedBytes: 200, totalBytes: 100).fraction,
+        1.0,
+      );
+    });
+  });
+
   testWidgets('空曲库显示引导文案、导入入口与标题', (tester) async {
     await tester.binding.setSurfaceSize(const Size(390, 844));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -188,32 +426,40 @@ void main() {
     final first = audioFile('first.mp3');
     final second = audioFile('second.m4a');
     final third = audioFile('third.flac');
-    await seedTracks(tester, [
-      trackMap(
-        id: 't1',
-        title: '夜曲',
-        artist: '周杰伦',
-        album: '十一月的萧邦',
-        filePath: first.path,
-        addedAt: 1,
-        durationMs: 65000,
-      ),
-      trackMap(
-        id: 't2',
-        title: '无标签纯音乐',
-        filePath: second.path,
-        addedAt: 2,
-        durationMs: 0,
-      ),
-      trackMap(
-        id: 't3',
-        title: '只有歌手',
-        artist: '久石让',
-        filePath: third.path,
-        addedAt: 3,
-        durationMs: 5000,
-      ),
-    ]);
+    store = _FakeStore(
+      tracks: [
+        trackFromMap(
+          trackMap(
+            id: 't1',
+            title: '夜曲',
+            artist: '周杰伦',
+            album: '十一月的萧邦',
+            filePath: first.path,
+            addedAt: 1,
+            durationMs: 65000,
+          ),
+        ),
+        trackFromMap(
+          trackMap(
+            id: 't2',
+            title: '无标签纯音乐',
+            filePath: second.path,
+            addedAt: 2,
+            durationMs: 0,
+          ),
+        ),
+        trackFromMap(
+          trackMap(
+            id: 't3',
+            title: '只有歌手',
+            artist: '久石让',
+            filePath: third.path,
+            addedAt: 3,
+            durationMs: 5000,
+          ),
+        ),
+      ],
+    );
     await mountPage(tester);
 
     expect(find.text('夜曲'), findsOneWidget);
@@ -268,17 +514,21 @@ void main() {
     final longTitle = '很长的歌曲标题' * 12;
     final longArtist = '很长的歌手名' * 8;
     final longAlbum = '很长的专辑名' * 8;
-    await seedTracks(tester, [
-      trackMap(
-        id: 'long',
-        title: longTitle,
-        artist: longArtist,
-        album: longAlbum,
-        filePath: file.path,
-        addedAt: 1,
-        durationMs: 360000000,
-      ),
-    ]);
+    store = _FakeStore(
+      tracks: [
+        trackFromMap(
+          trackMap(
+            id: 'long',
+            title: longTitle,
+            artist: longArtist,
+            album: longAlbum,
+            filePath: file.path,
+            addedAt: 1,
+            durationMs: 360000000,
+          ),
+        ),
+      ],
+    );
     addTearDown(() => tester.binding.setSurfaceSize(null));
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
 
@@ -289,7 +539,15 @@ void main() {
     for (final (platform, size) in configurations) {
       debugDefaultTargetPlatformOverride = platform;
       await tester.binding.setSurfaceSize(size);
-      await tester.pumpWidget(_app(const MusicLibraryPage()));
+      await tester.pumpWidget(
+        _app(
+          MusicLibraryPage(
+            picker: picker,
+            store: store,
+            player: MusicPlayer.forTesting(),
+          ),
+        ),
+      );
       await tester.pumpAndSettle();
 
       expect(find.text(longTitle), findsOneWidget);
@@ -314,39 +572,16 @@ void main() {
   testWidgets('取消选择文件时不导入也不报错，且空态按钮同样接线', (tester) async {
     await tester.binding.setSurfaceSize(const Size(390, 844));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    final calls = <MethodCall>[];
-    messenger.setMockMethodCallHandler(_fileSelectorChannel, (call) async {
-      calls.add(call);
-      return <String>[];
-    });
-    addTearDown(
-      () => messenger.setMockMethodCallHandler(_fileSelectorChannel, null),
-    );
     await mountPage(tester);
-    final changesBefore = MusicLibraryStore.instance.changes.value;
 
     await tester.tap(find.byKey(const ValueKey('music-import')));
-    await pumpUntil(tester, () => calls.isNotEmpty);
-    await tester.pumpAndSettle();
+    await waitForImportIdle(tester, discardedCount: 1);
 
-    expect(calls, hasLength(1));
-    expect(calls.single.method, 'openFile');
-    final args = calls.single.arguments as Map;
-    expect(args['multiple'], isTrue);
-    expect(args['confirmButtonText'], '导入');
-    final groups = args['acceptedTypeGroups'] as List;
-    expect(groups, hasLength(1));
-    final group = groups.single as Map;
-    expect(group['label'], '音频');
-    expect(
-      group['extensions'],
-      containsAll(<String>['mp3', 'flac', 'm4a', 'wav']),
-    );
-    expect(group['mimeTypes'], contains('audio/*'));
-    expect(group['uniformTypeIdentifiers'], contains('public.audio'));
-
-    expect(MusicLibraryStore.instance.tracks(), isEmpty);
-    expect(MusicLibraryStore.instance.changes.value, changesBefore);
+    expect(picker.pickCalls, 1);
+    expect(picker.chooserTitles, ['导入']);
+    expect(store.batches, isEmpty);
+    expect(picker.discarded, hasLength(1));
+    expect(picker.discarded.single, isEmpty);
     expect(find.text(_emptyMessage), findsOneWidget);
     expect(find.byType(SnackBar), findsNothing);
     expect(find.byKey(const ValueKey('music-import')), findsOneWidget);
@@ -354,10 +589,11 @@ void main() {
 
     // 空状态里的「导入音频」按钮也走同一套选择流程。
     await tester.tap(find.widgetWithText(FilledButton, '导入音频'));
-    await pumpUntil(tester, () => calls.length == 2);
-    await tester.pumpAndSettle();
-    expect(calls.map((call) => call.method), everyElement('openFile'));
-    expect(MusicLibraryStore.instance.tracks(), isEmpty);
+    await waitForImportIdle(tester, discardedCount: 2);
+    expect(picker.pickCalls, 2);
+    expect(picker.chooserTitles, ['导入', '导入']);
+    expect(picker.discarded, hasLength(2));
+    expect(store.batches, isEmpty);
     expect(find.text(_emptyMessage), findsOneWidget);
     expect(tester.takeException(), isNull);
     await unmountPage(tester);
@@ -366,42 +602,29 @@ void main() {
   testWidgets('重复导入已存在的同文件提示没有新增音频', (tester) async {
     await tester.binding.setSurfaceSize(const Size(390, 844));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    final mediaDir = Directory(p.join(hiveDir.path, 'media'))
-      ..createSync(recursive: true);
-    final source = File(p.join(mediaDir.path, '01 夜曲.mp3'));
-    source.writeAsBytesSync(const [1, 2, 3], flush: true);
     final existing = audioFile('existing.mp3');
-    await seedTracks(tester, [
-      trackMap(
-        id: 'existing',
-        title: '已存在',
-        filePath: existing.path,
-        sourceName: '01 夜曲.mp3',
-        sizeBytes: 3,
-        addedAt: 1,
-        durationMs: 3000,
-      ),
-    ]);
-    messenger.setMockMethodCallHandler(
-      _fileSelectorChannel,
-      (call) async => <String>[source.path],
-    );
-    addTearDown(
-      () => messenger.setMockMethodCallHandler(_fileSelectorChannel, null),
-    );
+    store = _FakeStore(
+      tracks: [
+        trackFromMap(
+          trackMap(
+            id: 'existing',
+            title: '已存在',
+            filePath: existing.path,
+            sourceName: '01 夜曲.mp3',
+            sizeBytes: 3,
+            addedAt: 1,
+            durationMs: 3000,
+          ),
+        ),
+      ],
+    )..nextResult = const MusicImportResult(imported: 0, skipped: 1);
+    final staged = picked('01 夜曲.mp3', token: 'tok-dup');
+    picker.outcome = MusicPickOutcome(files: [staged]);
     await mountPage(tester);
-    final store = MusicLibraryStore.instance;
     final changesBefore = store.changes.value;
 
     await tester.tap(find.byKey(const ValueKey('music-import')));
-    await pumpUntil(
-      tester,
-      () =>
-          find.text('没有新增音频').evaluate().isNotEmpty &&
-          find.byKey(const ValueKey('music-import')).evaluate().isNotEmpty,
-      reason: '重复文件应被跳过并提示没有新增音频',
-    );
-    await tester.pumpAndSettle();
+    await waitForImportIdle(tester, discardedCount: 1);
 
     expect(find.text('没有新增音频'), findsOneWidget);
     expect(store.tracks(), hasLength(1));
@@ -410,37 +633,464 @@ void main() {
     expect(find.text('已存在'), findsOneWidget);
     expect(find.text('00:03'), findsOneWidget);
     expect(find.byKey(const ValueKey('music-track-existing')), findsOneWidget);
+    expect(store.batches, hasLength(1));
+    expect(store.batches.single.single.name, '01 夜曲.mp3');
+    expect(picker.discarded.single.map((file) => file.name).toList(), [
+      '01 夜曲.mp3',
+    ]);
+    expect(find.byKey(const ValueKey('music-import')), findsOneWidget);
     expect(tester.takeException(), isNull);
     await unmountPage(tester);
   });
 
-  testWidgets('文件选择器失败时提示无法打开文件选择器', (tester) async {
+  for (final code in const [
+    'PICKER_UNAVAILABLE',
+    'PICKER_BUSY',
+    'NO_ACTIVITY',
+  ]) {
+    testWidgets('文件选择器失败 $code 时提示无法打开文件选择器', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      picker.pickError = PlatformException(code: code);
+      await mountPage(tester);
+      final changesBefore = store.changes.value;
+
+      await tester.tap(find.byKey(const ValueKey('music-import')));
+      await waitForImportIdle(tester, discardedCount: 1);
+
+      expect(
+        find.text('无法打开文件选择器'),
+        findsOneWidget,
+        reason: 'code $code should map to picker failure text',
+      );
+      expect(picker.pickCalls, 1);
+      expect(store.batches, isEmpty);
+      expect(picker.discarded, hasLength(1));
+      expect(picker.discarded.single, isEmpty);
+      expect(find.text(_emptyMessage), findsOneWidget);
+      expect(store.tracks(), isEmpty);
+      expect(store.changes.value, changesBefore);
+      expect(find.byKey(const ValueKey('music-import')), findsOneWidget);
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+      expect(tester.takeException(), isNull);
+      await unmountPage(tester);
+    });
+  }
+
+  testWidgets('不支持的格式给出拒绝提示且不发送给 store', (tester) async {
     await tester.binding.setSurfaceSize(const Size(390, 844));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    messenger.setMockMethodCallHandler(_fileSelectorChannel, (call) async {
-      throw PlatformException(code: 'picker_unavailable');
-    });
-    addTearDown(
-      () => messenger.setMockMethodCallHandler(_fileSelectorChannel, null),
+    picker.outcome = const MusicPickOutcome(
+      rejected: [
+        MusicRejectedFile(name: 'old.ape', reason: 'unsupported'),
+        MusicRejectedFile(name: 'radio.wma', reason: 'unsupported'),
+        MusicRejectedFile(name: 'huge.flac', reason: 'too_large'),
+        MusicRejectedFile(name: 'broken.mp3', reason: 'read_failed'),
+      ],
     );
     await mountPage(tester);
-    final changesBefore = MusicLibraryStore.instance.changes.value;
 
     await tester.tap(find.byKey(const ValueKey('music-import')));
-    await pumpUntil(
-      tester,
-      () => find.text('无法打开文件选择器').evaluate().isNotEmpty,
-      reason: '选择器异常应被捕获并提示',
-    );
-    await tester.pumpAndSettle();
+    await waitForImportIdle(tester, discardedCount: 1);
 
-    expect(find.text('无法打开文件选择器'), findsOneWidget);
-    expect(find.text(_emptyMessage), findsOneWidget);
-    expect(MusicLibraryStore.instance.tracks(), isEmpty);
-    expect(MusicLibraryStore.instance.changes.value, changesBefore);
+    expect(store.batches, isEmpty);
+    expect(find.textContaining('2 个文件格式不支持'), findsOneWidget);
+    expect(find.textContaining('不支持的格式：old.ape, radio.wma'), findsOneWidget);
+    expect(find.textContaining('「huge.flac」过大，已跳过'), findsOneWidget);
+    expect(find.textContaining('无法读取「broken.mp3」'), findsOneWidget);
+    expect(picker.discarded, hasLength(1));
+    expect(picker.discarded.single, isEmpty);
     expect(find.byKey(const ValueKey('music-import')), findsOneWidget);
     expect(find.byType(LinearProgressIndicator), findsNothing);
     expect(tester.takeException(), isNull);
     await unmountPage(tester);
+  });
+
+  testWidgets('导入中显示进度条并随 picker 与 store 进度推进', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final pending = Completer<MusicPickOutcome>();
+    picker.pendingPick = pending;
+    store.importGate = Completer<void>();
+    store.nextResult = const MusicImportResult(imported: 1, skipped: 0);
+    final staged = picked('01 - 长歌.flac', token: 'tok-progress');
+    await mountPage(tester);
+
+    await tester.tap(find.byKey(const ValueKey('music-import')));
+    await tester.pump();
+    await tester.pump();
+
+    // Picking stage: cancel button replaces plus, progress is indeterminate.
+    expect(picker.chooserTitles, ['导入']);
+    expect(find.byKey(const ValueKey('music-import')), findsNothing);
+    expect(find.byKey(const ValueKey('music-import-cancel')), findsOneWidget);
+    expect(find.byTooltip('取消导入'), findsOneWidget);
+    var bar = tester.widget<LinearProgressIndicator>(
+      find.byType(LinearProgressIndicator),
+    );
+    expect(bar.value, isNull);
+
+    // Native copy progress: first file 50/100 bytes, 2 files total
+    // -> 0.6 * ((0 + 0.5) / 2) = 0.15.
+    picker.emit(
+      const MusicImportProgress(
+        stage: MusicImportStage.copying,
+        copiedBytes: 50,
+        totalBytes: 100,
+        done: 0,
+        total: 2,
+      ),
+    );
+    await tester.pump();
+    bar = tester.widget<LinearProgressIndicator>(
+      find.byType(LinearProgressIndicator),
+    );
+    expect(bar.value, closeTo(0.15, 1e-9));
+
+    // Unknown byte total -> indeterminate.
+    picker.emit(
+      const MusicImportProgress(
+        stage: MusicImportStage.copying,
+        done: 0,
+        total: 2,
+      ),
+    );
+    await tester.pump();
+    bar = tester.widget<LinearProgressIndicator>(
+      find.byType(LinearProgressIndicator),
+    );
+    expect(bar.value, isNull);
+
+    // Finish picking; store import begins and blocks on the gate.
+    pending.complete(MusicPickOutcome(files: [staged]));
+    await pumpUntil(tester, () => store.batches.isNotEmpty);
+    bar = tester.widget<LinearProgressIndicator>(
+      find.byType(LinearProgressIndicator),
+    );
+    expect(bar.value, closeTo(0.6, 1e-9));
+
+    // Byte progress within the first of one file -> 0.6 + 0.4 * 0.5 = 0.8.
+    store.lastOnFileProgress!.call('01 - 长歌.flac', 50, 100);
+    await tester.pump();
+    bar = tester.widget<LinearProgressIndicator>(
+      find.byType(LinearProgressIndicator),
+    );
+    expect(bar.value, closeTo(0.8, 1e-9));
+
+    // File count progress 1/1 -> 1.0.
+    store.lastOnProgress!.call(1, 1);
+    await tester.pump();
+    bar = tester.widget<LinearProgressIndicator>(
+      find.byType(LinearProgressIndicator),
+    );
+    expect(bar.value, closeTo(1.0, 1e-9));
+
+    store.importGate!.complete();
+    await pumpUntil(tester, () => find.text('已导入 1 首').evaluate().isNotEmpty);
+    await tester.pumpAndSettle();
+
+    expect(find.text('已导入 1 首'), findsOneWidget);
+    expect(find.byKey(const ValueKey('music-import')), findsOneWidget);
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    expect(picker.discarded.single.map((file) => file.token).toList(), [
+      'tok-progress',
+    ]);
+    expect(tester.takeException(), isNull);
+    await unmountPage(tester);
+  });
+
+  testWidgets('导入中取消按钮调用 cancelCurrent 并在结束时复位', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final pending = Completer<MusicPickOutcome>();
+    picker.pendingPick = pending;
+    final staged = picked('half.flac', token: 'tok-cancel');
+    await mountPage(tester);
+
+    await tester.tap(find.byKey(const ValueKey('music-import')));
+    await tester.pump();
+    await tester.pump();
+    final cancel = find.byKey(const ValueKey('music-import-cancel'));
+    expect(cancel, findsOneWidget);
+    await tester.tap(cancel);
+    await tester.pump();
+    expect(picker.cancelCalls, 1);
+
+    // Native already finished one file before honouring the cancel.
+    pending.complete(MusicPickOutcome(files: [staged], cancelled: true));
+    await pumpUntil(
+      tester,
+      () =>
+          find.textContaining('已取消，已导入 1 首').evaluate().isNotEmpty &&
+          find.byKey(const ValueKey('music-import')).evaluate().isNotEmpty,
+    );
+    await tester.pumpAndSettle();
+
+    expect(store.batches, hasLength(1));
+    expect(find.textContaining('已导入 1 首'), findsOneWidget);
+    expect(find.textContaining('已取消，已导入 1 首'), findsOneWidget);
+    expect(picker.discarded.single.map((file) => file.name).toList(), [
+      'half.flac',
+    ]);
+    expect(find.byKey(const ValueKey('music-import')), findsOneWidget);
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    expect(tester.takeException(), isNull);
+    await unmountPage(tester);
+  });
+
+  testWidgets('store 失败时提示导入失败并清理暂存文件', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final staged = picked('broken.flac', token: 'tok-fail');
+    picker.outcome = MusicPickOutcome(files: [staged]);
+    store.importError = StateError('disk unavailable');
+    await mountPage(tester);
+
+    await tester.tap(find.byKey(const ValueKey('music-import')));
+    await waitForImportIdle(tester, discardedCount: 1);
+
+    expect(store.batches, hasLength(1));
+    expect(find.textContaining('导入失败：'), findsOneWidget);
+    expect(find.textContaining('disk unavailable'), findsOneWidget);
+    expect(picker.discarded.single.map((file) => file.token).toList(), [
+      'tok-fail',
+    ]);
+    expect(find.byKey(const ValueKey('music-import')), findsOneWidget);
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    expect(tester.takeException(), isNull);
+    await unmountPage(tester);
+  });
+
+  testWidgets('store 返回的失败归因汇总进提示', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final staged = picked('ok.mp3', token: 'tok-summary');
+    picker.outcome = MusicPickOutcome(files: [staged]);
+    store.nextResult = const MusicImportResult(
+      imported: 1,
+      skipped: 3,
+      failures: [
+        MusicImportFailure(name: 'bad.ape', reason: 'unsupported'),
+        MusicImportFailure(name: 'less.flac', reason: 'storage'),
+        MusicImportFailure(name: 'broken.mp3', reason: 'read_failed'),
+      ],
+    );
+    await mountPage(tester);
+
+    await tester.tap(find.byKey(const ValueKey('music-import')));
+    await waitForImportIdle(tester, discardedCount: 1);
+
+    expect(find.textContaining('已导入 1 首，跳过 3 个'), findsOneWidget);
+    expect(find.textContaining('不支持的格式：bad.ape'), findsOneWidget);
+    expect(find.textContaining('存储空间不足或文件过大'), findsOneWidget);
+    expect(find.textContaining('无法读取「broken.mp3」'), findsOneWidget);
+    expect(picker.discarded.single.map((file) => file.name).toList(), [
+      'ok.mp3',
+    ]);
+    expect(tester.takeException(), isNull);
+    await unmountPage(tester);
+  });
+
+  group('当前曲目行的高亮语义（§5.4）', () {
+    Semantics rowSemantics(WidgetTester tester, String id) =>
+        tester.widget<Semantics>(
+          find
+              .ancestor(
+                of: find.byKey(ValueKey('music-track-$id')),
+                matching: find.byType(Semantics),
+              )
+              .first,
+        );
+
+    testWidgets('restored current track is selected, bold and accented', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final firstFile = audioFile('highlight-first.mp3');
+      final secondFile = audioFile('highlight-second.mp3');
+      final tracks = [
+        trackFromMap(
+          trackMap(
+            id: 'h1',
+            title: '第一首',
+            filePath: firstFile.path,
+            addedAt: 1,
+            durationMs: 60000,
+          ),
+        ),
+        trackFromMap(
+          trackMap(
+            id: 'h2',
+            title: '当前曲',
+            filePath: secondFile.path,
+            addedAt: 2,
+            durationMs: 90000,
+          ),
+        ),
+      ];
+      store = _FakeStore(tracks: tracks);
+      final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+      final player = MusicPlayer.forTesting();
+
+      await tester.runAsync(() async {
+        await box.putAll({
+          'track:h1': tracks[0].toMap(),
+          'track:h2': tracks[1].toMap(),
+          'state:playback': {
+            'queueIds': ['h1', 'h2'],
+            'index': 1,
+            'positionMs': 0,
+          },
+        });
+      });
+      try {
+        await mountPage(tester, player: player);
+        await tester.pumpAndSettle();
+        expect(player.current?.id, 'h2');
+
+        final context = tester.element(find.byType(MusicLibraryPage));
+        final palette = HomePalette.of(context);
+
+        final activeSemantics = rowSemantics(tester, 'h2');
+        expect(activeSemantics.properties.selected, isTrue);
+        expect(activeSemantics.properties.button, isTrue);
+        // 标题由子树 Text 提供，避免 TalkBack 重复朗读。
+        expect(activeSemantics.properties.label, isNull);
+        expect(rowSemantics(tester, 'h1').properties.selected, isFalse);
+
+        // Paused/restored track keeps the active highlight but uses the
+        // paused headphones glyph rather than the playing waveform.
+        final activeRow = find.byKey(const ValueKey('music-track-h2'));
+        final activeTitle = tester.widget<Text>(
+          find.descendant(of: activeRow, matching: find.text('当前曲')),
+        );
+        expect(activeTitle.style?.fontWeight, FontWeight.w600);
+        expect(activeTitle.style?.color, palette.accentFill);
+        final inactiveRow = find.byKey(const ValueKey('music-track-h1'));
+        final inactiveTitle = tester.widget<Text>(
+          find.descendant(of: inactiveRow, matching: find.text('第一首')),
+        );
+        expect(inactiveTitle.style?.fontWeight, FontWeight.w400);
+        expect(inactiveTitle.style?.color, palette.ink);
+        final activeIcon = tester.widget<Icon>(
+          find.descendant(
+            of: activeRow,
+            matching: find.byIcon(LucideIcons.headphones),
+          ),
+        );
+        expect(activeIcon.color, palette.accentFill);
+        final inactiveIcon = tester.widget<Icon>(
+          find.descendant(
+            of: inactiveRow,
+            matching: find.byIcon(LucideIcons.headphones),
+          ),
+        );
+        expect(inactiveIcon.color, palette.muted);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await unmountPage(tester);
+        await tester.runAsync(() async {
+          final keys = box.keys.toList();
+          if (keys.isNotEmpty) await box.deleteAll(keys);
+        });
+      }
+    });
+
+    testWidgets('playing row switches icon to waveform and back on pause', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final file = audioFile('highlight-playing.mp3');
+      final tracks = [
+        trackFromMap(
+          trackMap(
+            id: 'p1',
+            title: '正在播放',
+            filePath: file.path,
+            addedAt: 1,
+            durationMs: 60000,
+          ),
+        ),
+      ];
+      store = _FakeStore(tracks: tracks);
+      final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+      final eventBus = StreamController<dynamic>.broadcast(sync: true);
+      final host = _NativeHost(eventBus);
+      PlatformChannels.invoke = host.invoke;
+      PlatformChannels.events = (name) =>
+          name == _eventsChannel ? eventBus.stream : const Stream.empty();
+      PlatformChannels.callbacks.clear();
+      NativePlayer.clearRemoteCommandHandler();
+      final player = MusicPlayer.forTesting();
+      await tester.runAsync(() async {
+        await player.playQueue(tracks, 0);
+      });
+      try {
+        expect(player.playing, isTrue);
+        await mountPage(tester, player: player);
+        await tester.pumpAndSettle();
+
+        final row = find.byKey(const ValueKey('music-track-p1'));
+        expect(row, findsOneWidget);
+        expect(rowSemantics(tester, 'p1').properties.selected, isTrue);
+        expect(
+          find.descendant(
+            of: row,
+            matching: find.byIcon(LucideIcons.audio_lines),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: row,
+            matching: find.byIcon(LucideIcons.headphones),
+          ),
+          findsNothing,
+        );
+
+        // Pause: highlight stays on the row, icon switches back to headphones.
+        await tester.runAsync(() async {
+          await player.pause();
+        });
+        await tester.pumpAndSettle();
+        expect(player.playing, isFalse);
+        expect(rowSemantics(tester, 'p1').properties.selected, isTrue);
+        expect(
+          find.descendant(
+            of: row,
+            matching: find.byIcon(LucideIcons.headphones),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: row,
+            matching: find.byIcon(LucideIcons.audio_lines),
+          ),
+          findsNothing,
+        );
+        final title = tester.widget<Text>(
+          find.descendant(of: row, matching: find.text('正在播放')),
+        );
+        expect(title.style?.fontWeight, FontWeight.w600);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await unmountPage(tester);
+        await tester.runAsync(() async {
+          try {
+            await player.stop();
+          } catch (_) {}
+          NativePlayer.clearRemoteCommandHandler();
+          PlatformChannels.invoke = null;
+          PlatformChannels.events = null;
+          PlatformChannels.callbacks.clear();
+          if (!eventBus.isClosed) await eventBus.close();
+          final keys = box.keys.toList();
+          if (keys.isNotEmpty) await box.deleteAll(keys);
+        });
+      }
+    });
   });
 }

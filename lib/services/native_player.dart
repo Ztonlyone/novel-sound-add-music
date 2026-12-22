@@ -856,15 +856,20 @@ class NativePlayer {
   /// [positionMs] / [durationMs] / [speed] 喂给系统媒体卡片：位置 + 倍速由系统外推，
   /// 总时长决定卡片两侧的时间。缺省 0/0/1 时卡片显示 00:00，所以调用方要尽量给真实值。
   ///
-  /// [coverUrl] 是当前在读/在听内容的封面地址。官方（`dn2/i.java`
+  /// [coverUrl] 是当前在读/在听内容的封面地址：可以是 http(s) URL，也可以是
+  /// 本地 `file://` URI（Android 侧只接受应用私有目录内的文件）。官方（`dn2/i.java`
   /// `PlayNotificationImpl`）把它下载成 Bitmap 后同时写进通知的
   /// `setLargeIcon` 与媒体会话的 `METADATA_KEY_ALBUM_ART`，系统媒体卡片、
   /// 锁屏与通知左上角显示的都是它；拿不到或下载失败时退回应用图标。
+  ///
+  /// [music] 为 true 时 Android 通知动作文案用音乐场景的「上一首/下一首」；
+  /// 默认 false 保持听书/听视频的「上一章/下一章」，其他调用方无需改动。
   static Future<void> startListenForeground({
     required String title,
     required String episode,
     required String chapterId,
     String coverUrl = '',
+    bool music = false,
     bool playing = true,
     bool hasPrev = true,
     bool hasNext = true,
@@ -916,6 +921,7 @@ class NativePlayer {
         'title': title,
         'episode': episode,
         'coverUrl': coverUrl,
+        'music': music,
         'playing': playing,
         'hasPrev': hasPrev,
         'hasNext': hasNext,

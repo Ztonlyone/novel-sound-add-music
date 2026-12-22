@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -21,6 +22,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.media.app.NotificationCompat.MediaStyle
+import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
@@ -36,7 +38,7 @@ import java.util.concurrent.Executors
  * 听书 / 听视频（listen mode）的前台保活服务：
  * 1. 提高进程优先级，防 MIUI / HyperOS / ColorOS 等厂商系统冻结后台进程导致音频中断。
  * 2. 常驻媒体通知卡片：展示当前书名/剧名与章节名，提供「上一章/集」、「播放/暂停」、
- *    「下一章/集」、「关闭」控制。
+ *    「下一章/集」、「关闭」控制；音乐场景（`music=true`）文案改为「上一首/下一首」。
  * 3. 点击通知主体或系统媒体卡片快速拉起应用回到播放页。
  *
  * Note: 通知走 MediaStyle + MediaSessionCompat，不是普通通知——普通通知在 Android 12+
@@ -46,7 +48,8 @@ import java.util.concurrent.Executors
  * （`PlayNotificationImpl`）：官方把 `bookInfo.thumbUrl` 交给
  * `ImageLoaderUtils.fetchBitmap` 下载解码，然后同一张 Bitmap 既写进通知的
  * `setLargeIcon`，也写进媒体会话的 `METADATA_KEY_ALBUM_ART`；拿不到或下载失败
- * 时回退成应用图标。
+ * 时回退成应用图标。封面来源支持 http(s) URL 与本地 `file://` URI（音乐库导入的
+ * 封面保存在应用私有 `filesDir` 下，只允许读取该目录内的文件）。
  */
 class ListenKeepAliveService : Service() {
 
@@ -65,6 +68,9 @@ class ListenKeepAliveService : Service() {
     private var isPlaying: Boolean = true
     private var hasPrev: Boolean = true
     private var hasNext: Boolean = true
+
+    /** 音乐场景：动作按钮文案用「上一首/下一首」；听书/听视频为 false。 */
+    private var isMusic: Boolean = false
     private var mediaSession: MediaSessionCompat? = null
     private var positionMs: Long = 0L
     private var durationMs: Long = 0L
@@ -153,6 +159,9 @@ class ListenKeepAliveService : Service() {
         val position = intent?.getLongExtra(EXTRA_POSITION_MS, positionMs) ?: positionMs
         val duration = intent?.getLongExtra(EXTRA_DURATION_MS, durationMs) ?: durationMs
         val rate = intent?.getFloatExtra(EXTRA_SPEED, speed) ?: speed
+        // 缺省按听书处理：新的 startListenForeground 没带 music（或带 false）时
+        // 必须把上一次的音乐文案状态清掉，而不是沿用旧值。
+        val music = intent?.getBooleanExtra(EXTRA_MUSIC, false) ?: false
 
         currentTitle = title
         currentEpisode = episode
@@ -163,12 +172,16 @@ class ListenKeepAliveService : Service() {
         positionMs = position
         durationMs = duration
         speed = rate
+        isMusic = music
 
-        val notification = buildNotification(title, episode, isPlaying, hasPrev, hasNext)
-        syncPlaybackState(isPlaying, positionMs, durationMs, speed)
-        // 封面是异步的：当前这一张还在路上时先用应用图标顶上，取到之后再刷一遍
-        // 通知（官方 `dn2/i.java` 的 `FMPlayerSDK.updateNotification` 是同一做法）。
+        // 先宣告封面：URL 变化（含切到无封面时传空串）会同步清空缓存里的旧
+        // Bitmap，保证本次构建的通知大图与媒体元数据不会沿用上一首/上一本的
+        // 封面；新封面在后台线程解码完成后会再刷新一次（官方 `dn2/i.java` 的
+        // `FMPlayerSDK.updateNotification` 是同一做法）。
         ensureCover(coverUrl)
+        val notification =
+            buildNotification(title, episode, isPlaying, hasPrev, hasNext, isMusic)
+        syncPlaybackState(isPlaying, positionMs, durationMs, speed)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ServiceCompat.startForeground(
@@ -183,7 +196,14 @@ class ListenKeepAliveService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun buildNotification(title: String, episode: String, playing: Boolean, hasPrev: Boolean, hasNext: Boolean): Notification {
+    private fun buildNotification(
+        title: String,
+        episode: String,
+        playing: Boolean,
+        hasPrev: Boolean,
+        hasNext: Boolean,
+        isMusic: Boolean = false
+    ): Notification {
         val text = episode.ifBlank { getString(R.string.listen_notification_text) }
 
         val contentPendingIntent = contentIntent()
@@ -212,7 +232,9 @@ class ListenKeepAliveService : Service() {
         // 图标补位——这正是 issue #123 里「一大一小两个应用图标」的现状。
         coverCache.value?.let { builder.setLargeIcon(it) }
 
-        // 上一章 / 上一集
+        // 上一章 / 上一集（音乐：上一首）
+        val prevLabel =
+            getString(if (isMusic) R.string.listen_prev_track else R.string.listen_prev)
         val prevIntent = PendingIntent.getService(
             this,
             REQUEST_PREV,
@@ -222,7 +244,7 @@ class ListenKeepAliveService : Service() {
         builder.addAction(
             NotificationCompat.Action.Builder(
                 android.R.drawable.ic_media_previous,
-                getString(R.string.listen_prev),
+                prevLabel,
                 prevIntent
             ).build()
         )
@@ -244,7 +266,9 @@ class ListenKeepAliveService : Service() {
             ).build()
         )
 
-        // 下一章 / 下一集
+        // 下一章 / 下一集（音乐：下一首）
+        val nextLabel =
+            getString(if (isMusic) R.string.listen_next_track else R.string.listen_next)
         val nextIntent = PendingIntent.getService(
             this,
             REQUEST_NEXT,
@@ -254,7 +278,7 @@ class ListenKeepAliveService : Service() {
         builder.addAction(
             NotificationCompat.Action.Builder(
                 android.R.drawable.ic_media_next,
-                getString(R.string.listen_next),
+                nextLabel,
                 nextIntent
             ).build()
         )
@@ -290,7 +314,7 @@ class ListenKeepAliveService : Service() {
         // 带大图，不会把上一本的封面留在通知上；此刻也不需要提前 notify。
         if (url.isBlank()) return
         coverLoader.execute {
-            val bitmap = downloadCover(url)
+            val bitmap = decodeCover(url)
             // 回到主线程再动通知 / 媒体会话。
             Handler(Looper.getMainLooper()).post {
                 // 下载期间又换了书：丢掉这份结果（官方用 URL 比较做同一件事）。
@@ -305,14 +329,64 @@ class ListenKeepAliveService : Service() {
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         manager.notify(
             NOTIFICATION_ID,
-            buildNotification(currentTitle, currentEpisode, isPlaying, hasPrev, hasNext)
+            buildNotification(
+                currentTitle,
+                currentEpisode,
+                isPlaying,
+                hasPrev,
+                hasNext,
+                isMusic
+            )
         )
         syncPlaybackState(isPlaying, positionMs, durationMs, speed)
     }
 
-    /** 下载 + 解码封面。失败一律返回 null，调用方按「没有封面」处理。 */
-    private fun downloadCover(url: String): Bitmap? {
+    /**
+     * 取封面 Bitmap：`file://` 读应用私有目录下的本地封面，其余按 http(s) 下载。
+     * 任何失败都返回 null，调用方按「没有封面」处理。
+     */
+    private fun decodeCover(url: String): Bitmap? {
         coverCache.value?.let { return it }
+        return if (url.startsWith("file://")) decodeLocalCover(url) else decodeRemoteCover(url)
+    }
+
+    /**
+     * 解码本地 `file://` 封面。只允许读取 `filesDir`（应用私有目录）之下的文件：
+     * 即便持久化路径被篡改，也不会越界读应用外部文件；不存在 / 不可读 / 解码失败
+     * 一律返回 null。
+     */
+    private fun decodeLocalCover(url: String): Bitmap? {
+        return try {
+            val path = Uri.parse(url).path ?: return null
+            if (path.isBlank()) return null
+            val root = File(applicationContext.filesDir.canonicalPath)
+            val file = File(path).canonicalFile
+            val rootPrefix = root.path.trimEnd(File.separatorChar) + File.separator
+            if (!file.path.startsWith(rootPrefix)) {
+                Log.w(TAG, "listen cover outside app files dir")
+                return null
+            }
+            if (!file.isFile || !file.canRead()) return null
+            // 与 HTTP 路径同规格：通知大图不需要原图分辨率，按 2 采样解码。
+            val options = BitmapFactory.Options().apply { inSampleSize = 2 }
+            BitmapFactory.decodeFile(file.path, options)
+        } catch (error: SecurityException) {
+            Log.w(TAG, "listen cover blocked", error)
+            null
+        } catch (error: IOException) {
+            Log.w(TAG, "listen cover read failed", error)
+            null
+        } catch (error: Exception) {
+            Log.w(TAG, "listen cover decode failed", error)
+            null
+        } catch (error: OutOfMemoryError) {
+            Log.w(TAG, "listen cover out of memory")
+            null
+        }
+    }
+
+    /** 下载 + 解码 http(s) 封面。失败一律返回 null，调用方按「没有封面」处理。 */
+    private fun decodeRemoteCover(url: String): Bitmap? {
         return try {
             val connection = URL(url).openConnection() as HttpURLConnection
             connection.connectTimeout = COVER_TIMEOUT_MS
@@ -333,6 +407,12 @@ class ListenKeepAliveService : Service() {
         } catch (error: SecurityException) {
             // 缺少 INTERNET 权限或明文 HTTP 被禁：当作没有封面处理。
             Log.w(TAG, "listen cover blocked", error)
+            null
+        } catch (error: Exception) {
+            Log.w(TAG, "listen cover failed", error)
+            null
+        } catch (error: OutOfMemoryError) {
+            Log.w(TAG, "listen cover out of memory")
             null
         }
     }
@@ -440,6 +520,7 @@ class ListenKeepAliveService : Service() {
         const val EXTRA_DURATION_MS = "durationMs"
         const val EXTRA_SPEED = "speed"
         const val EXTRA_COVER_URL = "coverUrl"
+        const val EXTRA_MUSIC = "music"
 
         const val ACTION_PLAY_PAUSE = "com.fqapp.fqapp.ACTION_PLAY_PAUSE"
         const val ACTION_PREV = "com.fqapp.fqapp.ACTION_PREV"
