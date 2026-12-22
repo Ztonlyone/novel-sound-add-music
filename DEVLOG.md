@@ -5,6 +5,49 @@
 
 ---
 
+## 2026-12-22（夜·频谱）频谱可视化（计划 §4.6 方案 C：系统 Visualizer + RECORD_AUDIO）
+
+### 结论 / 决策
+
+- 用户选定 **方案 C（`android.media.audiofx.Visualizer` + 运行时 `RECORD_AUDIO`）**，按计划 §4.6.1 排期完成：T+0 权限/契约/l10n → S1 原生 → S2 Dart 服务 → S3 面板 UI → S4 合并门禁/构建/实机 → 4 维独立审查与修复。
+- **权限与隐私**：`AndroidManifest.xml` 仅新增 `android.permission.RECORD_AUDIO`（带注释）；**只在用户于均衡器面板主动打开「显示频谱」时**经 `ActivityCompat.requestPermissions`（请求码 `7414`，避开 7412/7413）运行时申请；不默认/不后台申请；仅用于分析当前音乐播放器会话（`audioOnly && musicFx` 的 ExoPlayer `audioSessionId`）；不录制、不保存、不上传；关闭面板/关闭开关/切后台（`paused/hidden/detached`）/引擎 detach/`onCancel` 立即释放 `Visualizer`；墨水屏隐藏整个频谱区块且不采集；面板常驻说明与 `README.md` 隐私条款第 4 条同步。
+- **原生 `MusicSpectrumPlugin.kt`**（~950 行）：MethodChannel `fqapp/music_spectrum`（`start`/`stop`，`start` 返回 `{started,granted,reason}`，`START_BUSY`）；EventChannel `fqapp/music_spectrum/frames`（`{"type":"frame","fft":List<Int>(0..255),"samplingRate":Hz}` 与 `{"type":"stopped","reason":"session"}`）；`MusicSpectrumController`（`@Synchronized`）：`wanted`/`authorized`/`activeSessionId`/`capturing`、`Visualizer(session)` 单参（android-36 SDK 仅公开单参，等价 priority 0）、`captureSize=512`、`rateMilliHz=min(30_000, getMaxCaptureRate())`（模拟器 20000）、FFT 交错复数对 `hypot(re,im)/181*255` 归一化、33ms（≤30fps）节流、主线程投递、`stopped(session)` 仅 `hadCapture` 时发、`onRequestPermissionsResult` 异常兜底回 `unavailable`、`onDetachedFromEngine`/Activity detach 清理 pending；**`samplingRate` 归一化为 Hz**（回调为 milliHertz：`>384_000` 则 `/1000`；首帧日志 `first frame fftBins=... rawSamplingRate=... rateHz=...` 取证）；`NativePlayerPlugin.kt` 仅在 `audioOnly && musicFx` 钩子块追加 5 处调用（`onPlayerCreated`、创建失败归还 `onPlayerReleased`、`disposePlayer` `onPlayerReleased`、`onDetachedFromEngine` `onEngineDetached`、`prepare+created` 后 `onPlayerPrepared` 二次挂载）；`MainActivity.kt` 注册 `MusicSpectrumPlugin()` 一行。Gradle `:app:compileDebugKotlin` 成功、`:app:testDebugUnitTest` **25 套件 / 157 项全绿**。
+- **Dart `lib/services/music_spectrum.dart`**：`kMusicSpectrumChannel`/`kMusicSpectrumFramesChannel`/`kSpectrumBarCount=32`；`MusicSpectrumState{active, requesting, permissionDenied, unavailable, bars(32 条 0..1 不可变), samplingRate}`；`MusicSpectrumStartOutcome{started, permissionDenied, unavailable, busy, failed}`；`MusicSpectrum{state/start/stop/dispose}`：先订阅事件再调 `start`，解析 `{started,granted,reason}`（`reason` 为 `unavailable/no_activity` → unavailable；`granted:false` 其余 → permissionDenied；`START_BUSY` → busy；任意异常 → unavailable/failed 永不抛）；`_generation` 防迟到结果；`stop` 先复位 state + 发通道 stop + 取消订阅，幂等；`_failStart/stop/非 session stopped` 先 `_cancelEvents()` 再通知（监听者同步重入 `start()` 安全）；`stopped(session)` 仅 `active/requesting` 时保持 active 并零化 bars，空闲忽略；`dispose` 幂等；`aggregateBars`（32 条 log 频率 40Hz..min(16k,sr/2)、跳过 DC、取夹紧 0..255 平均/255、无 bin 时最近 bin 仅限带内合法 bin 区间、空区间全 0）；`smoothBars`（`max(next, prev*0.78)`、clamp）；Dart 侧对 `samplingRate>384000` 防御性 `/1000`；`<=0` 回退 44100。
+- **UI**：`MusicEqualizerSheet` 增加可选 `MusicSpectrum? spectrum`（默认 `MusicSpectrum.instance`）；`MusicLibraryPage` 增加可选 `MusicSpectrum? spectrum` 传入面板。面板可用态且非墨水屏时在「启用均衡器」与预设之间渲染 `_SpectrumSection`：标题行（`LucideIcons.audio_lines`+`musicSpectrumTitle`+`Switch(key: 'music-eq-spectrum-toggle')`，`MergeSemantics`+`Semantics(label: musicSpectrumEnable, excludeSemantics: true)`；图标+标题区另包 `GestureDetector(key: 'music-eq-spectrum-title-toggle', excludeFromSemantics: true)` 可点击切换，请求中不触发）；常驻权限说明 `musicSpectrumPermissionNote`（不限行完整换行）；状态文案 `key: music-eq-spectrum-status`（`musicSpectrumRequesting`/`musicSpectrumPermissionDenied`/`musicSpectrumUnavailable`）；画布 `key: music-eq-spectrum-canvas`（高 120dp、`palette.soft`/`palette.line`、圆角 10、`RepaintBoundary` + 内层 `ValueListenableBuilder` 仅重建 `CustomPaint(SpectrumBarsPainter)`：32 柱、`palette.accentFill`、最小高 2、基线、`shouldRepaint` 用 `listEquals`）；section 监听 state 仅在 active/requesting/errors 变化时 `setState`、bars 帧不重建整个 sheet；`dispose` 移除 observer/listener 并 `unawaited(spectrum.stop())`；`WidgetsBindingObserver` `paused/hidden/detached` → `stop()`（resumed 不自动重启）；`didUpdateWidget` 换 spectrum 时停旧换监听；`busy` 兜底不置 requesting（开关 off 可重试）；`_toggleSpectrum` 保存 `spectrum` 实例并在 await 后 `mounted && identical` 守卫。
+- **l10n**：6 个三语 key（`musicSpectrumTitle/Enable/PermissionNote/Requesting/PermissionDenied/Unavailable`），三份 ARB 各 **119 message keys** 一致；`app_localizations.dart` 三套 map+getter 同步。
+- **对抗审查（4 个只读代理：原生 / Dart / UI / 契约）修复**：`samplingRate` mHz→Hz（原生归一化 + Dart 防御 + 首帧日志）；`reason:'unavailable'` 不再误报权限拒绝；`authorized` 纵深防御（授权前不尝试建 Visualizer）；`stopped(session)` 仅实际采集过才发；权限回调异常兜底回包；`onPlayerPrepared` 二次挂载；`aggregateBars` 带外 bin 兜底修正；`_failStart/stop/stopped` 重入安全；空闲 `stopped(session)` 守卫；`busy` 不再锁死「等待授权…」；`didUpdateWidget` 在途 start 续体守卫；权限说明去 `maxLines`（英文 320dp/1.5 不截断隐私句）；标题行可点切换；fake 对齐 + 真实 `MusicSpectrum` + fake 通道的 sheet 集成测试。
+- 已知限制/观察：模拟器 `-no-audio` 下首版包 32 柱等高（`samplingRate` 按 mHz 误当 Hz 导致全柱回退同一 bin；修复后复验结果见下）；真机频段响应/权限「不再询问」/系统设置重新授权/旋转期间授权（按契约放弃本次请求）/10 分钟长时 CPU 发热未在模拟器覆盖；无 Visualizer Kotlin 单测（Android 依赖，靠 Gradle 编译 + 157 项既有 JVM 单测 + 模拟器实测）；30fps 主线程事件无背压；频谱开关不持久化（关闭面板/切后台即停止，重新打开默认关）；`onPlayerCreated` 在新播放器 `prepare` 前切换会话（与 EQ 同型固有钩子时序）；CI `paths` 不含 `android/**`（既有设计）。
+
+### 完成
+
+1. 权限/文档：`AndroidManifest.xml` +`RECORD_AUDIO`；`README.md` 隐私条款第 4 条；计划 §4.6.1 排期与状态。
+2. 原生：新 `MusicSpectrumPlugin.kt`；`NativePlayerPlugin.kt`（5 处 `audioOnly && musicFx` 钩子）；`MainActivity.kt` 注册。
+3. Dart：新 `lib/services/music_spectrum.dart`；新 `test/music_spectrum_test.dart`（**69** 项）。
+4. UI：`lib/pages/music_equalizer_sheet.dart`（`_SpectrumSection`/`SpectrumBarsPainter`/生命周期/注入）；`lib/pages/music_library_page.dart`（`spectrum` 注入）；`test/music_equalizer_sheet_test.dart` 44→**49**、`test/music_library_page_test.dart` 36 保持。
+5. l10n：三份 ARB + `app_localizations.dart` 新增 6 key（共 119 message keys）。
+6. CI：`.github/workflows/music-verify.yml` 23→24 文件（加 `test/music_spectrum_test.dart`）。
+7. 文档：`../后续功能详细计划-2026-12-22.md` §4.6.1/顶部状态/§4.7/§4.9 更新；新 `../交接文档-2026-12-22-频谱.md`；`RUNBOOK.md` §15。
+
+### 验证结果
+
+- `flutter analyze --no-pub`：No issues found；改动/新增 Dart 文件 `dart format --output=none --set-exit-if-changed` 0 changed（新文件 LF）；`git diff --check` 干净。
+- 合并 24 个测试文件 **659 项全过**（`music_spectrum_test` 69、`music_equalizer_sheet_test` 49、`music_library_page_test` 36、`music_audio_fx_test` 77、`music_library_store_test` 82、`music_player_test` 16、`native_player_test` 36 等）；Android JVM 单测 25 套件/157 项全绿。
+- APK：
+  - 首轮 `spectrum-20261222`：普通 108,937,401 B sha1 `fa6aab75b6298fece5386b5c27291500c6979e63`；共存 108,938,673 B sha1 `f3dd78263df6d67e361616d66de3e1c878ae0853`。
+  - 最终修复包 `spectrum2-20261222`：普通 `D:/flutter-install/apk/novel-sound-music-debug-arm64-1.0.207-spectrum2-20261222.apk`（108,918,065 B，sha1 `49b2e41bb398c4dc0a49b62db061328e2bdd9746`）；共存 `D:/flutter-install/apk/novel-sound-music-coexist-debug-arm64-1.0.207-spectrum2-20261222.apk`（108,918,073 B，sha1 `3bdf33415849206b34403f83933ea3327761af0e`）。
+- 模拟器实机首轮（`spectrum` 包，20:31–20:58，证据 `D:/flutter-install/verify/{shots,dumps}/sp_*`，1–9 全 PASS）：安装保留旧数据（13 音频/4 `.lrc`/歌单 0/1/0）；权限弹窗出现 2 次——「Don't allow」→ 开关 off +「未获得麦克风权限…」无画布不崩；第二次「While using the app」→ `visualizer created session=97 captureSize=512 rateMilliHz=20000`、`active`，画布 32 柱且帧持续变化；停用/重开/关面板/切后台 HOME 均 `stop/release` 日志；换歌 session 97→105→…自动重挂；EQ 摇滚/歌词/歌单/暂停恢复回归正常；共存包安装/冷启动/面板频谱区块/两包并存；日志零异常、app.log `[E]` 0、Native Heap ~25MB、CPU ~14%。发现：标题行不可点（已修）；首版柱状 32 柱等高（含 440Hz 纯音）——`samplingRate` mHz 误当 Hz 预测成立，修复后复验见下。
+- 模拟器实机二轮（`spectrum2` 修复包定向复验，（21:02–21:10，证据前缀 `sp2_*`）6/6 PASS：安装保留数据与 `RECORD_AUDIO` 授权；首帧日志 `first frame fftBins=256 rawSamplingRate=48000000 rateHz=48000`（确认回调为 mHz→Hz 归一化，每次 start/重建均打印）；点击「频谱」标题文本区直接 start、active 时点标题 stop（Switch 本体同样有效，单次点击一次状态迁移）；440Hz 纯音测试歌曲A 下柱高按频段分布（tone_2 峰值 idx13≈222px：`141/141/222/125`，tone_3 峰 idx11–12≈195px，高频衰减至 2px）；`large 60m`/`cancel 61m` 低频柱高集中 ~112–143px；停用/重开/关面板/HOME/`dispatch next`（session 177→185 自动重挂）/EQ 摇滚（flinger 1 Equalizer chain）/重置/歌词面板/歌单 0-1-0 回归正常；共存 `spectrum2` 安装/面板/force-stop/两包并存/普通包 13 曲 4 lrc 1 封面完好；logcat 0 FATAL/ANR/E flutter/overflow/Unhandled、app.log `[E]` 0、meminfo Native Heap 14,512 KB / TOTAL PSS 758,430 KB。无功能性 bug）。
+
+### 遗留 / 注意
+
+- 真机验证：真实音频的频段响应形状/听感、权限「不再询问」与系统设置重新授权、旋转/配置变更期间授权弹窗、蓝牙/长时 CPU/发热未在模拟器覆盖；请把 `spectrum2` 共存包装到真机实测（允许录音 → 播放音乐 → 面板开频谱）。
+- 模拟器 `-no-audio` 上 `Visualizer` 可创建并出帧，但 FFT 内容可能不代表真实频谱（修复后复验结论见上）；若真机柱状仍无频段区分，需进一步核对 Visualizer captureSize/FFT 解析或改方案 D。
+- 无频谱 Kotlin 单测（Android framework 依赖）；权限「永久拒绝」后无「去系统设置」跳转按钮，用户需手动在系统设置开启（提示文案已说明）。
+- 频谱区块仅 EQ 面板可用态且非墨水屏显示；不持久化开关；关闭面板/切后台立即停采。
+- 其余同 EQ：未知 OEM `Visualizer` 不可用/权限策略差异 → 安全降级不可用；`onPlayerCreated`/`prepare` 时序边界与 EQ 同型。
+
+---
+
 ## 2026-12-22（夜·EQ）均衡器 MVP（计划 §4 P4.1–P4.5）：原生 Equalizer 会话 + Dart 服务/持久化 + 面板
 
 ### 结论 / 决策

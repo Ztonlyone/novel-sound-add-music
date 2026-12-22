@@ -296,6 +296,7 @@ class NativePlayerPlugin internal constructor(
         } catch (error: Throwable) {
             Log.w(TAG, "audio fx detach failed: ${error.javaClass.simpleName}")
         }
+        runCatching { MusicSpectrumController.onEngineDetached() }
         handler.removeCallbacksAndMessages(null)
         pendingPlayerIds.clear()
         eventSink = null
@@ -777,6 +778,7 @@ class NativePlayerPlugin internal constructor(
                     player, flutterBinding.applicationContext
                 )
                 MusicAudioFxController.onPlayerCreated(audioFxSessionId)
+                MusicSpectrumController.onPlayerCreated(audioFxSessionId)
             }
             output = NativeVideoOutput(player, producer) { diagnostic ->
                 sendEvent(playerId, "surface", diagnostic)
@@ -801,6 +803,9 @@ class NativePlayerPlugin internal constructor(
             configure(player)
             player.prepare()
             sendEvent(playerId, "created", output.textureId)
+            if (options.audioOnly && options.musicFx && audioFxSessionId > 0) {
+                runCatching { MusicSpectrumController.onPlayerPrepared(audioFxSessionId) }
+            }
         } catch (error: Throwable) {
             players.remove(playerId)
             if (audioFxSessionId > 0) {
@@ -812,6 +817,7 @@ class NativePlayerPlugin internal constructor(
                         "audio fx cleanup failed: ${releaseError.javaClass.simpleName}"
                     )
                 }
+                runCatching { MusicSpectrumController.onPlayerReleased(audioFxSessionId) }
             }
             if (output != null) {
                 try {
@@ -1288,6 +1294,7 @@ class NativePlayerPlugin internal constructor(
                     "audio fx release failed for player $id: ${error.javaClass.simpleName}"
                 )
             }
+            runCatching { MusicSpectrumController.onPlayerReleased(instance.audioFxSessionId) }
         }
         instance.decoderSelectionState?.stopAcceptingEmptyResults()
         instance.positionUpdater?.let(handler::removeCallbacks)

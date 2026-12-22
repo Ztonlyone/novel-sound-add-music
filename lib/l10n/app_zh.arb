@@ -112,5 +112,11 @@
   "musicEqualizerPresetBass": "低音增强",
   "musicEqualizerPresetCustom": "自定义",
   "musicEqualizerBandHz": "{hz} Hz",
-  "musicEqualizerDb": "{value} dB"
+  "musicEqualizerDb": "{value} dB",
+  "musicSpectrumTitle": "频谱",
+  "musicSpectrumEnable": "显示频谱",
+  "musicSpectrumPermissionNote": "显示频谱需要「录音」权限，仅用于分析正在播放的音乐，不会录制或保存",
+  "musicSpectrumRequesting": "等待授权…",
+  "musicSpectrumPermissionDenied": "未获得麦克风权限，无法显示频谱；可在系统设置中开启「录音」权限",
+  "musicSpectrumUnavailable": "当前设备不支持频谱显示"
 }

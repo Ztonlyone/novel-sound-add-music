@@ -14,6 +14,7 @@ import '../services/music_library_store.dart';
 import '../services/music_lyrics_store.dart';
 import '../services/music_picker.dart';
 import '../services/music_player.dart';
+import '../services/music_spectrum.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/tablet_layout.dart';
 import 'music_equalizer_sheet.dart';
@@ -29,6 +30,7 @@ class MusicLibraryPage extends StatefulWidget {
     this.store,
     this.lyricsStore,
     this.audioFx,
+    this.spectrum,
   });
 
   /// 作为根壳层底部导航 tab 内嵌时，为浮动 dock 预留底部间距并隐藏返回按钮。
@@ -40,6 +42,7 @@ class MusicLibraryPage extends StatefulWidget {
   final MusicLibraryStore? store;
   final MusicLyricsStore? lyricsStore;
   final MusicAudioFx? audioFx;
+  final MusicSpectrum? spectrum;
 
   @override
   State<MusicLibraryPage> createState() => _MusicLibraryPageState();
@@ -51,6 +54,7 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
   late final MusicPicker _picker;
   late final MusicLyricsStore _lyricsStore;
   late final MusicAudioFx _audioFx;
+  late final MusicSpectrum _spectrum;
   late final bool _ownsLyricsStore;
 
   static const String _songsSection = 'songs';
@@ -76,6 +80,7 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
     _ownsLyricsStore = widget.lyricsStore == null;
     _lyricsStore = widget.lyricsStore ?? MusicLyricsStore(library: _store);
     _audioFx = widget.audioFx ?? MusicAudioFx.instance;
+    _spectrum = widget.spectrum ?? MusicSpectrum.instance;
     _store.changes.addListener(_reload);
     _player.addListener(_onPlayerChanged);
     unawaited(_player.restore());
@@ -546,7 +551,8 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
       showDragHandle: false,
       backgroundColor: Colors.transparent,
       elevation: 0,
-      builder: (_) => MusicEqualizerSheet(audioFx: _audioFx),
+      builder: (_) =>
+          MusicEqualizerSheet(audioFx: _audioFx, spectrum: _spectrum),
     );
   }
 

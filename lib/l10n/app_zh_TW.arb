@@ -112,5 +112,11 @@
   "musicEqualizerPresetBass": "低音增強",
   "musicEqualizerPresetCustom": "自訂",
   "musicEqualizerBandHz": "{hz} Hz",
-  "musicEqualizerDb": "{value} dB"
+  "musicEqualizerDb": "{value} dB",
+  "musicSpectrumTitle": "頻譜",
+  "musicSpectrumEnable": "顯示頻譜",
+  "musicSpectrumPermissionNote": "顯示頻譜需要「錄音」權限，僅用於分析正在播放的音樂，不會錄製或儲存",
+  "musicSpectrumRequesting": "等待授權…",
+  "musicSpectrumPermissionDenied": "未取得麥克風權限，無法顯示頻譜；可在系統設定中開啟「錄音」權限",
+  "musicSpectrumUnavailable": "目前裝置不支援頻譜顯示"
 }

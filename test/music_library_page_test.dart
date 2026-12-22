@@ -22,6 +22,7 @@ import 'package:fqapp/services/music_lyrics.dart';
 import 'package:fqapp/services/music_lyrics_store.dart';
 import 'package:fqapp/services/music_picker.dart';
 import 'package:fqapp/services/music_player.dart';
+import 'package:fqapp/services/music_spectrum.dart';
 import 'package:fqapp/services/native_player.dart';
 import 'package:fqapp/services/platform_channel.dart';
 import 'package:fqapp/widgets/home/home_design.dart';
@@ -690,6 +691,64 @@ class _FakeAudioFx implements MusicAudioFx {
   }
 }
 
+/// In-memory [MusicSpectrum] double; records start/stop and never touches
+/// real channels.
+class _FakeSpectrum implements MusicSpectrum {
+  _FakeSpectrum({MusicSpectrumState initial = const MusicSpectrumState()})
+    : state = ValueNotifier<MusicSpectrumState>(initial);
+
+  @override
+  final ValueNotifier<MusicSpectrumState> state;
+
+  final List<String> calls = <String>[];
+  int startCalls = 0;
+  int stopCalls = 0;
+  int _generation = 0;
+
+  MusicSpectrumStartOutcome outcome = MusicSpectrumStartOutcome.started;
+  Completer<MusicSpectrumStartOutcome>? startGate;
+
+  @override
+  Future<MusicSpectrumStartOutcome> start() async {
+    startCalls++;
+    calls.add('start');
+    if (state.value.active) return MusicSpectrumStartOutcome.started;
+    final gen = ++_generation;
+    state.value = const MusicSpectrumState(requesting: true);
+    final gate = startGate;
+    final result = gate != null ? await gate.future : outcome;
+    if (gen != _generation) return MusicSpectrumStartOutcome.failed;
+    switch (result) {
+      case MusicSpectrumStartOutcome.started:
+        state.value = MusicSpectrumState(
+          active: true,
+          bars: List<double>.filled(kSpectrumBarCount, 0.0),
+          samplingRate: 44100,
+        );
+      case MusicSpectrumStartOutcome.permissionDenied:
+        state.value = const MusicSpectrumState(permissionDenied: true);
+      case MusicSpectrumStartOutcome.unavailable:
+        state.value = const MusicSpectrumState(unavailable: true);
+      case MusicSpectrumStartOutcome.busy:
+        state.value = const MusicSpectrumState();
+      case MusicSpectrumStartOutcome.failed:
+        state.value = const MusicSpectrumState();
+    }
+    return result;
+  }
+
+  @override
+  Future<void> stop() async {
+    stopCalls++;
+    calls.add('stop');
+    _generation++;
+    state.value = const MusicSpectrumState();
+  }
+
+  @override
+  void dispose() {}
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -773,6 +832,7 @@ void main() {
     _FakePicker? customPicker,
     MusicLyricsStore? lyricsStore,
     MusicAudioFx? audioFx,
+    MusicSpectrum? spectrum,
     double textScale = 1.0,
   }) async {
     final page = MusicLibraryPage(
@@ -781,6 +841,7 @@ void main() {
       player: player ?? MusicPlayer.forTesting(),
       lyricsStore: lyricsStore,
       audioFx: audioFx,
+      spectrum: spectrum,
     );
     final home = textScale == 1.0
         ? page
@@ -2890,6 +2951,132 @@ void main() {
             .value,
         0.0,
       );
+      expect(tester.takeException(), isNull);
+      await unmountPage(tester);
+    });
+
+    testWidgets('注入 spectrum：面板显示频谱开关，点击后画布出现，关闭面板触发 stop', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      const bands = <EqualizerBand>[
+        EqualizerBand(index: 0, centerHz: 60, minMb: -1200, maxMb: 1200),
+        EqualizerBand(index: 1, centerHz: 230, minMb: -1200, maxMb: 1200),
+      ];
+      final fx = _FakeAudioFx()
+        ..loadResult = const EqualizerState(
+          available: true,
+          bands: bands,
+          config: EqualizerConfig(
+            enabled: false,
+            presetId: 'flat',
+            levelsMb: <int>[0, 0],
+          ),
+        );
+      final spectrum = _FakeSpectrum();
+      store = _FakeStore(
+        tracks: [
+          trackFromMap(
+            trackMap(
+              id: 'sp1',
+              title: '频谱曲',
+              filePath: audioFile('sp1.mp3').path,
+              addedAt: 1,
+              durationMs: 60000,
+            ),
+          ),
+        ],
+      );
+      await mountPage(tester, audioFx: fx, spectrum: spectrum);
+      await tester.tap(find.byKey(const ValueKey('music-eq-open')));
+      await tester.pumpAndSettle();
+      expect(find.byType(MusicEqualizerSheet), findsOneWidget);
+
+      final toggle = find.byKey(const ValueKey('music-eq-spectrum-toggle'));
+      final canvas = find.byKey(const ValueKey('music-eq-spectrum-canvas'));
+      expect(toggle, findsOneWidget);
+      expect(find.text('频谱'), findsOneWidget);
+      expect(find.text('显示频谱需要「录音」权限，仅用于分析正在播放的音乐，不会录制或保存'), findsOneWidget);
+      expect(canvas, findsNothing);
+      expect(tester.widget<Switch>(toggle).value, isFalse);
+      expect(spectrum.startCalls, 0);
+
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(spectrum.startCalls, 1);
+      expect(canvas, findsOneWidget);
+      expect(tester.widget<Switch>(toggle).value, isTrue);
+      final paint = tester.widget<CustomPaint>(
+        find.descendant(of: canvas, matching: find.byType(CustomPaint)),
+      );
+      final painter = paint.painter! as SpectrumBarsPainter;
+      expect(painter.bars, hasLength(kSpectrumBarCount));
+      expect(painter.bars, spectrum.state.value.bars);
+
+      await tester.tap(find.byKey(const ValueKey('music-eq-close')));
+      await tester.pumpAndSettle();
+      expect(find.byType(MusicEqualizerSheet), findsNothing);
+      expect(spectrum.stopCalls, 1);
+      expect(spectrum.calls, <String>['start', 'stop']);
+      expect(tester.takeException(), isNull);
+      await unmountPage(tester);
+    });
+
+    testWidgets('频谱等待授权中关闭面板触发 stop 释放采集，迟到结果不抛异常', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      const bands = <EqualizerBand>[
+        EqualizerBand(index: 0, centerHz: 60, minMb: -1200, maxMb: 1200),
+      ];
+      final fx = _FakeAudioFx()
+        ..loadResult = const EqualizerState(
+          available: true,
+          bands: bands,
+          config: EqualizerConfig(
+            enabled: true,
+            presetId: 'flat',
+            levelsMb: <int>[0],
+          ),
+        );
+      final gate = Completer<MusicSpectrumStartOutcome>();
+      final spectrum = _FakeSpectrum()..startGate = gate;
+      store = _FakeStore();
+      await mountPage(tester, audioFx: fx, spectrum: spectrum);
+      await tester.tap(find.byKey(const ValueKey('music-eq-open')));
+      await tester.pumpAndSettle();
+      expect(find.byType(MusicEqualizerSheet), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('music-eq-spectrum-toggle')));
+      await tester.pump();
+      expect(spectrum.startCalls, 1);
+      expect(
+        find.byKey(const ValueKey('music-eq-spectrum-status')),
+        findsOneWidget,
+      );
+      expect(find.text('等待授权…'), findsOneWidget);
+      expect(
+        tester
+            .widget<Switch>(
+              find.byKey(const ValueKey('music-eq-spectrum-toggle')),
+            )
+            .onChanged,
+        isNull,
+      );
+      expect(
+        find.byKey(const ValueKey('music-eq-spectrum-canvas')),
+        findsNothing,
+      );
+
+      await tester.tap(find.byKey(const ValueKey('music-eq-close')));
+      await tester.pumpAndSettle();
+      expect(find.byType(MusicEqualizerSheet), findsNothing);
+      expect(spectrum.stopCalls, 1);
+
+      gate.complete(MusicSpectrumStartOutcome.started);
+      await tester.pump();
+      // 对齐真实服务：stop 后迟到的 start 结果被 generation 丢弃，不置 active。
+      expect(spectrum.state.value.active, isFalse);
+      expect(spectrum.state.value.requesting, isFalse);
+      expect(find.byType(MusicLibraryPage), findsOneWidget);
       expect(tester.takeException(), isNull);
       await unmountPage(tester);
     });

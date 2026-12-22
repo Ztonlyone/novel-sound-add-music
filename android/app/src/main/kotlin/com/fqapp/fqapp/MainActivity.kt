@@ -77,6 +77,7 @@ class MainActivity : FlutterActivity() {
         flutterEngine.plugins.add(LocalBookPickerPlugin())
         flutterEngine.plugins.add(MusicPickerPlugin())
         flutterEngine.plugins.add(MusicAudioFxPlugin())
+        flutterEngine.plugins.add(MusicSpectrumPlugin())
         flutterEngine.plugins.add(LocalPdfRendererPlugin())
         flutterEngine.plugins.add(LibraryBackupPlugin())
         flutterEngine.plugins.add(SyncStoragePlugin())

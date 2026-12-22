@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:ui' as ui;
 
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
@@ -10,6 +11,8 @@ import 'package:fqapp/pages/music_equalizer_sheet.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/music_audio_fx.dart';
+import 'package:fqapp/services/music_spectrum.dart';
+import 'package:fqapp/services/platform_channel.dart';
 import 'package:fqapp/widgets/home/home_design.dart';
 
 /// 5 段测试频段；范围为标准 ±12 dB。
@@ -210,11 +213,126 @@ class _FakeAudioFx implements MusicAudioFx {
   }
 }
 
+/// 内存 [MusicSpectrum] 替身：不触碰真实通道，记录 start/stop 并可控状态。
+class _FakeSpectrum implements MusicSpectrum {
+  _FakeSpectrum({MusicSpectrumState initial = const MusicSpectrumState()})
+    : state = ValueNotifier<MusicSpectrumState>(initial);
+
+  @override
+  final ValueNotifier<MusicSpectrumState> state;
+
+  final List<String> calls = <String>[];
+  int startCalls = 0;
+  int stopCalls = 0;
+  int _generation = 0;
+
+  /// 无 [startGate] 时 start 返回的结果。
+  MusicSpectrumStartOutcome outcome = MusicSpectrumStartOutcome.started;
+
+  /// 模拟真实服务：start 一开始先同步置 requesting（清其余状态位）。
+  bool markRequesting = true;
+
+  /// 模拟真实服务：start 结束时把结果写回 state（false 模拟异常替身）。
+  bool applyOutcome = true;
+
+  /// 非空时 start 置 requesting 后等待该门，完成后按门的结果收尾。
+  Completer<MusicSpectrumStartOutcome>? startGate;
+
+  /// 非空时 start 抛出该异常（验证 UI 不崩溃）。
+  Object? startError;
+
+  /// stop 时是否重置 state（真实服务语义）。
+  bool resetOnStop = true;
+
+  void publishActive([List<double>? bars]) {
+    state.value = MusicSpectrumState(
+      active: true,
+      bars: bars ?? List<double>.filled(kSpectrumBarCount, 0.0),
+      samplingRate: 44100,
+    );
+  }
+
+  @override
+  Future<MusicSpectrumStartOutcome> start() async {
+    startCalls++;
+    calls.add('start');
+    final error = startError;
+    if (error != null) throw error;
+    // 对齐真实服务：已 active 直接返回 started，不改状态/不置 requesting。
+    if (state.value.active) return MusicSpectrumStartOutcome.started;
+    final gen = ++_generation;
+    if (markRequesting) {
+      state.value = const MusicSpectrumState(requesting: true);
+    }
+    final gate = startGate;
+    final result = gate != null ? await gate.future : outcome;
+    // 对齐真实服务 generation：期间 stop() 过则迟到结果作废，不写 state。
+    if (gen != _generation) return MusicSpectrumStartOutcome.failed;
+    if (applyOutcome) {
+      switch (result) {
+        case MusicSpectrumStartOutcome.started:
+          publishActive();
+        case MusicSpectrumStartOutcome.permissionDenied:
+          state.value = const MusicSpectrumState(permissionDenied: true);
+        case MusicSpectrumStartOutcome.unavailable:
+          state.value = const MusicSpectrumState(unavailable: true);
+        case MusicSpectrumStartOutcome.busy:
+          // 对齐真实 START_BUSY：state 复位为 idle（可重试）。
+          state.value = const MusicSpectrumState();
+        case MusicSpectrumStartOutcome.failed:
+          state.value = const MusicSpectrumState();
+      }
+    }
+    return result;
+  }
+
+  @override
+  Future<void> stop() async {
+    stopCalls++;
+    calls.add('stop');
+    _generation++;
+    if (resetOnStop) state.value = const MusicSpectrumState();
+  }
+
+  @override
+  void dispose() {}
+}
+
+/// 记录方法调用的频谱 MethodChannel 替身（配真实 [MusicSpectrum]）。
+class _RecordingSpectrumChannel extends AppMethodChannel {
+  _RecordingSpectrumChannel() : super(kMusicSpectrumChannel);
+
+  final List<String> calls = <String>[];
+  Map<String, dynamic> startResponse = const <String, dynamic>{
+    'started': true,
+    'granted': true,
+  };
+
+  @override
+  Future<T?> invokeMethod<T>(String method, [dynamic arguments]) async {
+    calls.add(method);
+    if (method == 'start') return startResponse as T?;
+    return null;
+  }
+}
+
+/// 可手动注入帧/停止事件的频谱 EventChannel 替身。
+class _FakeSpectrumEvents extends AppEventChannel {
+  _FakeSpectrumEvents() : super(kMusicSpectrumFramesChannel);
+
+  final StreamController<dynamic> controller =
+      StreamController<dynamic>.broadcast(sync: true);
+
+  @override
+  Stream<dynamic> receiveBroadcastStream([dynamic args]) => controller.stream;
+}
+
 Widget _app(
   Widget home, {
   bool disableAnimations = false,
   bool eink = false,
   double textScale = 1.0,
+  Locale locale = const Locale('zh', 'CN'),
 }) => MaterialApp(
   theme: AppTheme.createTheme(
     Brightness.light,
@@ -222,7 +340,7 @@ Widget _app(
     einkMode: eink,
   ),
   themeAnimationDuration: Duration.zero,
-  locale: const Locale('zh', 'CN'),
+  locale: locale,
   supportedLocales: AppLocalizations.supportedLocales,
   localizationsDelegates: const [
     AppLocalizations.delegate,
@@ -244,6 +362,8 @@ Widget _sheetHost(
   bool disableAnimations = false,
   bool eink = false,
   double textScale = 1.0,
+  Locale locale = const Locale('zh', 'CN'),
+  MusicSpectrum? spectrum,
 }) => _app(
   Scaffold(
     body: Builder(
@@ -257,7 +377,8 @@ Widget _sheetHost(
             showDragHandle: false,
             backgroundColor: Colors.transparent,
             elevation: 0,
-            builder: (_) => MusicEqualizerSheet(audioFx: audioFx),
+            builder: (_) =>
+                MusicEqualizerSheet(audioFx: audioFx, spectrum: spectrum),
           ),
           child: const Text('open'),
         ),
@@ -267,6 +388,7 @@ Widget _sheetHost(
   disableAnimations: disableAnimations,
   eink: eink,
   textScale: textScale,
+  locale: locale,
 );
 
 Future<void> _mountSheet(
@@ -276,6 +398,8 @@ Future<void> _mountSheet(
   bool eink = false,
   double textScale = 1.0,
   Size size = const Size(390, 640),
+  Locale locale = const Locale('zh', 'CN'),
+  MusicSpectrum? spectrum,
 }) async {
   await tester.binding.setSurfaceSize(size);
   addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -286,6 +410,8 @@ Future<void> _mountSheet(
       disableAnimations: disableAnimations,
       eink: eink,
       textScale: textScale,
+      locale: locale,
+      spectrum: spectrum,
     ),
   );
   await tester.pumpAndSettle();
@@ -294,8 +420,11 @@ Future<void> _mountSheet(
 }
 
 /// 直接挂载面板（不走 modal 路由），用于依赖切换与卸载场景。
-Widget _directHost(_FakeAudioFx audioFx) =>
-    _app(Scaffold(body: MusicEqualizerSheet(audioFx: audioFx)));
+Widget _directHost(_FakeAudioFx audioFx, {MusicSpectrum? spectrum}) => _app(
+  Scaffold(
+    body: MusicEqualizerSheet(audioFx: audioFx, spectrum: spectrum),
+  ),
+);
 
 Future<void> _unmount(WidgetTester tester) async {
   await tester.pumpWidget(const SizedBox.shrink());
@@ -313,6 +442,26 @@ bool _chipSelected(WidgetTester tester, String id) =>
 
 Switch _enableSwitch(WidgetTester tester) =>
     tester.widget<Switch>(find.byKey(const ValueKey('music-eq-enable')));
+
+Switch _spectrumToggle(WidgetTester tester) => tester.widget<Switch>(
+  find.byKey(const ValueKey('music-eq-spectrum-toggle')),
+);
+
+String? _spectrumStatus(WidgetTester tester) {
+  final finder = find.byKey(const ValueKey('music-eq-spectrum-status'));
+  if (finder.evaluate().isEmpty) return null;
+  return tester.widget<Text>(finder).data;
+}
+
+SpectrumBarsPainter _spectrumPainter(WidgetTester tester) {
+  final paint = tester.widget<CustomPaint>(
+    find.descendant(
+      of: find.byKey(const ValueKey('music-eq-spectrum-canvas')),
+      matching: find.byType(CustomPaint),
+    ),
+  );
+  return paint.painter! as SpectrumBarsPainter;
+}
 
 bool _isGrayscale(Color color) => color.r == color.g && color.g == color.b;
 
@@ -1015,6 +1164,12 @@ void main() {
     expect(find.byKey(const ValueKey('music-eq-unavailable')), findsOneWidget);
     expect(find.text('当前设备不支持均衡器'), findsOneWidget);
     expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(
+      find.byKey(const ValueKey('music-eq-spectrum-toggle')),
+      findsNothing,
+    );
+    expect(find.text('频谱'), findsNothing);
+    expect(find.text('显示频谱需要「录音」权限，仅用于分析正在播放的音乐，不会录制或保存'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
@@ -1594,5 +1749,1102 @@ void main() {
     expect(fx.state.value.config.levelsMb, <int>[0, 0]);
     expect(fx.loadResult, same(fx.state.value));
     expect(tester.takeException(), isNull);
+  });
+
+  group('频谱可视化（契约 §3）', () {
+    test('SpectrumBarsPainter shouldRepaint 比较 bars 与颜色', () {
+      const barColor = Color(0xFFEF5038);
+      const baselineColor = Color(0xFFE8E4DE);
+      final painter = SpectrumBarsPainter(
+        bars: const <double>[0.1, 0.2],
+        barColor: barColor,
+        baselineColor: baselineColor,
+      );
+      expect(
+        painter.shouldRepaint(
+          SpectrumBarsPainter(
+            bars: const <double>[0.1, 0.2],
+            barColor: barColor,
+            baselineColor: baselineColor,
+          ),
+        ),
+        isFalse,
+      );
+      expect(
+        painter.shouldRepaint(
+          SpectrumBarsPainter(
+            bars: const <double>[0.1, 0.3],
+            barColor: barColor,
+            baselineColor: baselineColor,
+          ),
+        ),
+        isTrue,
+      );
+      expect(
+        painter.shouldRepaint(
+          SpectrumBarsPainter(
+            bars: const <double>[0.1, 0.2],
+            barColor: baselineColor,
+            baselineColor: baselineColor,
+          ),
+        ),
+        isTrue,
+      );
+      expect(
+        painter.shouldRepaint(
+          SpectrumBarsPainter(
+            bars: const <double>[0.1, 0.2],
+            barColor: barColor,
+            baselineColor: barColor,
+          ),
+        ),
+        isTrue,
+      );
+    });
+
+    testWidgets('SpectrumBarsPainter 绘制 32 柱：不足补 0、非有限/越界值不抛异常', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: Center(
+            child: CustomPaint(
+              size: const Size(200, 80),
+              painter: const SpectrumBarsPainter(
+                bars: <double>[0.5, -1.0, 2.0, double.nan, double.infinity],
+                barColor: Color(0xFFEF5038),
+                baselineColor: Color(0xFFE8E4DE),
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: CustomPaint(
+            size: Size.zero,
+            painter: const SpectrumBarsPainter(
+              bars: <double>[],
+              barColor: Color(0xFFEF5038),
+              baselineColor: Color(0xFFE8E4DE),
+            ),
+          ),
+        ),
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('可用态非墨水屏显示频谱区块（标题/开关/说明），初始无画布且语义为显示频谱', (tester) async {
+      final handle = tester.ensureSemantics();
+      try {
+        final fake = _FakeSpectrum();
+        final fx = _FakeAudioFx()..loadResult = _availableState();
+        await _mountSheet(
+          tester,
+          fx,
+          spectrum: fake,
+          size: const Size(390, 900),
+        );
+        final palette = HomePalette.of(
+          tester.element(find.byType(MusicEqualizerSheet)),
+        );
+        final toggleFinder = find.byKey(
+          const ValueKey('music-eq-spectrum-toggle'),
+        );
+        expect(toggleFinder, findsOneWidget);
+        expect(find.text('频谱'), findsOneWidget);
+        expect(find.text('显示频谱需要「录音」权限，仅用于分析正在播放的音乐，不会录制或保存'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('music-eq-spectrum-canvas')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('music-eq-spectrum-status')),
+          findsNothing,
+        );
+        expect(fake.startCalls, 0);
+        expect(fake.stopCalls, 0);
+
+        final title = tester.widget<Text>(find.text('频谱'));
+        expect(title.style?.fontSize, inInclusiveRange(14.0, 15.0));
+        expect(title.style?.fontWeight, FontWeight.w600);
+        expect(title.style?.color, palette.ink);
+        expect(title.maxLines, 1);
+        final note = tester.widget<Text>(
+          find.text('显示频谱需要「录音」权限，仅用于分析正在播放的音乐，不会录制或保存'),
+        );
+        expect(note.style?.fontSize, inInclusiveRange(11.5, 12.0));
+        expect(note.style?.color, palette.muted);
+        expect(note.maxLines, isNull);
+        final icon = tester.widget<Icon>(find.byIcon(LucideIcons.audio_lines));
+        expect(icon.size, 18);
+        expect(icon.color, palette.muted);
+
+        final toggle = _spectrumToggle(tester);
+        expect(toggle.value, isFalse);
+        expect(toggle.onChanged, isNotNull);
+        expect(toggle.activeTrackColor, palette.accentFill);
+        expect(toggle.activeThumbColor, palette.onAccent);
+        expect(toggle.inactiveTrackColor, palette.line);
+        expect(toggle.inactiveThumbColor, palette.surface);
+        expect(
+          toggle.trackOutlineColor?.resolve(<WidgetState>{}),
+          palette.line,
+        );
+
+        // 位置：启用均衡器开关行下方、预设 chips 上方。
+        final enableY = tester
+            .getTopLeft(find.byKey(const ValueKey('music-eq-enable')))
+            .dy;
+        final toggleY = tester.getTopLeft(toggleFinder).dy;
+        final presetY = tester
+            .getTopLeft(find.byKey(const ValueKey('music-eq-preset-flat')))
+            .dy;
+        expect(enableY, lessThan(toggleY));
+        expect(toggleY, lessThan(presetY));
+
+        // 语义：合并节点 label=显示频谱、toggled=false，不重复朗读可见标题。
+        final node = tester.getSemantics(toggleFinder);
+        expect(node.label, '显示频谱');
+        expect(node.flagsCollection.isToggled, ui.Tristate.isFalse);
+        expect(
+          node.getSemanticsData().hasAction(ui.SemanticsAction.tap),
+          isTrue,
+        );
+        expect(find.bySemanticsLabel('显示频谱'), findsOneWidget);
+        expect(find.bySemanticsLabel('频谱'), findsNothing);
+
+        // 开启后 semantics 仍唯一，toggled 同步为 true。
+        await tester.tap(toggleFinder);
+        await tester.pumpAndSettle();
+        expect(fake.startCalls, 1);
+        final onNode = tester.getSemantics(toggleFinder);
+        expect(onNode.label, '显示频谱');
+        expect(onNode.flagsCollection.isToggled, ui.Tristate.isTrue);
+        expect(find.bySemanticsLabel('显示频谱'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      } finally {
+        handle.dispose();
+      }
+    });
+
+    testWidgets('点击频谱开关：requesting 等待授权且开关禁用，active 出现画布并仅画布随 bars 重建', (
+      tester,
+    ) async {
+      final fake = _FakeSpectrum();
+      final gate = Completer<MusicSpectrumStartOutcome>();
+      fake.startGate = gate;
+      final fx = _FakeAudioFx()..loadResult = _availableState();
+      await _mountSheet(tester, fx, spectrum: fake, size: const Size(390, 900));
+      final palette = HomePalette.of(
+        tester.element(find.byType(MusicEqualizerSheet)),
+      );
+      final toggleFinder = find.byKey(
+        const ValueKey('music-eq-spectrum-toggle'),
+      );
+      final canvasFinder = find.byKey(
+        const ValueKey('music-eq-spectrum-canvas'),
+      );
+      expect(canvasFinder, findsNothing);
+
+      await tester.tap(toggleFinder);
+      await tester.pump();
+      expect(fake.startCalls, 1);
+      expect(fake.calls, <String>['start']);
+      expect(_spectrumStatus(tester), '等待授权…');
+      final waiting = _spectrumToggle(tester);
+      expect(waiting.value, isTrue);
+      expect(waiting.onChanged, isNull, reason: '请求中开关禁用');
+      expect(canvasFinder, findsNothing);
+      final statusText = tester.widget<Text>(
+        find.byKey(const ValueKey('music-eq-spectrum-status')),
+      );
+      expect(statusText.style?.color, palette.muted);
+
+      gate.complete(MusicSpectrumStartOutcome.started);
+      await tester.pumpAndSettle();
+      expect(fake.state.value.active, isTrue);
+      expect(fake.state.value.requesting, isFalse);
+      expect(_spectrumStatus(tester), isNull);
+      final active = _spectrumToggle(tester);
+      expect(active.value, isTrue);
+      expect(active.onChanged, isNotNull);
+
+      expect(canvasFinder, findsOneWidget);
+      final canvasSize = tester.getSize(canvasFinder);
+      expect(canvasSize.height, 120);
+      expect(canvasSize.width, greaterThan(0));
+      final container = tester.widget<Container>(canvasFinder);
+      expect(container.constraints?.minHeight, 120);
+      expect(container.constraints?.maxHeight, 120);
+      expect(container.padding, const EdgeInsets.fromLTRB(10, 10, 10, 10));
+      final decoration = container.decoration! as BoxDecoration;
+      expect(decoration.color, palette.soft);
+      expect(decoration.borderRadius, BorderRadius.circular(10));
+      expect(decoration.border, Border.all(color: palette.line, width: 0.8));
+      expect(
+        find.ancestor(of: canvasFinder, matching: find.byType(RepaintBoundary)),
+        findsWidgets,
+      );
+
+      final firstPainter = _spectrumPainter(tester);
+      expect(firstPainter.bars, hasLength(kSpectrumBarCount));
+      expect(firstPainter.bars.every((value) => value == 0.0), isTrue);
+      expect(firstPainter.bars, fake.state.value.bars);
+      expect(firstPainter.barColor, palette.accentFill);
+      expect(firstPainter.baselineColor, palette.line);
+
+      // 记下画布以外的组件实例：bars 帧更新不应重建整个 sheet / section。
+      final switchBefore = tester.widget<Switch>(toggleFinder);
+      final headerBefore = tester.widget<Text>(find.text('均衡器'));
+      final containerBefore = tester.widget<Container>(canvasFinder);
+      final nextBars = List<double>.generate(
+        kSpectrumBarCount,
+        (i) => (i + 1) / kSpectrumBarCount,
+      );
+      fake.publishActive(nextBars);
+      await tester.pump();
+      final secondPainter = _spectrumPainter(tester);
+      expect(secondPainter.bars, nextBars);
+      expect(secondPainter.shouldRepaint(firstPainter), isTrue);
+      expect(tester.widget<Switch>(toggleFinder), same(switchBefore));
+      expect(tester.widget<Text>(find.text('均衡器')), same(headerBefore));
+      expect(tester.widget<Container>(canvasFinder), same(containerBefore));
+      expect(
+        tester
+            .widget<CustomPaint>(
+              find.descendant(
+                of: canvasFinder,
+                matching: find.byType(CustomPaint),
+              ),
+            )
+            .painter,
+        same(secondPainter),
+      );
+
+      // 再发一帧相同 bars：新 painter 但 shouldRepaint=false。
+      final sameBars = List<double>.of(nextBars);
+      fake.publishActive(sameBars);
+      await tester.pump();
+      final thirdPainter = _spectrumPainter(tester);
+      expect(thirdPainter.bars, sameBars);
+      expect(thirdPainter.shouldRepaint(secondPainter), isFalse);
+
+      // 关闭开关：stop 调用、画布消失、开关 off。
+      await tester.tap(toggleFinder);
+      await tester.pumpAndSettle();
+      expect(fake.stopCalls, 1);
+      expect(fake.calls, <String>['start', 'stop']);
+      expect(canvasFinder, findsNothing);
+      expect(_spectrumStatus(tester), isNull);
+      final off = _spectrumToggle(tester);
+      expect(off.value, isFalse);
+      expect(off.onChanged, isNotNull);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('关闭面板（关闭按钮与直接卸载）调用 stop 释放频谱采集', (tester) async {
+      final fake = _FakeSpectrum();
+      final fx = _FakeAudioFx()..loadResult = _availableState();
+      await _mountSheet(tester, fx, spectrum: fake, size: const Size(390, 900));
+      await tester.tap(find.byKey(const ValueKey('music-eq-spectrum-toggle')));
+      await tester.pumpAndSettle();
+      expect(fake.state.value.active, isTrue);
+      expect(
+        find.byKey(const ValueKey('music-eq-spectrum-canvas')),
+        findsOneWidget,
+      );
+      expect(fake.stopCalls, 0);
+
+      await tester.tap(find.byKey(const ValueKey('music-eq-close')));
+      await tester.pumpAndSettle();
+      expect(find.byType(MusicEqualizerSheet), findsNothing);
+      expect(fake.stopCalls, 1);
+
+      // 再次打开：重新 start；直接卸载面板同样触发 stop。
+      await tester.tap(find.byKey(const ValueKey('open-eq-sheet')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('music-eq-spectrum-toggle')));
+      await tester.pumpAndSettle();
+      expect(fake.startCalls, 2);
+      expect(
+        find.byKey(const ValueKey('music-eq-spectrum-canvas')),
+        findsOneWidget,
+      );
+      await _unmount(tester);
+      expect(fake.stopCalls, 2);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('等待授权中卸载面板也调用 stop 取消在途请求，迟到结果不抛异常', (tester) async {
+      final fake = _FakeSpectrum();
+      final gate = Completer<MusicSpectrumStartOutcome>();
+      fake.startGate = gate;
+      final fx = _FakeAudioFx()..loadResult = _availableState();
+      await tester.binding.setSurfaceSize(const Size(390, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(_directHost(fx, spectrum: fake));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('music-eq-spectrum-toggle')));
+      await tester.pump();
+      expect(_spectrumStatus(tester), '等待授权…');
+      expect(fake.stopCalls, 0);
+
+      await _unmount(tester);
+      expect(fake.stopCalls, 1);
+      gate.complete(MusicSpectrumStartOutcome.started);
+      await tester.pump();
+      // 对齐真实服务 generation：stop 后迟到的 start 结果被丢弃，不置 active。
+      expect(fake.state.value.active, isFalse);
+      expect(fake.state.value.requesting, isFalse);
+      expect(fake.calls, <String>['start', 'stop']);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+      '切后台 paused/hidden/detached 调用 stop，inactive 不停止，resumed 后不自动重启',
+      (tester) async {
+        final fake = _FakeSpectrum();
+        final fx = _FakeAudioFx()..loadResult = _availableState();
+        await tester.binding.setSurfaceSize(const Size(390, 900));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        addTearDown(() {
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.resumed,
+          );
+        });
+        await tester.pumpWidget(_directHost(fx, spectrum: fake));
+        await tester.pumpAndSettle();
+        final toggleFinder = find.byKey(
+          const ValueKey('music-eq-spectrum-toggle'),
+        );
+        final canvasFinder = find.byKey(
+          const ValueKey('music-eq-spectrum-canvas'),
+        );
+
+        await tester.tap(toggleFinder);
+        await tester.pumpAndSettle();
+        expect(fake.state.value.active, isTrue);
+        expect(canvasFinder, findsOneWidget);
+
+        // inactive（尚未进入后台）不停止采集。
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        expect(fake.stopCalls, 0);
+        expect(canvasFinder, findsOneWidget);
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pumpAndSettle();
+
+        var expectedStarts = 1;
+        for (final lifecycle in const <AppLifecycleState>[
+          AppLifecycleState.paused,
+          AppLifecycleState.hidden,
+          AppLifecycleState.detached,
+        ]) {
+          // 每轮从 active 开始（上一轮 stop 已复位，重新开启开关）。
+          if (!fake.state.value.active) {
+            await tester.tap(toggleFinder);
+            await tester.pumpAndSettle();
+            expectedStarts++;
+          }
+          expect(fake.state.value.active, isTrue, reason: '$lifecycle');
+          expect(canvasFinder, findsOneWidget, reason: '$lifecycle');
+          final stopsBefore = fake.stopCalls;
+
+          tester.binding.handleAppLifecycleStateChanged(lifecycle);
+          expect(fake.stopCalls, stopsBefore + 1, reason: '$lifecycle');
+          expect(fake.state.value.active, isFalse, reason: '$lifecycle');
+
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.resumed,
+          );
+          await tester.pumpAndSettle();
+          expect(canvasFinder, findsNothing, reason: '$lifecycle');
+          final sw = _spectrumToggle(tester);
+          expect(sw.value, isFalse, reason: '$lifecycle');
+          expect(sw.onChanged, isNotNull, reason: '$lifecycle');
+          expect(fake.startCalls, expectedStarts, reason: '$lifecycle');
+        }
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'permissionDenied/unavailable 显示文案、开关 off 且无画布，重试时清除旧状态并在成功后恢复',
+      (tester) async {
+        final fake = _FakeSpectrum()
+          ..outcome = MusicSpectrumStartOutcome.unavailable;
+        final fx = _FakeAudioFx()..loadResult = _availableState();
+        await _mountSheet(
+          tester,
+          fx,
+          spectrum: fake,
+          size: const Size(390, 900),
+        );
+        final palette = HomePalette.of(
+          tester.element(find.byType(MusicEqualizerSheet)),
+        );
+        final toggleFinder = find.byKey(
+          const ValueKey('music-eq-spectrum-toggle'),
+        );
+        final canvasFinder = find.byKey(
+          const ValueKey('music-eq-spectrum-canvas'),
+        );
+
+        await tester.tap(toggleFinder);
+        await tester.pumpAndSettle();
+        expect(fake.startCalls, 1);
+        expect(_spectrumStatus(tester), '当前设备不支持频谱显示');
+        expect(
+          tester
+              .widget<Text>(
+                find.byKey(const ValueKey('music-eq-spectrum-status')),
+              )
+              .style
+              ?.color,
+          palette.muted,
+        );
+        var sw = _spectrumToggle(tester);
+        expect(sw.value, isFalse);
+        expect(sw.onChanged, isNotNull, reason: '可重试');
+        expect(canvasFinder, findsNothing);
+
+        // 重试遇到权限拒绝：新请求的 requesting 清除旧文案，随后显示 denied。
+        fake.outcome = MusicSpectrumStartOutcome.permissionDenied;
+        final gate = Completer<MusicSpectrumStartOutcome>();
+        fake.startGate = gate;
+        await tester.tap(toggleFinder);
+        await tester.pump();
+        expect(fake.startCalls, 2);
+        expect(_spectrumStatus(tester), '等待授权…');
+        expect(_spectrumToggle(tester).onChanged, isNull);
+        gate.complete(MusicSpectrumStartOutcome.permissionDenied);
+        await tester.pumpAndSettle();
+        expect(_spectrumStatus(tester), '未获得麦克风权限，无法显示频谱；可在系统设置中开启「录音」权限');
+        sw = _spectrumToggle(tester);
+        expect(sw.value, isFalse);
+        expect(sw.onChanged, isNotNull);
+        expect(canvasFinder, findsNothing);
+
+        // 再次重试成功：清除 denied 状态并显示画布。
+        fake.startGate = null;
+        fake.outcome = MusicSpectrumStartOutcome.started;
+        await tester.tap(toggleFinder);
+        await tester.pumpAndSettle();
+        expect(fake.startCalls, 3);
+        expect(_spectrumStatus(tester), isNull);
+        expect(canvasFinder, findsOneWidget);
+        sw = _spectrumToggle(tester);
+        expect(sw.value, isTrue);
+        expect(sw.onChanged, isNotNull);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets('替身未更新 state 时按 start 返回值兜底提示；start 抛异常不崩溃', (tester) async {
+      final fake = _FakeSpectrum()
+        ..markRequesting = false
+        ..applyOutcome = false
+        ..outcome = MusicSpectrumStartOutcome.permissionDenied;
+      final fx = _FakeAudioFx()..loadResult = _availableState();
+      await _mountSheet(tester, fx, spectrum: fake, size: const Size(390, 900));
+      final toggleFinder = find.byKey(
+        const ValueKey('music-eq-spectrum-toggle'),
+      );
+      await tester.tap(toggleFinder);
+      await tester.pumpAndSettle();
+      expect(fake.state.value.active, isFalse);
+      expect(fake.state.value.permissionDenied, isFalse);
+      expect(_spectrumStatus(tester), '未获得麦克风权限，无法显示频谱；可在系统设置中开启「录音」权限');
+      expect(_spectrumToggle(tester).value, isFalse);
+      expect(_spectrumToggle(tester).onChanged, isNotNull);
+
+      fake.outcome = MusicSpectrumStartOutcome.unavailable;
+      await tester.tap(toggleFinder);
+      await tester.pumpAndSettle();
+      expect(_spectrumStatus(tester), '当前设备不支持频谱显示');
+      expect(_spectrumToggle(tester).value, isFalse);
+
+      // state 停在 requesting 但 start 返回 denied（异常替身）：返回值覆盖 stale
+      // requesting，仍可点击重试。
+      fake.markRequesting = true;
+      fake.outcome = MusicSpectrumStartOutcome.permissionDenied;
+      await tester.tap(toggleFinder);
+      await tester.pumpAndSettle();
+      expect(fake.startCalls, 3);
+      expect(fake.state.value.requesting, isTrue);
+      expect(_spectrumStatus(tester), '未获得麦克风权限，无法显示频谱；可在系统设置中开启「录音」权限');
+      expect(_spectrumToggle(tester).value, isFalse);
+      expect(_spectrumToggle(tester).onChanged, isNotNull);
+
+      fake.outcome = MusicSpectrumStartOutcome.unavailable;
+      await tester.tap(toggleFinder);
+      await tester.pumpAndSettle();
+      expect(fake.startCalls, 4);
+      expect(_spectrumStatus(tester), '当前设备不支持频谱显示');
+      expect(_spectrumToggle(tester).value, isFalse);
+      expect(_spectrumToggle(tester).onChanged, isNotNull);
+
+      // 复位替身残留的 requesting 状态（真实服务会自行复位）。
+      fake.state.value = const MusicSpectrumState();
+      await tester.pump();
+      expect(_spectrumStatus(tester), isNull);
+
+      fake.markRequesting = false;
+      fake.startError = StateError('channel exploded');
+      await tester.tap(toggleFinder);
+      await tester.pumpAndSettle();
+      expect(fake.startCalls, 5);
+      expect(_spectrumStatus(tester), isNull);
+      expect(_spectrumToggle(tester).value, isFalse);
+      expect(_spectrumToggle(tester).onChanged, isNotNull);
+      expect(tester.takeException(), isNull);
+
+      // busy 兜底不再进入终止性 requesting：开关回 off 可重试，无状态文案。
+      fake.startError = null;
+      fake.outcome = MusicSpectrumStartOutcome.busy;
+      await tester.tap(toggleFinder);
+      await tester.pumpAndSettle();
+      expect(fake.startCalls, 6);
+      expect(_spectrumStatus(tester), isNull);
+      expect(_spectrumToggle(tester).value, isFalse);
+      expect(_spectrumToggle(tester).onChanged, isNotNull, reason: 'busy 可重试');
+      expect(
+        find.byKey(const ValueKey('music-eq-spectrum-canvas')),
+        findsNothing,
+      );
+
+      // 重试成功不再卡死。
+      fake
+        ..markRequesting = true
+        ..applyOutcome = true
+        ..outcome = MusicSpectrumStartOutcome.started;
+      await tester.tap(toggleFinder);
+      await tester.pumpAndSettle();
+      expect(fake.startCalls, 7);
+      expect(
+        find.byKey(const ValueKey('music-eq-spectrum-canvas')),
+        findsOneWidget,
+      );
+      expect(_spectrumToggle(tester).value, isTrue);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('busy（真实 START_BUSY 复位 idle）不卡死：开关 off 可重试并成功', (tester) async {
+      final fake = _FakeSpectrum()..outcome = MusicSpectrumStartOutcome.busy;
+      final fx = _FakeAudioFx()..loadResult = _availableState();
+      await _mountSheet(tester, fx, spectrum: fake, size: const Size(390, 900));
+      final toggleFinder = find.byKey(
+        const ValueKey('music-eq-spectrum-toggle'),
+      );
+      final canvasFinder = find.byKey(
+        const ValueKey('music-eq-spectrum-canvas'),
+      );
+      await tester.tap(toggleFinder);
+      await tester.pumpAndSettle();
+      expect(fake.startCalls, 1);
+      expect(fake.state.value.active, isFalse);
+      expect(fake.state.value.requesting, isFalse);
+      expect(_spectrumStatus(tester), isNull);
+      expect(_spectrumToggle(tester).value, isFalse);
+      expect(_spectrumToggle(tester).onChanged, isNotNull);
+      expect(canvasFinder, findsNothing);
+
+      fake.outcome = MusicSpectrumStartOutcome.started;
+      await tester.tap(toggleFinder);
+      await tester.pumpAndSettle();
+      expect(fake.startCalls, 2);
+      expect(canvasFinder, findsOneWidget);
+      expect(_spectrumToggle(tester).value, isTrue);
+      expect(_spectrumStatus(tester), isNull);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('加载异常/不可用态不构建频谱区块；可用态转不可用时停止频谱', (tester) async {
+      // load 抛异常 → 不可用态：无频谱区块、不 start/stop。
+      final errorFake = _FakeSpectrum();
+      final errorFx = _FakeAudioFx()..loadError = StateError('probe failed');
+      await _mountSheet(
+        tester,
+        errorFx,
+        spectrum: errorFake,
+        size: const Size(390, 900),
+      );
+      expect(
+        find.byKey(const ValueKey('music-eq-unavailable')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('music-eq-spectrum-toggle')),
+        findsNothing,
+      );
+      expect(find.text('频谱'), findsNothing);
+      expect(find.text('显示频谱需要「录音」权限，仅用于分析正在播放的音乐，不会录制或保存'), findsNothing);
+      expect(errorFake.startCalls, 0);
+      expect(errorFake.stopCalls, 0);
+      await _unmount(tester);
+
+      // 不可用态 → 无频谱区块。
+      final unavailableFake = _FakeSpectrum();
+      final unavailableFx = _FakeAudioFx()
+        ..loadResult = const EqualizerState(available: false);
+      await _mountSheet(
+        tester,
+        unavailableFx,
+        spectrum: unavailableFake,
+        size: const Size(390, 900),
+      );
+      expect(find.text('频谱'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('music-eq-spectrum-toggle')),
+        findsNothing,
+      );
+      expect(unavailableFake.startCalls, 0);
+      expect(unavailableFake.stopCalls, 0);
+      await _unmount(tester);
+
+      // 可用态激活频谱后转不可用：区块卸载并调用 stop。
+      final fake = _FakeSpectrum();
+      final fx = _FakeAudioFx()..loadResult = _availableState();
+      await _mountSheet(tester, fx, spectrum: fake, size: const Size(390, 900));
+      await tester.tap(find.byKey(const ValueKey('music-eq-spectrum-toggle')));
+      await tester.pumpAndSettle();
+      expect(fake.state.value.active, isTrue);
+      fx.state.value = const EqualizerState(available: false);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('music-eq-unavailable')),
+        findsOneWidget,
+      );
+      expect(find.text('频谱'), findsNothing);
+      expect(fake.stopCalls, 1);
+      expect(fake.state.value.active, isFalse);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('墨水屏整个频谱区块不构建、不采集', (tester) async {
+      einkModeNotifier.value = true;
+      final fake = _FakeSpectrum(
+        initial: MusicSpectrumState(
+          active: true,
+          bars: List<double>.filled(kSpectrumBarCount, 0.5),
+        ),
+      );
+      final fx = _FakeAudioFx()..loadResult = _availableState();
+      await _mountSheet(
+        tester,
+        fx,
+        eink: true,
+        spectrum: fake,
+        size: const Size(390, 900),
+      );
+      final palette = HomePalette.of(
+        tester.element(find.byType(MusicEqualizerSheet)),
+      );
+      expect(palette.eink, isTrue);
+      expect(
+        find.byKey(const ValueKey('music-eq-spectrum-toggle')),
+        findsNothing,
+      );
+      expect(find.text('频谱'), findsNothing);
+      expect(find.text('显示频谱'), findsNothing);
+      expect(find.text('显示频谱需要「录音」权限，仅用于分析正在播放的音乐，不会录制或保存'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('music-eq-spectrum-status')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('music-eq-spectrum-canvas')),
+        findsNothing,
+      );
+      expect(find.byIcon(LucideIcons.audio_lines), findsNothing);
+      expect(find.byType(Switch), findsOneWidget); // 仅启用均衡器
+      expect(fake.startCalls, 0);
+      expect(fake.stopCalls, 0);
+      await _unmount(tester);
+      expect(fake.stopCalls, 0);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('频谱区块在 320dp/1280dp 与矮视口（640x300）不溢出且可滚动操作', (tester) async {
+      for (final size in const <Size>[
+        Size(320, 640),
+        Size(1280, 800),
+        Size(640, 300),
+      ]) {
+        final fake = _FakeSpectrum(
+          initial: MusicSpectrumState(
+            active: true,
+            bars: List<double>.filled(kSpectrumBarCount, 0.5),
+          ),
+        );
+        final fx = _FakeAudioFx()..loadResult = _availableState();
+        await _mountSheet(tester, fx, spectrum: fake, size: size);
+        final canvasFinder = find.byKey(
+          const ValueKey('music-eq-spectrum-canvas'),
+        );
+        expect(
+          find.byKey(const ValueKey('music-eq-spectrum-toggle')),
+          findsOneWidget,
+          reason: '$size',
+        );
+        expect(canvasFinder, findsOneWidget, reason: '$size');
+        expect(
+          _spectrumPainter(tester).bars,
+          hasLength(kSpectrumBarCount),
+          reason: '$size',
+        );
+        expect(tester.takeException(), isNull, reason: '$size');
+
+        final sheetRect = tester.getRect(
+          find.byKey(const ValueKey('music-eq-sheet')),
+        );
+        expect(sheetRect.width, lessThanOrEqualTo(640.5), reason: '$size');
+        expect(sheetRect.left, greaterThanOrEqualTo(0), reason: '$size');
+        expect(
+          sheetRect.right,
+          lessThanOrEqualTo(size.width + 0.5),
+          reason: '$size',
+        );
+        expect(sheetRect.top, greaterThanOrEqualTo(0), reason: '$size');
+        expect(
+          sheetRect.bottom,
+          lessThanOrEqualTo(size.height + 0.5),
+          reason: '$size',
+        );
+        if (size.width > 640) {
+          expect(
+            sheetRect.left,
+            closeTo((size.width - 640) / 2, 0.5),
+            reason: '$size',
+          );
+        }
+        final canvasSize = tester.getSize(canvasFinder);
+        expect(canvasSize.height, 120, reason: '$size');
+        expect(
+          canvasSize.width,
+          lessThanOrEqualTo(sheetRect.width),
+          reason: '$size',
+        );
+        expect(canvasSize.width, greaterThan(0), reason: '$size');
+
+        // 关闭开关：画布消失、停止采集。
+        await tester.tap(
+          find.byKey(const ValueKey('music-eq-spectrum-toggle')),
+        );
+        await tester.pumpAndSettle();
+        expect(fake.stopCalls, 1, reason: '$size');
+        expect(canvasFinder, findsNothing, reason: '$size');
+
+        // 纵向滚动到底部重置按钮可点。
+        final reset = find.byKey(const ValueKey('music-eq-reset'));
+        await tester.ensureVisible(reset);
+        await tester.pumpAndSettle();
+        await tester.tap(reset);
+        await tester.pumpAndSettle();
+        expect(fx.resetCalls, 1, reason: '$size');
+        expect(tester.takeException(), isNull, reason: '$size');
+        await _unmount(tester);
+      }
+    });
+
+    testWidgets('didUpdateWidget 更换 spectrum：换监听、停止旧频谱并展示新频谱画布', (
+      tester,
+    ) async {
+      final fakeA = _FakeSpectrum();
+      final fakeB = _FakeSpectrum();
+      final fx = _FakeAudioFx()..loadResult = _availableState();
+      await tester.binding.setSurfaceSize(const Size(390, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+      await tester.pumpWidget(_directHost(fx, spectrum: fakeA));
+      await tester.pumpAndSettle();
+      final toggleFinder = find.byKey(
+        const ValueKey('music-eq-spectrum-toggle'),
+      );
+      final canvasFinder = find.byKey(
+        const ValueKey('music-eq-spectrum-canvas'),
+      );
+      await tester.tap(toggleFinder);
+      await tester.pumpAndSettle();
+      expect(fakeA.state.value.active, isTrue);
+      expect(canvasFinder, findsOneWidget);
+
+      await tester.pumpWidget(_directHost(fx, spectrum: fakeB));
+      await tester.pumpAndSettle();
+      expect(fakeA.stopCalls, 1);
+      expect(canvasFinder, findsNothing);
+      expect(_spectrumToggle(tester).value, isFalse);
+
+      // 旧服务后续通知不再影响面板。
+      fakeA.publishActive(List<double>.filled(kSpectrumBarCount, 0.9));
+      await tester.pump();
+      expect(canvasFinder, findsNothing);
+      expect(_spectrumToggle(tester).value, isFalse);
+
+      // 新服务状态生效。
+      final bars = List<double>.generate(
+        kSpectrumBarCount,
+        (i) => i / kSpectrumBarCount,
+      );
+      fakeB.publishActive(bars);
+      await tester.pump();
+      expect(canvasFinder, findsOneWidget);
+      expect(_spectrumPainter(tester).bars, bars);
+      expect(_spectrumToggle(tester).value, isTrue);
+
+      await _unmount(tester);
+      expect(fakeA.stopCalls, 1);
+      expect(fakeB.stopCalls, 1);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('点击标题文本区域可切换频谱开关；请求授权中点击不触发', (tester) async {
+      final fake = _FakeSpectrum();
+      final fx = _FakeAudioFx()..loadResult = _availableState();
+      await _mountSheet(tester, fx, spectrum: fake, size: const Size(390, 900));
+      final titleFinder = find.text('频谱');
+      final canvasFinder = find.byKey(
+        const ValueKey('music-eq-spectrum-canvas'),
+      );
+      expect(
+        find.byKey(const ValueKey('music-eq-spectrum-title-toggle')),
+        findsOneWidget,
+      );
+
+      // 点标题文本中心（不是 Switch 本体）→ 与开关相同的开启逻辑。
+      await tester.tapAt(tester.getCenter(titleFinder));
+      await tester.pumpAndSettle();
+      expect(fake.startCalls, 1);
+      expect(canvasFinder, findsOneWidget);
+      expect(_spectrumToggle(tester).value, isTrue);
+
+      // 激活时再点标题 → 与开关相同的关闭逻辑。
+      await tester.tapAt(tester.getCenter(titleFinder));
+      await tester.pumpAndSettle();
+      expect(fake.stopCalls, 1);
+      expect(canvasFinder, findsNothing);
+      expect(_spectrumToggle(tester).value, isFalse);
+
+      // 请求授权中（start 在途）点标题不触发新的 start/stop。
+      final gate = Completer<MusicSpectrumStartOutcome>();
+      fake.startGate = gate;
+      await tester.tapAt(tester.getCenter(titleFinder));
+      await tester.pump();
+      expect(fake.startCalls, 2);
+      expect(fake.stopCalls, 1);
+      expect(_spectrumStatus(tester), '等待授权…');
+      expect(_spectrumToggle(tester).onChanged, isNull);
+      await tester.tapAt(tester.getCenter(titleFinder));
+      await tester.pump();
+      expect(fake.startCalls, 2);
+      expect(fake.stopCalls, 1);
+      expect(_spectrumStatus(tester), '等待授权…');
+      expect(canvasFinder, findsNothing);
+
+      gate.complete(MusicSpectrumStartOutcome.started);
+      await tester.pumpAndSettle();
+      expect(canvasFinder, findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('英文 + 320dp + 1.5 字号权限说明完整显示不截断不溢出', (tester) async {
+      const noteText =
+          'Showing the spectrum needs microphone access. It only analyzes the music being played; nothing is recorded or saved.';
+      final fake = _FakeSpectrum();
+      final fx = _FakeAudioFx()..loadResult = _availableState();
+      await _mountSheet(
+        tester,
+        fx,
+        spectrum: fake,
+        size: const Size(320, 640),
+        textScale: 1.5,
+        locale: const Locale('en', 'US'),
+      );
+      expect(find.text('Spectrum'), findsOneWidget);
+      final noteFinder = find.text(noteText);
+      expect(noteFinder, findsOneWidget);
+      final note = tester.widget<Text>(noteFinder);
+      expect(note.maxLines, isNull);
+      expect(note.overflow, isNull);
+      final paragraph = tester.renderObject<RenderParagraph>(
+        find.descendant(of: noteFinder, matching: find.byType(RichText)),
+      );
+      expect(paragraph.didExceedMaxLines, isFalse);
+      expect(paragraph.size.height, greaterThan(0));
+      expect(tester.takeException(), isNull);
+
+      final sheetRect = tester.getRect(
+        find.byKey(const ValueKey('music-eq-sheet')),
+      );
+      expect(sheetRect.left, greaterThanOrEqualTo(0));
+      expect(sheetRect.right, lessThanOrEqualTo(320.5));
+      expect(sheetRect.bottom, lessThanOrEqualTo(640.5));
+
+      // 说明变长后仍可滚动到底部重置按钮。
+      final reset = find.byKey(const ValueKey('music-eq-reset'));
+      await tester.ensureVisible(reset);
+      await tester.pumpAndSettle();
+      await tester.tap(reset);
+      await tester.pumpAndSettle();
+      expect(fx.resetCalls, 1);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('换 spectrum 后在途 start 迟到完成不覆盖新频谱的本地提示与状态', (tester) async {
+      final fakeA = _FakeSpectrum();
+      final gateA = Completer<MusicSpectrumStartOutcome>();
+      fakeA.startGate = gateA;
+      final fakeB = _FakeSpectrum()
+        ..markRequesting = false
+        ..applyOutcome = false
+        ..outcome = MusicSpectrumStartOutcome.permissionDenied;
+      final fx = _FakeAudioFx()..loadResult = _availableState();
+      await tester.binding.setSurfaceSize(const Size(390, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+      await tester.pumpWidget(_directHost(fx, spectrum: fakeA));
+      await tester.pumpAndSettle();
+      final toggleFinder = find.byKey(
+        const ValueKey('music-eq-spectrum-toggle'),
+      );
+      final canvasFinder = find.byKey(
+        const ValueKey('music-eq-spectrum-canvas'),
+      );
+
+      // A 的 start 在途。
+      await tester.tap(toggleFinder);
+      await tester.pump();
+      expect(fakeA.startCalls, 1);
+      expect(_spectrumStatus(tester), '等待授权…');
+
+      // 在途时换到 B：A 被 stop，区块重置为 B 的 idle 状态。
+      await tester.pumpWidget(_directHost(fx, spectrum: fakeB));
+      await tester.pumpAndSettle();
+      expect(fakeA.stopCalls, 1);
+      expect(_spectrumStatus(tester), isNull);
+      expect(_spectrumToggle(tester).value, isFalse);
+      expect(_spectrumToggle(tester).onChanged, isNotNull);
+
+      // B 产生本地兜底 denied 提示（B 不更新 state）。
+      await tester.tap(toggleFinder);
+      await tester.pumpAndSettle();
+      expect(fakeB.startCalls, 1);
+      expect(_spectrumStatus(tester), '未获得麦克风权限，无法显示频谱；可在系统设置中开启「录音」权限');
+      expect(_spectrumToggle(tester).value, isFalse);
+      expect(_spectrumToggle(tester).onChanged, isNotNull);
+
+      // A 的迟到结果完成：不得覆盖 B 的提示/状态，也不得卡住 B 的开关。
+      gateA.complete(MusicSpectrumStartOutcome.started);
+      await tester.pumpAndSettle();
+      expect(fakeA.state.value.active, isFalse, reason: 'stop 后迟到 start 不生效');
+      expect(_spectrumStatus(tester), '未获得麦克风权限，无法显示频谱；可在系统设置中开启「录音」权限');
+      expect(_spectrumToggle(tester).value, isFalse);
+      expect(_spectrumToggle(tester).onChanged, isNotNull);
+      expect(canvasFinder, findsNothing);
+
+      // B 仍可重试成功（_starting 未被 A 的迟到回调干扰）。
+      fakeB
+        ..markRequesting = true
+        ..applyOutcome = true
+        ..outcome = MusicSpectrumStartOutcome.started;
+      await tester.tap(toggleFinder);
+      await tester.pumpAndSettle();
+      expect(fakeB.startCalls, 2);
+      expect(canvasFinder, findsOneWidget);
+      expect(_spectrumStatus(tester), isNull);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('真实 MusicSpectrum + fake 通道：拒绝文案 → 授权帧画布 → 关闭面板 stop', (
+      tester,
+    ) async {
+      final channel = _RecordingSpectrumChannel()
+        ..startResponse = const <String, dynamic>{
+          'started': false,
+          'granted': false,
+          'reason': 'no_permission',
+        };
+      final events = _FakeSpectrumEvents();
+      final spectrum = MusicSpectrum(channel: channel, events: events);
+      final fx = _FakeAudioFx()..loadResult = _availableState();
+      addTearDown(() async {
+        spectrum.dispose();
+        if (!events.controller.isClosed) await events.controller.close();
+      });
+      await _mountSheet(
+        tester,
+        fx,
+        spectrum: spectrum,
+        size: const Size(390, 900),
+      );
+      final toggleFinder = find.byKey(
+        const ValueKey('music-eq-spectrum-toggle'),
+      );
+      final canvasFinder = find.byKey(
+        const ValueKey('music-eq-spectrum-canvas'),
+      );
+
+      // 权限拒绝：service 置 permissionDenied，UI 显示拒绝文案，开关 off 可重试。
+      await tester.tap(toggleFinder);
+      await tester.pump();
+      // 真实服务失败路径会 await 广播订阅 cancel()（Dart `_nullFuture` 在
+      // root zone 调度，fake-async 下借 runAsync 让真实事件循环推进）。
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pumpAndSettle();
+      expect(channel.calls, <String>['start']);
+      expect(spectrum.state.value.permissionDenied, isTrue);
+      expect(spectrum.state.value.requesting, isFalse);
+      expect(_spectrumStatus(tester), '未获得麦克风权限，无法显示频谱；可在系统设置中开启「录音」权限');
+      expect(_spectrumToggle(tester).value, isFalse);
+      expect(_spectrumToggle(tester).onChanged, isNotNull);
+      expect(canvasFinder, findsNothing);
+
+      // 授权成功：active + 32 零 bars → 画布出现；收帧后 painter bars 非全 0。
+      channel.startResponse = const <String, dynamic>{
+        'started': true,
+        'granted': true,
+      };
+      await tester.tap(toggleFinder);
+      await tester.pumpAndSettle();
+      expect(channel.calls, <String>['start', 'start']);
+      expect(spectrum.state.value.active, isTrue);
+      expect(spectrum.state.value.bars, hasLength(kSpectrumBarCount));
+      expect(canvasFinder, findsOneWidget);
+      expect(_spectrumStatus(tester), isNull);
+      expect(_spectrumToggle(tester).value, isTrue);
+      expect(events.controller.hasListener, isTrue);
+
+      final silentPainter = _spectrumPainter(tester);
+      expect(silentPainter.bars, hasLength(kSpectrumBarCount));
+      expect(silentPainter.bars.every((value) => value == 0.0), isTrue);
+
+      events.controller.add(<String, dynamic>{
+        'type': 'frame',
+        'fft': List<int>.filled(128, 255),
+        'samplingRate': 44100,
+      });
+      await tester.pump();
+      final framePainter = _spectrumPainter(tester);
+      expect(framePainter.bars, hasLength(kSpectrumBarCount));
+      expect(framePainter.bars.any((value) => value > 0.0), isTrue);
+      expect(framePainter.bars, spectrum.state.value.bars);
+      expect(spectrum.state.value.samplingRate, 44100);
+
+      // 关闭面板：dispose 调 stop → 通道记录 stop，service 复位并取消事件订阅。
+      await tester.tap(find.byKey(const ValueKey('music-eq-close')));
+      await tester.pumpAndSettle();
+      expect(find.byType(MusicEqualizerSheet), findsNothing);
+      expect(channel.calls, <String>['start', 'start', 'stop']);
+      expect(spectrum.state.value.active, isFalse);
+      expect(events.controller.hasListener, isFalse);
+      expect(tester.takeException(), isNull);
+    });
   });
 }

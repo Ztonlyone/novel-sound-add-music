@@ -227,6 +227,15 @@ class AppLocalizations {
   String musicEqualizerDb(String value) =>
       _formatMessage('musicEqualizerDb', {'value': value});
 
+  String get musicSpectrumTitle => lookup('musicSpectrumTitle');
+  String get musicSpectrumEnable => lookup('musicSpectrumEnable');
+  String get musicSpectrumPermissionNote =>
+      lookup('musicSpectrumPermissionNote');
+  String get musicSpectrumRequesting => lookup('musicSpectrumRequesting');
+  String get musicSpectrumPermissionDenied =>
+      lookup('musicSpectrumPermissionDenied');
+  String get musicSpectrumUnavailable => lookup('musicSpectrumUnavailable');
+
   static const Map<String, String> _zhMessages = <String, String>{
     'appTitle': '什锦铺',
     'navHome': '首页',
@@ -343,6 +352,12 @@ class AppLocalizations {
     'musicEqualizerPresetCustom': '自定义',
     'musicEqualizerBandHz': '{hz} Hz',
     'musicEqualizerDb': '{value} dB',
+    'musicSpectrumTitle': '频谱',
+    'musicSpectrumEnable': '显示频谱',
+    'musicSpectrumPermissionNote': '显示频谱需要「录音」权限，仅用于分析正在播放的音乐，不会录制或保存',
+    'musicSpectrumRequesting': '等待授权…',
+    'musicSpectrumPermissionDenied': '未获得麦克风权限，无法显示频谱；可在系统设置中开启「录音」权限',
+    'musicSpectrumUnavailable': '当前设备不支持频谱显示',
   };
 
   static const Map<String, String> _zhHantMessages = <String, String>{
@@ -461,6 +476,12 @@ class AppLocalizations {
     'musicEqualizerPresetCustom': '自訂',
     'musicEqualizerBandHz': '{hz} Hz',
     'musicEqualizerDb': '{value} dB',
+    'musicSpectrumTitle': '頻譜',
+    'musicSpectrumEnable': '顯示頻譜',
+    'musicSpectrumPermissionNote': '顯示頻譜需要「錄音」權限，僅用於分析正在播放的音樂，不會錄製或儲存',
+    'musicSpectrumRequesting': '等待授權…',
+    'musicSpectrumPermissionDenied': '未取得麥克風權限，無法顯示頻譜；可在系統設定中開啟「錄音」權限',
+    'musicSpectrumUnavailable': '目前裝置不支援頻譜顯示',
   };
 
   static const Map<String, String> _enMessages = <String, String>{
@@ -586,6 +607,14 @@ class AppLocalizations {
     'musicEqualizerPresetCustom': 'Custom',
     'musicEqualizerBandHz': '{hz} Hz',
     'musicEqualizerDb': '{value} dB',
+    'musicSpectrumTitle': 'Spectrum',
+    'musicSpectrumEnable': 'Show spectrum',
+    'musicSpectrumPermissionNote':
+        'Showing the spectrum needs microphone access. It only analyzes the music being played; nothing is recorded or saved.',
+    'musicSpectrumRequesting': 'Waiting for permission…',
+    'musicSpectrumPermissionDenied':
+        'Microphone permission was denied. Enable it in system settings to show the spectrum.',
+    'musicSpectrumUnavailable': 'Spectrum is not supported on this device',
   };
 }
 

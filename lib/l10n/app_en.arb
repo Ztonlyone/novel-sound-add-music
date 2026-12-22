@@ -112,5 +112,11 @@
   "musicEqualizerPresetBass": "Bass boost",
   "musicEqualizerPresetCustom": "Custom",
   "musicEqualizerBandHz": "{hz} Hz",
-  "musicEqualizerDb": "{value} dB"
+  "musicEqualizerDb": "{value} dB",
+  "musicSpectrumTitle": "Spectrum",
+  "musicSpectrumEnable": "Show spectrum",
+  "musicSpectrumPermissionNote": "Showing the spectrum needs microphone access. It only analyzes the music being played; nothing is recorded or saved.",
+  "musicSpectrumRequesting": "Waiting for permission…",
+  "musicSpectrumPermissionDenied": "Microphone permission was denied. Enable it in system settings to show the spectrum.",
+  "musicSpectrumUnavailable": "Spectrum is not supported on this device"
 }

@@ -1,22 +1,27 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../l10n/app_localizations.dart';
 import '../services/music_audio_fx.dart';
+import '../services/music_spectrum.dart';
 import '../widgets/home/home_design.dart';
 
-/// 本地音乐均衡器面板：开关、预设与各频段增益滑块。
+/// 本地音乐均衡器面板：开关、预设、频谱区块与各频段增益滑块。
 ///
 /// 内容组件（不自带 `Scaffold`），由 [MusicLibraryPage] 的 AppBar 入口以
 /// `showModalBottomSheet` 弹出；也可直接嵌入/挂载在页面中。
 class MusicEqualizerSheet extends StatefulWidget {
-  const MusicEqualizerSheet({super.key, required this.audioFx});
+  const MusicEqualizerSheet({super.key, required this.audioFx, this.spectrum});
 
   /// 均衡器服务门面；面板只读 [state] 并转发用户操作。
   final MusicAudioFx audioFx;
+
+  /// 频谱可视化服务；为空时回退到 [MusicSpectrum.instance]。
+  final MusicSpectrum? spectrum;
 
   @override
   State<MusicEqualizerSheet> createState() => _MusicEqualizerSheetState();
@@ -591,6 +596,13 @@ class _MusicEqualizerSheetState extends State<MusicEqualizerSheet> {
         mainAxisSize: MainAxisSize.min,
         children: [
           _buildEnableRow(palette, l10n, config),
+          if (state.available && !palette.eink) ...[
+            const SizedBox(height: 8),
+            _SpectrumSection(
+              spectrum: widget.spectrum ?? MusicSpectrum.instance,
+              palette: palette,
+            ),
+          ],
           const SizedBox(height: 8),
           _buildPresets(palette, l10n, config),
           const SizedBox(height: 8),
@@ -659,6 +671,388 @@ class _MusicEqualizerSheetState extends State<MusicEqualizerSheet> {
           );
         },
       ),
+    );
+  }
+}
+
+/// 频谱柱状图画笔：32 条等宽圆角柱与底部 1px 基线。
+///
+/// 不访问 [BuildContext]；仅当 [bars] 或颜色变化时重绘。
+class SpectrumBarsPainter extends CustomPainter {
+  const SpectrumBarsPainter({
+    required this.bars,
+    required this.barColor,
+    required this.baselineColor,
+  });
+
+  /// 每柱 0..1 的幅值；不足 [kSpectrumBarCount] 补 0，多余截断。
+  final List<double> bars;
+
+  /// 柱体颜色（非墨水屏为 `palette.accentFill`）。
+  final Color barColor;
+
+  /// 底部 1px 基线颜色（`palette.line`）。
+  final Color baselineColor;
+
+  static const double _barWidth = 4.0;
+  static const double _gap = 2.0;
+  static const double _minBarHeight = 2.0;
+  static const double _barRadius = 2.0;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.width <= 0 || size.height <= 0) return;
+    final slot = size.width / kSpectrumBarCount;
+    final width = math.min(_barWidth, math.max(1.0, slot - _gap));
+    final radius = math.min(_barRadius, width / 2);
+    final barPaint = Paint()..color = barColor;
+    for (var i = 0; i < kSpectrumBarCount; i++) {
+      final raw = i < bars.length ? bars[i] : 0.0;
+      final level = raw.isFinite ? raw.clamp(0.0, 1.0).toDouble() : 0.0;
+      final barHeight = math.max(_minBarHeight, size.height * level);
+      final left = slot * i + (slot - width) / 2;
+      final rect = Rect.fromLTWH(
+        left,
+        size.height - barHeight,
+        width,
+        barHeight,
+      );
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(rect, Radius.circular(radius)),
+        barPaint,
+      );
+    }
+    final baselinePaint = Paint()
+      ..color = baselineColor
+      ..strokeWidth = 1.0;
+    canvas.drawLine(
+      Offset(0, size.height - 0.5),
+      Offset(size.width, size.height - 0.5),
+      baselinePaint,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant SpectrumBarsPainter oldDelegate) {
+    return oldDelegate.barColor != barColor ||
+        oldDelegate.baselineColor != baselineColor ||
+        !listEquals(oldDelegate.bars, bars);
+  }
+}
+
+/// 频谱区块的本地兜底提示：服务未把 start 结果写回 `state` 时使用。
+///
+/// 只有终态性错误（拒绝/不可用）会覆盖/补充展示；`busy` 不进入终止性
+/// `requesting`（真实 `START_BUSY` 已把 state 复位为 idle，须保持可重试）。
+enum _SpectrumLocalNotice { none, permissionDenied, unavailable }
+
+/// 面板内的频谱区块：标题+开关、权限说明、状态文案与实时柱状画布。
+///
+/// 仅在均衡器可用且非墨水屏时由 [MusicEqualizerSheet] 构建；卸载、切换
+/// spectrum 或应用切后台时主动调用 [MusicSpectrum.stop] 停止采集。
+class _SpectrumSection extends StatefulWidget {
+  const _SpectrumSection({required this.spectrum, required this.palette});
+
+  final MusicSpectrum spectrum;
+  final HomePalette palette;
+
+  @override
+  State<_SpectrumSection> createState() => _SpectrumSectionState();
+}
+
+class _SpectrumSectionState extends State<_SpectrumSection>
+    with WidgetsBindingObserver {
+  bool _active = false;
+  bool _requesting = false;
+  bool _permissionDenied = false;
+  bool _unavailable = false;
+
+  /// 本地 `start()` 在途：服务状态尚未更新时也让开关禁用并显示等待文案。
+  bool _starting = false;
+
+  /// 服务返回 permissionDenied/unavailable/busy 但未更新 state 时的兜底。
+  _SpectrumLocalNotice _localNotice = _SpectrumLocalNotice.none;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _syncFlags(widget.spectrum.state.value);
+    widget.spectrum.state.addListener(_onSpectrumStateChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant _SpectrumSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.spectrum, widget.spectrum)) {
+      oldWidget.spectrum.state.removeListener(_onSpectrumStateChanged);
+      unawaited(oldWidget.spectrum.stop());
+      _starting = false;
+      _localNotice = _SpectrumLocalNotice.none;
+      _syncFlags(widget.spectrum.state.value);
+      widget.spectrum.state.addListener(_onSpectrumStateChanged);
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    widget.spectrum.state.removeListener(_onSpectrumStateChanged);
+    // 关闭面板/区块即停止采集（隐私优先）。
+    unawaited(widget.spectrum.stop());
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    switch (state) {
+      case AppLifecycleState.paused:
+      case AppLifecycleState.hidden:
+      case AppLifecycleState.detached:
+        unawaited(widget.spectrum.stop());
+      case AppLifecycleState.resumed:
+      case AppLifecycleState.inactive:
+        break;
+    }
+  }
+
+  void _syncFlags(MusicSpectrumState state) {
+    _active = state.active;
+    _requesting = state.requesting;
+    _permissionDenied = state.permissionDenied;
+    _unavailable = state.unavailable;
+  }
+
+  /// 仅在开关/状态位变化时重建区块；纯 bars 帧更新交给画布的 builder。
+  void _onSpectrumStateChanged() {
+    if (!mounted) return;
+    final state = widget.spectrum.state.value;
+    final changed =
+        state.active != _active ||
+        state.requesting != _requesting ||
+        state.permissionDenied != _permissionDenied ||
+        state.unavailable != _unavailable;
+    if (!changed) return;
+    setState(() {
+      _syncFlags(state);
+      if (!state.requesting) _starting = false;
+      _localNotice = _SpectrumLocalNotice.none;
+    });
+  }
+
+  /// 服务返回结果但未同步到 `state`（异常替身）时的本地兜底提示。
+  _SpectrumLocalNotice _fallbackNotice(
+    MusicSpectrumStartOutcome outcome,
+    MusicSpectrumState latest,
+  ) {
+    switch (outcome) {
+      case MusicSpectrumStartOutcome.permissionDenied:
+        if (latest.permissionDenied || latest.active) {
+          return _SpectrumLocalNotice.none;
+        }
+        return _SpectrumLocalNotice.permissionDenied;
+      case MusicSpectrumStartOutcome.unavailable:
+        if (latest.unavailable || latest.active) {
+          return _SpectrumLocalNotice.none;
+        }
+        return _SpectrumLocalNotice.unavailable;
+      case MusicSpectrumStartOutcome.busy:
+        // 不置终止性 requesting：真实 START_BUSY 已把 state 复位为 idle，
+        // 开关回 off 可重试；异常替身若仍停在 state.requesting 则按真实
+        // state 展示，且 _starting 在本次 start 返回后清除。
+        return _SpectrumLocalNotice.none;
+      case MusicSpectrumStartOutcome.started:
+      case MusicSpectrumStartOutcome.failed:
+        return _SpectrumLocalNotice.none;
+    }
+  }
+
+  Future<void> _toggleSpectrum(bool enabled) async {
+    final spectrum = widget.spectrum;
+    if (!enabled) {
+      if (!mounted) return;
+      setState(() => _localNotice = _SpectrumLocalNotice.none);
+      try {
+        await spectrum.stop();
+      } catch (_) {
+        // 服务约定不抛；替身异常时保持界面不崩溃。
+      }
+      // 在途期间换了 spectrum（或已卸载）：不再写入任何本地 UI 状态。
+      if (!mounted || !identical(spectrum, widget.spectrum)) return;
+      return;
+    }
+    // 本地兜底（denied/unavailable）可覆盖仍滞留在 state 的 requesting，
+    // 此时允许重试；真实的请求中状态由开关禁用拦截。
+    final overridden =
+        _localNotice == _SpectrumLocalNotice.permissionDenied ||
+        _localNotice == _SpectrumLocalNotice.unavailable;
+    if (_starting || (_requesting && !overridden)) return;
+    setState(() {
+      _starting = true;
+      _localNotice = _SpectrumLocalNotice.none;
+    });
+    MusicSpectrumStartOutcome outcome;
+    try {
+      outcome = await spectrum.start();
+    } catch (_) {
+      outcome = MusicSpectrumStartOutcome.failed;
+    }
+    // 在途期间换了 spectrum（或已卸载）：迟到结果不得写 UI / 新频谱状态。
+    if (!mounted || !identical(spectrum, widget.spectrum)) return;
+    final latest = spectrum.state.value;
+    setState(() {
+      _starting = false;
+      _syncFlags(latest);
+      _localNotice = _fallbackNotice(outcome, latest);
+    });
+  }
+
+  Widget _buildCanvas(HomePalette palette) {
+    return RepaintBoundary(
+      child: Container(
+        key: const ValueKey('music-eq-spectrum-canvas'),
+        height: 120,
+        width: double.infinity,
+        padding: const EdgeInsets.fromLTRB(10, 10, 10, 10),
+        decoration: BoxDecoration(
+          color: palette.soft,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: palette.line, width: 0.8),
+        ),
+        child: ValueListenableBuilder<MusicSpectrumState>(
+          valueListenable: widget.spectrum.state,
+          builder: (context, state, _) {
+            return CustomPaint(
+              painter: SpectrumBarsPainter(
+                bars: state.bars,
+                barColor: palette.accentFill,
+                baselineColor: palette.line,
+              ),
+              child: const SizedBox.expand(),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = widget.palette;
+    final l10n = AppLocalizations.of(context);
+    final notice = _localNotice;
+    final showDenied =
+        notice == _SpectrumLocalNotice.permissionDenied ||
+        (notice == _SpectrumLocalNotice.none &&
+            !_requesting &&
+            !_starting &&
+            _permissionDenied);
+    final showUnavailable =
+        !showDenied &&
+        (notice == _SpectrumLocalNotice.unavailable ||
+            (notice == _SpectrumLocalNotice.none &&
+                !_requesting &&
+                !_starting &&
+                _unavailable));
+    // 仅真实 state.requesting 或 start 在途（_starting）禁用开关并展示等待；
+    // 本地兜底不会进入终止性 requesting。
+    final showRequesting =
+        !showDenied && !showUnavailable && (_requesting || _starting);
+    final statusText = showRequesting
+        ? l10n.musicSpectrumRequesting
+        : showDenied
+        ? l10n.musicSpectrumPermissionDenied
+        : showUnavailable
+        ? l10n.musicSpectrumUnavailable
+        : null;
+    final showCanvas =
+        _active && !showRequesting && !showDenied && !showUnavailable;
+    final switchOn = _active || showRequesting;
+    final canToggle = !showRequesting;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        MergeSemantics(
+          child: Row(
+            children: [
+              // 标题/图标区域也可切换开关（与 Switch 同一逻辑；请求中/禁用不触发）。
+              Expanded(
+                child: GestureDetector(
+                  key: const ValueKey('music-eq-spectrum-title-toggle'),
+                  behavior: HitTestBehavior.opaque,
+                  excludeFromSemantics: true,
+                  onTap: canToggle
+                      ? () => unawaited(_toggleSpectrum(!switchOn))
+                      : null,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 10),
+                    child: Row(
+                      children: [
+                        ExcludeSemantics(
+                          child: Icon(
+                            LucideIcons.audio_lines,
+                            size: 18,
+                            color: palette.muted,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Semantics(
+                            label: l10n.musicSpectrumEnable,
+                            excludeSemantics: true,
+                            child: Text(
+                              l10n.musicSpectrumTitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 14.5,
+                                fontWeight: FontWeight.w600,
+                                color: palette.ink,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              Switch(
+                key: const ValueKey('music-eq-spectrum-toggle'),
+                value: switchOn,
+                onChanged: canToggle
+                    ? (value) => unawaited(_toggleSpectrum(value))
+                    : null,
+                activeThumbColor: palette.onAccent,
+                activeTrackColor: palette.accentFill,
+                inactiveThumbColor: palette.eink
+                    ? palette.ink
+                    : palette.surface,
+                inactiveTrackColor: palette.eink
+                    ? palette.surface
+                    : palette.line,
+                trackOutlineColor: WidgetStatePropertyAll<Color>(palette.line),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          l10n.musicSpectrumPermissionNote,
+          softWrap: true,
+          style: TextStyle(fontSize: 12, height: 1.35, color: palette.muted),
+        ),
+        if (statusText != null) ...[
+          const SizedBox(height: 4),
+          Text(
+            statusText,
+            key: const ValueKey('music-eq-spectrum-status'),
+            style: TextStyle(fontSize: 12, height: 1.35, color: palette.muted),
+          ),
+        ],
+        if (showCanvas) ...[const SizedBox(height: 8), _buildCanvas(palette)],
+      ],
     );
   }
 }
