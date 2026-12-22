@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:characters/characters.dart';
 import 'package:flutter/foundation.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:path/path.dart' as p;
@@ -102,6 +103,89 @@ class MusicTrack {
   }
 }
 
+/// A saved playlist (or the built-in favorites list).
+@immutable
+class MusicPlaylist {
+  const MusicPlaylist({
+    required this.id,
+    required this.name,
+    required this.trackIds,
+    required this.createdAt,
+    required this.updatedAt,
+    this.builtIn = false,
+  });
+
+  /// `'favorites'` or `'pl_<micros>_<hex>'`.
+  final String id;
+
+  /// Favorites store `''`; user playlists store a trimmed 1..40 char name.
+  final String name;
+
+  /// Track ids in playback/display order, de-duplicated.
+  final List<String> trackIds;
+
+  /// Milliseconds since epoch.
+  final int createdAt;
+
+  /// Milliseconds since epoch.
+  final int updatedAt;
+
+  final bool builtIn;
+
+  int get length => trackIds.length;
+
+  bool get isEmpty => trackIds.isEmpty;
+
+  MusicPlaylist copyWith({
+    String? name,
+    List<String>? trackIds,
+    int? updatedAt,
+  }) => MusicPlaylist(
+    id: id,
+    name: name ?? this.name,
+    trackIds: List<String>.of(trackIds ?? this.trackIds),
+    createdAt: createdAt,
+    updatedAt: updatedAt ?? this.updatedAt,
+    builtIn: builtIn,
+  );
+
+  Map<String, dynamic> toMap() => {
+    'id': id,
+    'name': name,
+    'trackIds': List<String>.of(trackIds),
+    'createdAt': createdAt,
+    'updatedAt': updatedAt,
+    'builtIn': builtIn,
+  };
+
+  static MusicPlaylist? fromMap(Object? raw) {
+    if (raw is! Map) return null;
+    final id = raw['id']?.toString() ?? '';
+    if (id.trim().isEmpty) return null;
+    final rawName = raw['name'];
+    final name = rawName is String ? rawName : '';
+    final rawTrackIds = raw['trackIds'];
+    final trackIds = <String>[];
+    if (rawTrackIds is List) {
+      final seen = <String>{};
+      for (final entry in rawTrackIds) {
+        if (entry == null) continue;
+        final value = entry.toString();
+        if (value.trim().isEmpty) continue;
+        if (seen.add(value)) trackIds.add(value);
+      }
+    }
+    return MusicPlaylist(
+      id: id,
+      name: name,
+      trackIds: trackIds,
+      createdAt: _asInt(raw['createdAt']),
+      updatedAt: _asInt(raw['updatedAt']),
+      builtIn: raw['builtIn'] == true,
+    );
+  }
+}
+
 /// 容错整数解析：损坏字段（字符串数字、bool、NaN/Infinity 等）回退到 0，
 /// 不让 TypeError/UnsupportedError 拖垮整条记录或播放状态。
 int _asInt(Object? value) {
@@ -173,8 +257,13 @@ class MusicLibraryStore {
   static final MusicLibraryStore instance = MusicLibraryStore();
 
   static const boxName = 'music_library_v1';
+  static const String favoritesPlaylistId = 'favorites';
   static const _keyPrefix = 'track:';
   static const _stateKey = 'state:playback';
+  static const _playlistPrefix = 'playlist:';
+  static const _schemaVersionKey = 'meta:schemaVersion';
+  static const _schemaVersion = 2;
+  static const _playlistNameMaxLength = 40;
   static const _directoryName = 'music';
   static const _coversDirectoryName = 'covers';
   static const _lyricsDirectoryName = 'lyrics';
@@ -205,6 +294,12 @@ class MusicLibraryStore {
       _box = await _hive.openBox<dynamic>(boxName);
     } catch (error) {
       AppLog.w('music', '音乐库不可用: $error');
+      return;
+    }
+    try {
+      await _migrateSchema(_box!);
+    } catch (error) {
+      AppLog.w('music', '音乐库迁移失败: $error');
     }
   }
 
@@ -233,6 +328,97 @@ class MusicLibraryStore {
     final box = _box;
     if (box == null || !box.isOpen) return null;
     return MusicTrack.fromMap(box.get('$_keyPrefix$id'));
+  }
+
+  String get _favoritesKey => '$_playlistPrefix$favoritesPlaylistId';
+
+  MusicPlaylist _synthesizeFavorites({int timestamp = 0}) => MusicPlaylist(
+    id: favoritesPlaylistId,
+    name: '',
+    trackIds: const <String>[],
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    builtIn: true,
+  );
+
+  /// Reads the stored favorites record, forcing the built-in invariants
+  /// (`id: 'favorites'`, `name: ''`, `builtIn: true`). Missing or corrupt
+  /// records fall back to an empty in-memory favorites playlist.
+  MusicPlaylist _readFavorites(Box<dynamic>? box) {
+    if (box == null || !box.isOpen) return _synthesizeFavorites();
+    final parsed = MusicPlaylist.fromMap(box.get(_favoritesKey));
+    if (parsed == null) return _synthesizeFavorites();
+    return MusicPlaylist(
+      id: favoritesPlaylistId,
+      name: '',
+      trackIds: List<String>.of(parsed.trackIds),
+      createdAt: parsed.createdAt,
+      updatedAt: parsed.updatedAt,
+      builtIn: true,
+    );
+  }
+
+  /// Favorites for a write path: missing/corrupt records are synthesized with
+  /// current timestamps so the subsequent put persists a valid record.
+  MusicPlaylist _favoritesForWrite(Box<dynamic> box) {
+    final parsed = MusicPlaylist.fromMap(box.get(_favoritesKey));
+    if (parsed == null) {
+      final now = _nowMs();
+      return _synthesizeFavorites(timestamp: now);
+    }
+    return MusicPlaylist(
+      id: favoritesPlaylistId,
+      name: '',
+      trackIds: List<String>.of(parsed.trackIds),
+      createdAt: parsed.createdAt,
+      updatedAt: parsed.updatedAt,
+      builtIn: true,
+    );
+  }
+
+  /// Reads the latest stored playlist for a write path. Favorites are always
+  /// available (synthesized when missing); user playlists return null when
+  /// missing or corrupt.
+  MusicPlaylist? _playlistForWrite(Box<dynamic> box, String id) {
+    if (id == favoritesPlaylistId) return _favoritesForWrite(box);
+    return MusicPlaylist.fromMap(box.get('$_playlistPrefix$id'));
+  }
+
+  int _nowMs() => DateTime.now().millisecondsSinceEpoch;
+
+  /// Favorites first (always present, synthesized when missing), then user
+  /// playlists sorted by createdAt ascending, then id ascending.
+  List<MusicPlaylist> playlists() {
+    final box = _box;
+    final result = <MusicPlaylist>[_readFavorites(box)];
+    if (box == null || !box.isOpen) return result;
+    final others = <MusicPlaylist>[];
+    for (final key in box.keys) {
+      if (key is! String || !key.startsWith(_playlistPrefix)) continue;
+      if (key == _favoritesKey) continue;
+      final parsed = MusicPlaylist.fromMap(box.get(key));
+      if (parsed == null) continue;
+      if (parsed.id == favoritesPlaylistId) continue;
+      others.add(parsed);
+    }
+    others.sort((a, b) {
+      final byCreated = a.createdAt.compareTo(b.createdAt);
+      return byCreated != 0 ? byCreated : a.id.compareTo(b.id);
+    });
+    result.addAll(others);
+    return result;
+  }
+
+  MusicPlaylist? playlistById(String id) {
+    if (id == favoritesPlaylistId) return _readFavorites(_box);
+    final box = _box;
+    if (box == null || !box.isOpen) return null;
+    return MusicPlaylist.fromMap(box.get('$_playlistPrefix$id'));
+  }
+
+  bool isFavorite(String trackId) {
+    if (trackId.isEmpty) return false;
+    return _readFavorites(_box).trackIds.contains(trackId);
   }
 
   Future<Directory> _musicDirectory() async {
@@ -674,6 +860,7 @@ class MusicLibraryStore {
     }
     // 先删文件再删记录：文件删除失败时记录仍保留。
     await box.delete('$_keyPrefix${latest.id}');
+    await _purgeTrackFromPlaylists(box, latest.id);
     if (latest.coverPath.isNotEmpty) await _deleteCover(latest.coverPath);
     if (latest.lyricsPath.isNotEmpty) await _deleteLyrics(latest.lyricsPath);
     changes.value++;
@@ -877,6 +1064,258 @@ class MusicLibraryStore {
       'index': state.index,
       'positionMs': state.positionMs,
     });
+  }
+
+  static String _validatePlaylistName(String name) {
+    final trimmed = name.trim();
+    final length = trimmed.characters.length;
+    if (length < 1 || length > _playlistNameMaxLength) {
+      throw ArgumentError.value(
+        name,
+        'name',
+        '歌单名称长度须为 1..$_playlistNameMaxLength 个字符',
+      );
+    }
+    return trimmed;
+  }
+
+  String _newPlaylistId(Box<dynamic> box) {
+    final base =
+        'pl_${DateTime.now().microsecondsSinceEpoch}_'
+        '${_random.nextInt(1 << 20).toRadixString(16)}';
+    var candidate = base;
+    var suffix = 0;
+    while (box.get('$_playlistPrefix$candidate') != null) {
+      suffix++;
+      candidate = '${base}_$suffix';
+    }
+    return candidate;
+  }
+
+  Future<MusicPlaylist> createPlaylist(String name) {
+    return _serialize(() async {
+      final box = await _ready();
+      if (box == null) throw StateError('音乐库存储不可用');
+      final trimmed = _validatePlaylistName(name);
+      final now = _nowMs();
+      final playlist = MusicPlaylist(
+        id: _newPlaylistId(box),
+        name: trimmed,
+        trackIds: const <String>[],
+        createdAt: now,
+        updatedAt: now,
+      );
+      await box.put('$_playlistPrefix${playlist.id}', playlist.toMap());
+      changes.value++;
+      return playlist;
+    });
+  }
+
+  Future<void> renamePlaylist(String id, String name) {
+    return _serialize(() async {
+      final box = await _ready();
+      if (box == null) throw StateError('音乐库存储不可用');
+      if (id == favoritesPlaylistId) {
+        throw ArgumentError.value(id, 'id', '内置收藏歌单不可重命名');
+      }
+      final trimmed = _validatePlaylistName(name);
+      final existing = MusicPlaylist.fromMap(box.get('$_playlistPrefix$id'));
+      if (existing == null) throw StateError('歌单不存在: $id');
+      final updated = MusicPlaylist(
+        id: existing.id,
+        name: trimmed,
+        trackIds: List<String>.of(existing.trackIds),
+        createdAt: existing.createdAt,
+        updatedAt: _nowMs(),
+        builtIn: existing.builtIn,
+      );
+      await box.put('$_playlistPrefix$id', updated.toMap());
+      changes.value++;
+    });
+  }
+
+  Future<void> deletePlaylist(String id) {
+    return _serialize(() async {
+      final box = await _ready();
+      if (box == null) throw StateError('音乐库存储不可用');
+      if (id == favoritesPlaylistId) {
+        throw ArgumentError.value(id, 'id', '内置收藏歌单不可删除');
+      }
+      final key = '$_playlistPrefix$id';
+      if (box.get(key) == null) return;
+      await box.delete(key);
+      changes.value++;
+    });
+  }
+
+  Future<MusicPlaylist> addTracksToPlaylist(
+    String id,
+    Iterable<String> trackIds,
+  ) {
+    return _serialize(() async {
+      final box = await _ready();
+      if (box == null) throw StateError('音乐库存储不可用');
+      final existing = _playlistForWrite(box, id);
+      if (existing == null) throw StateError('歌单不存在: $id');
+      final existingIds = existing.trackIds.toSet();
+      final seen = <String>{};
+      final candidates = <String>[];
+      for (final rawId in trackIds) {
+        if (rawId.trim().isEmpty) continue;
+        if (!seen.add(rawId)) continue;
+        if (existingIds.contains(rawId)) continue;
+        if (trackById(rawId) == null) continue;
+        candidates.add(rawId);
+      }
+      if (candidates.isEmpty) return existing;
+      final updated = MusicPlaylist(
+        id: existing.id,
+        name: existing.name,
+        trackIds: [...existing.trackIds, ...candidates],
+        createdAt: existing.createdAt,
+        updatedAt: _nowMs(),
+        builtIn: existing.builtIn,
+      );
+      await box.put('$_playlistPrefix$id', updated.toMap());
+      changes.value++;
+      return updated;
+    });
+  }
+
+  Future<MusicPlaylist> removeTrackFromPlaylist(String id, String trackId) {
+    return _serialize(() async {
+      final box = await _ready();
+      if (box == null) throw StateError('音乐库存储不可用');
+      final existing = _playlistForWrite(box, id);
+      if (existing == null) throw StateError('歌单不存在: $id');
+      if (!existing.trackIds.contains(trackId)) return existing;
+      final updated = MusicPlaylist(
+        id: existing.id,
+        name: existing.name,
+        trackIds: existing.trackIds.where((t) => t != trackId).toList(),
+        createdAt: existing.createdAt,
+        updatedAt: _nowMs(),
+        builtIn: existing.builtIn,
+      );
+      await box.put('$_playlistPrefix$id', updated.toMap());
+      changes.value++;
+      return updated;
+    });
+  }
+
+  Future<MusicPlaylist> reorderPlaylist(String id, int oldIndex, int newIndex) {
+    return _serialize(() async {
+      final box = await _ready();
+      if (box == null) throw StateError('音乐库存储不可用');
+      final existing = _playlistForWrite(box, id);
+      if (existing == null) throw StateError('歌单不存在: $id');
+      final len = existing.trackIds.length;
+      if (len < 2) return existing;
+      final oldI = oldIndex.clamp(0, len - 1).toInt();
+      var newI = newIndex.clamp(0, len).toInt();
+      if (newI > oldI) newI -= 1;
+      newI = newI.clamp(0, len - 1).toInt();
+      final reordered = List<String>.of(existing.trackIds);
+      final item = reordered.removeAt(oldI);
+      reordered.insert(newI, item);
+      if (listEquals(reordered, existing.trackIds)) return existing;
+      final updated = MusicPlaylist(
+        id: existing.id,
+        name: existing.name,
+        trackIds: reordered,
+        createdAt: existing.createdAt,
+        updatedAt: _nowMs(),
+        builtIn: existing.builtIn,
+      );
+      await box.put('$_playlistPrefix$id', updated.toMap());
+      changes.value++;
+      return updated;
+    });
+  }
+
+  Future<bool> toggleFavorite(String trackId) {
+    return _serialize(() async {
+      final box = await _ready();
+      if (box == null) throw StateError('音乐库存储不可用');
+      if (trackId.trim().isEmpty || trackById(trackId) == null) return false;
+      final existing = _favoritesForWrite(box);
+      final wasFavorite = existing.trackIds.contains(trackId);
+      final updated = MusicPlaylist(
+        id: favoritesPlaylistId,
+        name: '',
+        trackIds: wasFavorite
+            ? existing.trackIds.where((t) => t != trackId).toList()
+            : [...existing.trackIds, trackId],
+        createdAt: existing.createdAt,
+        updatedAt: _nowMs(),
+        builtIn: true,
+      );
+      await box.put(_favoritesKey, updated.toMap());
+      changes.value++;
+      return !wasFavorite;
+    });
+  }
+
+  /// One-time schema migration after opening the box. Never rewrites track or
+  /// playback state records. Future schema versions (ints greater than
+  /// `_schemaVersion`) are left completely untouched; corrupt version values
+  /// are repaired to `_schemaVersion`. Invalid favorites records are rewritten
+  /// as an empty built-in favorites playlist. Errors propagate to [warmUp],
+  /// which only logs them.
+  Future<void> _migrateSchema(Box<dynamic> box) async {
+    final rawVersion = box.get(_schemaVersionKey);
+    if (rawVersion is int && rawVersion > _schemaVersion) return;
+    final favorites = MusicPlaylist.fromMap(box.get(_favoritesKey));
+    final hasValidFavorites =
+        favorites != null && favorites.id == favoritesPlaylistId;
+    if (!hasValidFavorites) {
+      await box.put(
+        _favoritesKey,
+        _synthesizeFavorites(timestamp: _nowMs()).toMap(),
+      );
+    }
+    final isCurrentVersion = rawVersion is int && rawVersion == _schemaVersion;
+    if (!isCurrentVersion) {
+      await box.put(_schemaVersionKey, _schemaVersion);
+    }
+  }
+
+  /// Removes [trackId] from every playlist that references it after the track
+  /// record itself has been deleted. Runs directly on [box] (not through
+  /// `_serialize`), never bumps `changes`, ignores corrupt records and logs
+  /// per-playlist failures so cleanup never blocks [remove].
+  Future<void> _purgeTrackFromPlaylists(
+    Box<dynamic> box,
+    String trackId,
+  ) async {
+    if (trackId.isEmpty) return;
+    try {
+      final keys = box.keys
+          .whereType<String>()
+          .where((key) => key.startsWith(_playlistPrefix))
+          .toList();
+      for (final key in keys) {
+        try {
+          final parsed = MusicPlaylist.fromMap(box.get(key));
+          if (parsed == null) continue;
+          if (!parsed.trackIds.contains(trackId)) continue;
+          final isFavorites = key == _favoritesKey;
+          final updated = MusicPlaylist(
+            id: isFavorites ? favoritesPlaylistId : parsed.id,
+            name: isFavorites ? '' : parsed.name,
+            trackIds: parsed.trackIds.where((t) => t != trackId).toList(),
+            createdAt: parsed.createdAt,
+            updatedAt: _nowMs(),
+            builtIn: isFavorites ? true : parsed.builtIn,
+          );
+          await box.put(key, updated.toMap());
+        } catch (error) {
+          AppLog.w('music', '清理歌单引用失败 $key: $error');
+        }
+      }
+    } catch (error) {
+      AppLog.w('music', '清理歌单引用失败 $trackId: $error');
+    }
   }
 
   String _newId() =>

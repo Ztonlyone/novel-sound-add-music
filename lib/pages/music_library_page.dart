@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
@@ -15,6 +16,7 @@ import '../services/music_player.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/tablet_layout.dart';
 import 'music_lyrics_sheet.dart';
+import 'music_playlist_page.dart';
 
 class MusicLibraryPage extends StatefulWidget {
   const MusicLibraryPage({
@@ -46,7 +48,13 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
   late final MusicLyricsStore _lyricsStore;
   late final bool _ownsLyricsStore;
 
+  static const String _songsSection = 'songs';
+  static const String _playlistsSection = 'playlists';
+
   List<MusicTrack> _tracks = const <MusicTrack>[];
+  List<MusicPlaylist> _playlists = const <MusicPlaylist>[];
+  Set<String> _favoriteIds = const <String>{};
+  String _section = _songsSection;
   bool _loading = true;
   bool _importing = false;
   MusicImportProgress _copyProgress = const MusicImportProgress();
@@ -100,8 +108,14 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
     try {
       await _store.warmUp();
       if (!mounted) return;
+      final playlists = _store.playlists();
+      final favorites = _store.playlistById(
+        MusicLibraryStore.favoritesPlaylistId,
+      );
       setState(() {
         _tracks = _store.tracks();
+        _playlists = playlists;
+        _favoriteIds = <String>{...?favorites?.trackIds};
         _loading = false;
         _loadError = null;
       });
@@ -376,6 +390,97 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
     ).showSnackBar(SnackBar(content: Text(message)));
   }
 
+  Future<void> _toggleFavorite(MusicTrack track) async {
+    final l10n = AppLocalizations.of(context);
+    try {
+      await _store.toggleFavorite(track.id);
+    } catch (error) {
+      if (!mounted) return;
+      _showMessage(l10n.musicPlaylistCreateFailed('$error'));
+    }
+  }
+
+  Future<void> _openAddToPlaylist(MusicTrack track) async {
+    final palette = HomePalette.of(context);
+    final l10n = AppLocalizations.of(context);
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: false,
+      backgroundColor: Colors.transparent,
+      elevation: 0,
+      builder: (sheetContext) => _AddToPlaylistSheet(
+        track: track,
+        store: _store,
+        palette: palette,
+        l10n: l10n,
+        onSelect: (playlistId) =>
+            unawaited(_addTrackToPlaylist(playlistId, track)),
+        onCreate: () => unawaited(_createPlaylist(initialTrack: track)),
+      ),
+    );
+  }
+
+  Future<void> _addTrackToPlaylist(String playlistId, MusicTrack track) async {
+    final l10n = AppLocalizations.of(context);
+    try {
+      final latest = _store.playlistById(playlistId);
+      if (latest == null) {
+        if (!mounted) return;
+        _showMessage(l10n.musicPlaylistCreateFailed('歌单不存在'));
+        return;
+      }
+      final before = latest.trackIds.length;
+      final updated = await _store.addTracksToPlaylist(playlistId, [track.id]);
+      if (!mounted) return;
+      final added = updated.length - before;
+      _showMessage(
+        added > 0
+            ? l10n.musicPlaylistAdded(added)
+            : l10n.musicPlaylistAlreadyAdded,
+      );
+    } catch (error) {
+      if (!mounted) return;
+      _showMessage(l10n.musicPlaylistCreateFailed('$error'));
+    }
+  }
+
+  Future<void> _createPlaylist({MusicTrack? initialTrack}) async {
+    final l10n = AppLocalizations.of(context);
+    final name = await showDialog<String>(
+      context: context,
+      builder: (_) => _CreatePlaylistDialog(l10n: l10n),
+    );
+    if (name == null || !mounted) return;
+    try {
+      final created = await _store.createPlaylist(name);
+      if (initialTrack != null) {
+        final updated = await _store.addTracksToPlaylist(created.id, [
+          initialTrack.id,
+        ]);
+        if (!mounted) return;
+        _showMessage(l10n.musicPlaylistAdded(updated.length));
+      }
+    } catch (error) {
+      if (!mounted) return;
+      _showMessage(l10n.musicPlaylistCreateFailed('$error'));
+    }
+  }
+
+  void _openPlaylist(MusicPlaylist playlist) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => MusicPlaylistPage(
+          playlistId: playlist.id,
+          store: _store,
+          player: _player,
+          embeddedInShell: widget.embeddedInShell,
+        ),
+      ),
+    );
+  }
+
   /// 桌面 / iOS 导入音频后，自动匹配源文件同目录同名的 `.lrc` 外挂歌词。
   ///
   /// 只处理本次新增且尚无歌词的曲目；失败或空文件忽略，不阻断导入。
@@ -441,7 +546,11 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
       appBar: AppBar(
         backgroundColor: palette.canvas,
         automaticallyImplyLeading: !embedded,
-        title: Text(l10n.settingsMusicTitle),
+        title: Text(
+          l10n.settingsMusicTitle,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
         actions: [
           if (_importing && _storeProgress == null)
             IconButton(
@@ -466,6 +575,7 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
         child: Column(
           children: [
             if (_importing) LinearProgressIndicator(value: _progressFraction),
+            _buildSectionBar(palette, l10n),
             Expanded(child: _buildBody(palette, l10n)),
             if (_player.current != null)
               _MusicPlayerBar(
@@ -484,6 +594,142 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
     );
   }
 
+  Widget _buildSectionBar(HomePalette palette, AppLocalizations l10n) {
+    Widget sectionChip({
+      required String keyName,
+      required String label,
+      required String section,
+    }) {
+      final selected = _section == section;
+      return ChoiceChip(
+        key: ValueKey(keyName),
+        label: Text(label),
+        selected: selected,
+        showCheckmark: false,
+        onSelected: (_) {
+          if (_section == section) return;
+          setState(() => _section = section);
+        },
+        labelStyle: TextStyle(
+          fontSize: 13.5,
+          fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+          color: selected ? palette.onAccent : palette.ink,
+        ),
+        selectedColor: palette.accentFill,
+        backgroundColor: palette.surface,
+        disabledColor: palette.surface,
+        surfaceTintColor: Colors.transparent,
+        shadowColor: Colors.transparent,
+        side: BorderSide(
+          color: selected ? palette.accentFill : palette.line,
+          width: 0.8,
+        ),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+        visualDensity: VisualDensity.compact,
+        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 6, 16, 4),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            sectionChip(
+              keyName: 'music-section-songs',
+              label: l10n.musicTabSongs,
+              section: _songsSection,
+            ),
+            const SizedBox(width: 8),
+            sectionChip(
+              keyName: 'music-section-playlists',
+              label: l10n.musicTabPlaylists,
+              section: _playlistsSection,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPlaylists(HomePalette palette, AppLocalizations l10n) {
+    const favoritesId = MusicLibraryStore.favoritesPlaylistId;
+    final hasUserPlaylists = _playlists.any(
+      (playlist) => playlist.id != favoritesId && !playlist.builtIn,
+    );
+    return ListView(
+      padding: const EdgeInsets.only(top: 4, bottom: 24),
+      children: [
+        ListTile(
+          key: const ValueKey('music-playlist-create'),
+          leading: Icon(LucideIcons.plus, size: 20, color: palette.accentFill),
+          title: Text(
+            l10n.musicPlaylistCreate,
+            style: TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.w600,
+              color: palette.accentFill,
+            ),
+          ),
+          onTap: () => unawaited(_createPlaylist()),
+        ),
+        for (final playlist in _playlists) ...[
+          _buildPlaylistTile(playlist, palette, l10n),
+          if (playlist.id == favoritesId && !hasUserPlaylists)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 12, 24, 8),
+              child: Text(
+                l10n.musicPlaylistEmptyHint,
+                key: const ValueKey('music-playlist-empty-hint'),
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 13,
+                  height: 1.4,
+                  color: palette.muted,
+                ),
+              ),
+            ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildPlaylistTile(
+    MusicPlaylist playlist,
+    HomePalette palette,
+    AppLocalizations l10n,
+  ) {
+    final isFavorites = playlist.id == MusicLibraryStore.favoritesPlaylistId;
+    return ListTile(
+      key: ValueKey('music-playlist-${playlist.id}'),
+      leading: Icon(
+        isFavorites ? Icons.favorite : LucideIcons.list_music,
+        size: 20,
+        color: isFavorites ? palette.accentFill : palette.muted,
+      ),
+      title: Text(
+        isFavorites ? l10n.musicPlaylistFavorites : playlist.name,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          fontSize: 15,
+          fontWeight: FontWeight.w500,
+          color: palette.ink,
+        ),
+      ),
+      subtitle: Text(
+        l10n.musicPlaylistTrackCount(playlist.length),
+        style: TextStyle(fontSize: 12.5, color: palette.muted),
+      ),
+      trailing: Icon(LucideIcons.chevron_right, size: 18, color: palette.muted),
+      onTap: () => _openPlaylist(playlist),
+    );
+  }
+
   Widget _buildBody(HomePalette palette, AppLocalizations l10n) {
     if (_loading) return const Center(child: CircularProgressIndicator());
     if (_loadError != null) {
@@ -494,6 +740,9 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
         onAction: _reload,
         palette: palette,
       );
+    }
+    if (_section == _playlistsSection) {
+      return _buildPlaylists(palette, l10n);
     }
     if (_tracks.isEmpty) {
       return _MusicNotice(
@@ -518,6 +767,7 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
       itemBuilder: (context, index) {
         final track = _tracks[index];
         final active = track.id == currentId;
+        final isFavorite = _favoriteIds.contains(track.id);
         return Semantics(
           selected: active,
           button: true,
@@ -526,6 +776,7 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
           child: InkWell(
             key: ValueKey('music-track-${track.id}'),
             onTap: () => _play(track),
+            onLongPress: () => _openAddToPlaylist(track),
             child: Padding(
               padding: const EdgeInsets.fromLTRB(16, 10, 8, 10),
               child: Row(
@@ -571,13 +822,36 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
                     ),
                   ),
                   if (track.durationMs > 0)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                      child: Text(
-                        _formatMs(track.durationMs),
-                        style: TextStyle(fontSize: 12, color: palette.muted),
+                    MediaQuery.withClampedTextScaling(
+                      maxScaleFactor: 1.5,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        child: Text(
+                          _formatMs(track.durationMs),
+                          maxLines: 1,
+                          softWrap: false,
+                          style: TextStyle(fontSize: 12, color: palette.muted),
+                        ),
                       ),
                     ),
+                  IconButton(
+                    key: ValueKey('music-favorite-${track.id}'),
+                    tooltip: isFavorite
+                        ? l10n.musicLibraryFavoriteOff
+                        : l10n.musicLibraryFavoriteOn,
+                    onPressed: () => _toggleFavorite(track),
+                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints.tightFor(
+                      width: 40,
+                      height: 40,
+                    ),
+                    padding: EdgeInsets.zero,
+                    icon: Icon(
+                      isFavorite ? Icons.favorite : Icons.favorite_border,
+                      size: 20,
+                      color: isFavorite ? palette.accentFill : palette.muted,
+                    ),
+                  ),
                   IconButton(
                     key: ValueKey('music-delete-${track.id}'),
                     tooltip: l10n.actionDelete,
@@ -594,6 +868,238 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
           ),
         );
       },
+    );
+  }
+}
+
+/// 长按歌曲后弹出的「加入歌单」面板：实时读取 store 的收藏与用户歌单，
+/// 末尾提供新建入口。
+class _AddToPlaylistSheet extends StatelessWidget {
+  const _AddToPlaylistSheet({
+    required this.track,
+    required this.store,
+    required this.palette,
+    required this.l10n,
+    required this.onSelect,
+    required this.onCreate,
+  });
+
+  final MusicTrack track;
+  final MusicLibraryStore store;
+  final HomePalette palette;
+  final AppLocalizations l10n;
+  final ValueChanged<String> onSelect;
+  final VoidCallback onCreate;
+
+  @override
+  Widget build(BuildContext context) {
+    return Align(
+      alignment: Alignment.bottomCenter,
+      heightFactor: 1.0,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final maxHeight = constraints.hasBoundedHeight
+              ? math.min(constraints.maxHeight * 0.8, 560.0)
+              : 560.0;
+          return ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: 640, maxHeight: maxHeight),
+            child: Material(
+              key: const ValueKey('music-add-to-playlist-sheet'),
+              color: palette.surface,
+              borderRadius: const BorderRadius.vertical(
+                top: Radius.circular(20),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: SafeArea(
+                top: false,
+                child: ValueListenableBuilder<int>(
+                  valueListenable: store.changes,
+                  builder: (context, _, _) {
+                    final playlists = store.playlists();
+                    return Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Center(
+                                child: Container(
+                                  width: 40,
+                                  height: 4,
+                                  decoration: BoxDecoration(
+                                    color: palette.line,
+                                    borderRadius: BorderRadius.circular(2),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+                              Text(
+                                l10n.musicPlaylistAddTo,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w600,
+                                  color: palette.ink,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                track.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  color: palette.muted,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Divider(
+                          height: 0.8,
+                          thickness: 0.8,
+                          color: palette.line,
+                        ),
+                        Flexible(
+                          child: ListView(
+                            shrinkWrap: true,
+                            padding: const EdgeInsets.only(top: 4, bottom: 8),
+                            children: [
+                              for (final playlist in playlists)
+                                _buildPlaylistTile(context, playlist),
+                              Divider(
+                                height: 1,
+                                thickness: 0.8,
+                                indent: 16,
+                                endIndent: 16,
+                                color: palette.line,
+                              ),
+                              ListTile(
+                                key: const ValueKey(
+                                  'music-add-to-playlist-create',
+                                ),
+                                leading: Icon(
+                                  LucideIcons.plus,
+                                  size: 20,
+                                  color: palette.accentFill,
+                                ),
+                                title: Text(
+                                  l10n.musicPlaylistCreate,
+                                  style: TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w600,
+                                    color: palette.accentFill,
+                                  ),
+                                ),
+                                onTap: () {
+                                  Navigator.of(context).pop();
+                                  onCreate();
+                                },
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    );
+                  },
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildPlaylistTile(BuildContext context, MusicPlaylist playlist) {
+    final isFavorites = playlist.id == MusicLibraryStore.favoritesPlaylistId;
+    final contains = playlist.trackIds.contains(track.id);
+    return ListTile(
+      key: ValueKey('music-add-to-playlist-${playlist.id}'),
+      leading: Icon(
+        isFavorites ? Icons.favorite : LucideIcons.list_music,
+        size: 20,
+        color: isFavorites ? palette.accentFill : palette.muted,
+      ),
+      title: Text(
+        isFavorites ? l10n.musicPlaylistFavorites : playlist.name,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(fontSize: 15, color: palette.ink),
+      ),
+      subtitle: Text(
+        l10n.musicPlaylistTrackCount(playlist.length),
+        style: TextStyle(fontSize: 12.5, color: palette.muted),
+      ),
+      trailing: contains
+          ? Icon(LucideIcons.check, size: 20, color: palette.accentFill)
+          : null,
+      onTap: () {
+        Navigator.of(context).pop();
+        onSelect(playlist.id);
+      },
+    );
+  }
+}
+
+/// 新建歌单对话框：输入 trim 后为空时禁用确认按钮，返回 trim 后的名称。
+class _CreatePlaylistDialog extends StatefulWidget {
+  const _CreatePlaylistDialog({required this.l10n});
+
+  final AppLocalizations l10n;
+
+  @override
+  State<_CreatePlaylistDialog> createState() => _CreatePlaylistDialogState();
+}
+
+class _CreatePlaylistDialogState extends State<_CreatePlaylistDialog> {
+  final TextEditingController _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final name = _controller.text.trim();
+    if (name.isEmpty) return;
+    Navigator.of(context).pop(name);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = widget.l10n;
+    final canSubmit = _controller.text.trim().isNotEmpty;
+    return AlertDialog(
+      key: const ValueKey('music-playlist-create-dialog'),
+      title: Text(l10n.musicPlaylistCreate),
+      content: TextField(
+        key: const ValueKey('music-playlist-name-field'),
+        controller: _controller,
+        autofocus: true,
+        maxLength: 40,
+        textInputAction: TextInputAction.done,
+        onChanged: (_) => setState(() {}),
+        onSubmitted: (_) => _submit(),
+        decoration: InputDecoration(hintText: l10n.musicPlaylistNameHint),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: Text(l10n.actionCancel),
+        ),
+        TextButton(
+          key: const ValueKey('music-playlist-create-confirm'),
+          onPressed: canSubmit ? _submit : null,
+          child: Text(l10n.actionConfirm),
+        ),
+      ],
     );
   }
 }

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:characters/characters.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:path/path.dart' as p;
@@ -2319,6 +2320,1475 @@ void main() {
       expect(lyricsFiles(), hasLength(3));
     },
   );
+
+  test(
+    'MusicPlaylist model tolerates corrupt data and copies lists safely',
+    () {
+      expect(MusicPlaylist.fromMap(null), isNull);
+      expect(MusicPlaylist.fromMap('nope'), isNull);
+      expect(MusicPlaylist.fromMap(<Object>[1, 2]), isNull);
+      expect(MusicPlaylist.fromMap(<String, dynamic>{}), isNull);
+      expect(MusicPlaylist.fromMap({'id': ''}), isNull);
+      expect(MusicPlaylist.fromMap({'id': '   '}), isNull);
+      expect(MusicPlaylist.fromMap({'id': null, 'name': 'x'}), isNull);
+
+      final defaults = MusicPlaylist.fromMap({'id': 'pl_defaults'})!;
+      expect(defaults.id, 'pl_defaults');
+      expect(defaults.name, '');
+      expect(defaults.trackIds, isEmpty);
+      expect(defaults.createdAt, 0);
+      expect(defaults.updatedAt, 0);
+      expect(defaults.builtIn, isFalse);
+      expect(defaults.length, 0);
+      expect(defaults.isEmpty, isTrue);
+
+      final tolerant = MusicPlaylist.fromMap({
+        'id': 42,
+        'name': 123,
+        'trackIds': 'not-a-list',
+        'createdAt': 'bad',
+        'updatedAt': double.nan,
+        'builtIn': 'true',
+      })!;
+      expect(tolerant.id, '42');
+      expect(tolerant.name, '');
+      expect(tolerant.trackIds, isEmpty);
+      expect(tolerant.createdAt, 0);
+      expect(tolerant.updatedAt, 0);
+      expect(tolerant.builtIn, isFalse);
+
+      final mapTrackIds = MusicPlaylist.fromMap({
+        'id': 'pl_map',
+        'trackIds': {'a': 1},
+        'builtIn': 1,
+      })!;
+      expect(mapTrackIds.trackIds, isEmpty);
+      expect(mapTrackIds.builtIn, isFalse);
+
+      final skippedNull = MusicPlaylist.fromMap({
+        'id': 'pl_null',
+        'trackIds': [null, 'a', '', 'a', 1],
+      })!;
+      expect(skippedNull.trackIds, ['a', '1']);
+
+      final parsed = MusicPlaylist.fromMap({
+        'id': 'pl_full',
+        'name': '夜跑',
+        'trackIds': ['m1', null, '', '   ', 'm2', 'm1', 99],
+        'createdAt': 1234.9,
+        'updatedAt': 'broken',
+        'builtIn': true,
+      })!;
+      expect(parsed.id, 'pl_full');
+      expect(parsed.name, '夜跑');
+      expect(parsed.trackIds, ['m1', 'm2', '99']);
+      expect(parsed.createdAt, 1234);
+      expect(parsed.updatedAt, 0);
+      expect(parsed.builtIn, isTrue);
+      expect(parsed.length, 3);
+      expect(parsed.isEmpty, isFalse);
+
+      final copied = parsed.copyWith(
+        name: '新名',
+        trackIds: ['m2', 'm1'],
+        updatedAt: 999,
+      );
+      expect(copied.id, 'pl_full');
+      expect(copied.name, '新名');
+      expect(copied.trackIds, ['m2', 'm1']);
+      expect(copied.createdAt, 1234);
+      expect(copied.updatedAt, 999);
+      expect(copied.builtIn, isTrue);
+      expect(parsed.name, '夜跑');
+      expect(parsed.trackIds, ['m1', 'm2', '99']);
+      expect(parsed.updatedAt, 0);
+
+      final same = parsed.copyWith();
+      expect(same.name, parsed.name);
+      expect(same.trackIds, parsed.trackIds);
+      expect(same.createdAt, parsed.createdAt);
+      expect(same.updatedAt, parsed.updatedAt);
+      expect(same.builtIn, parsed.builtIn);
+
+      final sourceIds = ['m2'];
+      final copiedFromInput = parsed.copyWith(trackIds: sourceIds);
+      sourceIds.add('m3');
+      expect(copiedFromInput.trackIds, ['m2']);
+
+      final map = parsed.toMap();
+      expect(map.keys.toSet(), {
+        'id',
+        'name',
+        'trackIds',
+        'createdAt',
+        'updatedAt',
+        'builtIn',
+      });
+      expect(map['id'], 'pl_full');
+      expect(map['name'], '夜跑');
+      expect(map['trackIds'], ['m1', 'm2', '99']);
+      expect(map['createdAt'], 1234);
+      expect(map['updatedAt'], 0);
+      expect(map['builtIn'], isTrue);
+      expect(map['trackIds'], isA<List<String>>());
+      (map['trackIds'] as List<String>).add('mutated');
+      expect(parsed.trackIds, ['m1', 'm2', '99']);
+      final roundTrip = MusicPlaylist.fromMap(map)!;
+      expect(roundTrip.id, parsed.id);
+      expect(roundTrip.name, parsed.name);
+      expect(roundTrip.trackIds, ['m1', 'm2', '99', 'mutated']);
+      expect(roundTrip.createdAt, parsed.createdAt);
+      expect(roundTrip.updatedAt, parsed.updatedAt);
+      expect(roundTrip.builtIn, parsed.builtIn);
+    },
+  );
+
+  test(
+    'warmUp migrates a legacy box without touching tracks or playback state',
+    () async {
+      final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+      await box.delete('meta:schemaVersion');
+      await box.delete('playlist:favorites');
+      final trackMap = <String, dynamic>{
+        'id': 'music_legacy',
+        'title': '旧曲',
+        'artist': '旧歌手',
+        'album': '',
+        'filePath': p.join(temp.path, 'music', 'music_legacy.mp3'),
+        'sourceName': 'legacy.mp3',
+        'sizeBytes': 4,
+        'addedAt': 111,
+        'durationMs': 222,
+      };
+      final stateMap = <String, dynamic>{
+        'queueIds': ['music_legacy'],
+        'index': 0,
+        'positionMs': 42,
+      };
+      await box.putAll({
+        'track:music_legacy': trackMap,
+        'state:playback': stateMap,
+      });
+      expect(box.keys.toSet(), {'track:music_legacy', 'state:playback'});
+
+      final migrated = MusicLibraryStore(
+        hive: Hive,
+        directoryResolver: () async => temp,
+      );
+      expect(migrated.isReady, isFalse);
+      await migrated.warmUp();
+      expect(migrated.isReady, isTrue);
+      expect(migrated.changes.value, 0);
+      expect(box.get('meta:schemaVersion'), 2);
+      expect(box.get('track:music_legacy'), trackMap);
+      expect(box.get('state:playback'), stateMap);
+      expect(box.keys.toSet(), {
+        'track:music_legacy',
+        'state:playback',
+        'playlist:favorites',
+        'meta:schemaVersion',
+      });
+      final favoritesRaw = box.get('playlist:favorites');
+      expect(favoritesRaw, isA<Map>());
+      final favorites = MusicPlaylist.fromMap(favoritesRaw)!;
+      expect(favorites.id, 'favorites');
+      expect(favorites.name, '');
+      expect(favorites.trackIds, isEmpty);
+      expect(favorites.builtIn, isTrue);
+      expect(favorites.createdAt, greaterThan(0));
+      expect(favorites.updatedAt, favorites.createdAt);
+      expect(migrated.tracks().single.id, 'music_legacy');
+      expect(migrated.playlists().map((playlist) => playlist.id), [
+        'favorites',
+      ]);
+      final state = await migrated.playbackState();
+      expect(state!.queueIds, ['music_legacy']);
+      expect(state.index, 0);
+      expect(state.positionMs, 42);
+    },
+  );
+
+  test(
+    'warmUp does not rewrite records when schema 2 and favorites exist',
+    () async {
+      final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+      final tamperedFavorites = <String, dynamic>{
+        'id': 'favorites',
+        'name': '篡改',
+        'trackIds': ['t1'],
+        'createdAt': 10,
+        'updatedAt': 20,
+        'builtIn': false,
+      };
+      await box.put('meta:schemaVersion', 2);
+      await box.put('playlist:favorites', tamperedFavorites);
+      final keysBefore = box.keys.toSet();
+      final fresh = MusicLibraryStore(
+        hive: Hive,
+        directoryResolver: () async => temp,
+      );
+      await fresh.warmUp();
+      expect(fresh.isReady, isTrue);
+      expect(fresh.changes.value, 0);
+      expect(box.get('meta:schemaVersion'), 2);
+      expect(box.get('playlist:favorites'), tamperedFavorites);
+      expect(box.keys.toSet(), keysBefore);
+
+      final favorites = fresh.playlistById('favorites')!;
+      expect(favorites.id, 'favorites');
+      expect(favorites.name, '');
+      expect(favorites.builtIn, isTrue);
+      expect(favorites.trackIds, ['t1']);
+      expect(favorites.createdAt, 10);
+      expect(favorites.updatedAt, 20);
+      expect(fresh.isFavorite('t1'), isTrue);
+      expect(fresh.playlists().first.name, '');
+      expect(box.get('playlist:favorites'), tamperedFavorites);
+    },
+  );
+
+  test('warmUp repairs corrupt schemaVersion values to 2', () async {
+    final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+    final badVersions = <Object>[
+      '2',
+      'corrupt',
+      -5,
+      0,
+      1,
+      2.0,
+      1e300,
+      double.infinity,
+      double.nan,
+      true,
+    ];
+    for (final bad in badVersions) {
+      await box.delete('meta:schemaVersion');
+      await box.delete('playlist:favorites');
+      await box.put('meta:schemaVersion', bad);
+      final fresh = MusicLibraryStore(
+        hive: Hive,
+        directoryResolver: () async => temp,
+      );
+      expect(fresh.isReady, isFalse, reason: 'bad=$bad');
+      await fresh.warmUp();
+      expect(fresh.isReady, isTrue, reason: 'bad=$bad');
+      expect(box.get('meta:schemaVersion'), 2, reason: 'bad=$bad');
+      final favoritesRaw = box.get('playlist:favorites');
+      expect(favoritesRaw, isA<Map>(), reason: 'bad=$bad');
+      final favorites = MusicPlaylist.fromMap(favoritesRaw)!;
+      expect(favorites.id, 'favorites', reason: 'bad=$bad');
+      expect(favorites.builtIn, isTrue, reason: 'bad=$bad');
+      expect(fresh.playlists().single.id, 'favorites', reason: 'bad=$bad');
+      expect(fresh.changes.value, 0, reason: 'bad=$bad');
+    }
+
+    // Version 2 with missing favorites only recreates the favorites record.
+    await box.delete('meta:schemaVersion');
+    await box.delete('playlist:favorites');
+    await box.put('meta:schemaVersion', 2);
+    final fresh = MusicLibraryStore(
+      hive: Hive,
+      directoryResolver: () async => temp,
+    );
+    await fresh.warmUp();
+    expect(box.get('meta:schemaVersion'), 2);
+    expect(box.get('playlist:favorites'), isA<Map>());
+    expect(fresh.changes.value, 0);
+    expect(fresh.playlistById('favorites')!.isEmpty, isTrue);
+  });
+
+  test('warmUp leaves future schema versions untouched', () async {
+    final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+    for (final future in <int>[3, 1 << 52]) {
+      await box.delete('meta:schemaVersion');
+      await box.delete('playlist:favorites');
+      await box.put('meta:schemaVersion', future);
+      final fresh = MusicLibraryStore(
+        hive: Hive,
+        directoryResolver: () async => temp,
+      );
+      expect(fresh.isReady, isFalse, reason: 'future=$future');
+      await fresh.warmUp();
+      expect(fresh.isReady, isTrue, reason: 'future=$future');
+      expect(box.get('meta:schemaVersion'), future, reason: 'future=$future');
+      expect(box.get('playlist:favorites'), isNull, reason: 'future=$future');
+      expect(fresh.changes.value, 0, reason: 'future=$future');
+      expect(fresh.playlists().single.id, 'favorites');
+      expect(fresh.playlists().single.isEmpty, isTrue);
+      expect(box.get('playlist:favorites'), isNull, reason: 'future=$future');
+    }
+
+    // A future version with a corrupt favorites record is also left alone.
+    await box.delete('meta:schemaVersion');
+    await box.put('meta:schemaVersion', 3);
+    await box.put('playlist:favorites', 'corrupt');
+    final fresh = MusicLibraryStore(
+      hive: Hive,
+      directoryResolver: () async => temp,
+    );
+    await fresh.warmUp();
+    expect(box.get('meta:schemaVersion'), 3);
+    expect(box.get('playlist:favorites'), 'corrupt');
+    expect(fresh.playlists().single.id, 'favorites');
+    expect(fresh.playlists().single.isEmpty, isTrue);
+  });
+
+  test(
+    'warmUp repairs corrupt favorites records without changing meta at schema 2',
+    () async {
+      final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+      final corruptFavorites = <Object>[
+        'corrupt',
+        <String, dynamic>{
+          'trackIds': ['t1'],
+        },
+        <String, dynamic>{
+          'id': 'other',
+          'name': 'x',
+          'trackIds': ['t1'],
+        },
+        <String, dynamic>{'id': '', 'name': 'x'},
+        <Object>[1, 2],
+      ];
+      for (final corrupt in corruptFavorites) {
+        await box.delete('playlist:favorites');
+        await box.put('meta:schemaVersion', 2);
+        await box.put('playlist:favorites', corrupt);
+        final fresh = MusicLibraryStore(
+          hive: Hive,
+          directoryResolver: () async => temp,
+        );
+        await fresh.warmUp();
+        expect(box.get('meta:schemaVersion'), 2, reason: '$corrupt');
+        final repairedRaw = box.get('playlist:favorites');
+        expect(repairedRaw, isA<Map>(), reason: '$corrupt');
+        final repaired = MusicPlaylist.fromMap(repairedRaw)!;
+        expect(repaired.id, 'favorites', reason: '$corrupt');
+        expect(repaired.name, '', reason: '$corrupt');
+        expect(repaired.trackIds, isEmpty, reason: '$corrupt');
+        expect(repaired.builtIn, isTrue, reason: '$corrupt');
+        expect(repaired.createdAt, greaterThan(0), reason: '$corrupt');
+        expect(repaired.updatedAt, repaired.createdAt, reason: '$corrupt');
+        expect(fresh.isFavorite('t1'), isFalse, reason: '$corrupt');
+        expect(fresh.changes.value, 0, reason: '$corrupt');
+      }
+
+      // A legacy version with a corrupt favorites record repairs both.
+      await box.delete('meta:schemaVersion');
+      await box.put('meta:schemaVersion', 1);
+      await box.put('playlist:favorites', 'corrupt');
+      final fresh = MusicLibraryStore(
+        hive: Hive,
+        directoryResolver: () async => temp,
+      );
+      await fresh.warmUp();
+      expect(box.get('meta:schemaVersion'), 2);
+      final repaired = MusicPlaylist.fromMap(box.get('playlist:favorites'))!;
+      expect(repaired.id, 'favorites');
+      expect(repaired.name, '');
+      expect(repaired.trackIds, isEmpty);
+      expect(repaired.builtIn, isTrue);
+      expect(repaired.createdAt, greaterThan(0));
+    },
+  );
+
+  test('warmUp swallows migration write failures', () async {
+    final rawBox = Hive.box<dynamic>(MusicLibraryStore.boxName);
+    await rawBox.delete('meta:schemaVersion');
+    await rawBox.delete('playlist:favorites');
+    final hive = _FailPutHive()..failPut = true;
+    final failing = MusicLibraryStore(
+      hive: hive,
+      directoryResolver: () async => temp,
+    );
+    await failing.warmUp();
+    expect(failing.isReady, isTrue);
+    expect(failing.changes.value, 0);
+    expect(rawBox.get('meta:schemaVersion'), isNull);
+    expect(rawBox.get('playlist:favorites'), isNull);
+    final playlists = failing.playlists();
+    expect(playlists.single.id, 'favorites');
+    expect(playlists.single.isEmpty, isTrue);
+    expect(playlists.single.builtIn, isTrue);
+    expect(failing.playlistById('favorites')!.id, 'favorites');
+    expect(failing.isFavorite('music_x'), isFalse);
+
+    hive.failPut = false;
+    final created = await failing.createPlaylist('恢复');
+    expect(created.name, '恢复');
+    expect(created.id, startsWith('pl_'));
+    expect(failing.playlistById(created.id)!.name, '恢复');
+    expect(failing.changes.value, 1);
+  });
+
+  test(
+    'playlist reads and writes degrade gracefully when storage is unavailable',
+    () async {
+      final broken = MusicLibraryStore(
+        hive: _BrokenHive(),
+        directoryResolver: () async => temp,
+      );
+      expect(broken.isReady, isFalse);
+      expect(broken.playlists().map((playlist) => playlist.id), ['favorites']);
+      final favorites = broken.playlists().single;
+      expect(favorites.id, 'favorites');
+      expect(favorites.name, '');
+      expect(favorites.builtIn, isTrue);
+      expect(favorites.isEmpty, isTrue);
+      expect(favorites.createdAt, 0);
+      expect(favorites.updatedAt, 0);
+      expect(broken.playlistById('favorites')!.builtIn, isTrue);
+      expect(broken.playlistById('pl_missing'), isNull);
+      expect(broken.isFavorite('music_1'), isFalse);
+
+      await broken.warmUp();
+      expect(broken.isReady, isFalse);
+      final writes = <Future<dynamic> Function()>[
+        () => broken.createPlaylist('不可用'),
+        () => broken.renamePlaylist('pl_x', '新名'),
+        () => broken.deletePlaylist('pl_x'),
+        () => broken.addTracksToPlaylist('pl_x', ['music_1']),
+        () => broken.removeTrackFromPlaylist('pl_x', 'music_1'),
+        () => broken.reorderPlaylist('pl_x', 0, 1),
+        () => broken.toggleFavorite('music_1'),
+      ];
+      for (final write in writes) {
+        await expectLater(
+          write(),
+          throwsA(
+            isA<StateError>().having(
+              (error) => error.message,
+              'message',
+              '音乐库存储不可用',
+            ),
+          ),
+        );
+      }
+    },
+  );
+
+  test(
+    'playlists returns favorites first and sorts user playlists by createdAt then id',
+    () async {
+      final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+      expect(store.playlists().map((playlist) => playlist.id), ['favorites']);
+      expect(store.playlists().single.name, '');
+      expect(store.playlists().single.builtIn, isTrue);
+      expect(store.playlists().single.isEmpty, isTrue);
+      expect(store.playlistById('favorites')!.builtIn, isTrue);
+      expect(store.playlistById('pl_missing'), isNull);
+      expect(store.isFavorite('music_1'), isFalse);
+
+      Future<void> putPlaylist(
+        String id,
+        String name,
+        int createdAt, {
+        List<String> trackIds = const [],
+      }) => box.put(
+        'playlist:$id',
+        MusicPlaylist(
+          id: id,
+          name: name,
+          trackIds: trackIds,
+          createdAt: createdAt,
+          updatedAt: createdAt,
+        ).toMap(),
+      );
+
+      await putPlaylist('pl_c', 'C', 100);
+      await putPlaylist('pl_b', 'B', 200);
+      await putPlaylist('pl_a', 'A', 200);
+      await putPlaylist('pl_d', 'D', 50, trackIds: const ['x']);
+      await box.put('playlist:bad_string', 'corrupt');
+      await box.put('playlist:bad_map', {'name': 'no id'});
+      await box.put('playlist:bad_empty_id', {'id': '', 'name': 'x'});
+      await box.put('playlist:bad_null_id', {'id': null, 'name': 'x'});
+
+      final ordered = store.playlists();
+      expect(ordered.map((playlist) => playlist.id).toList(), [
+        'favorites',
+        'pl_d',
+        'pl_c',
+        'pl_a',
+        'pl_b',
+      ]);
+      expect(ordered.map((playlist) => playlist.name).toList(), [
+        '',
+        'D',
+        'C',
+        'A',
+        'B',
+      ]);
+      expect(ordered.first.builtIn, isTrue);
+      expect(ordered[1].trackIds, ['x']);
+      expect(store.playlistById('pl_a')!.name, 'A');
+      expect(store.playlistById('bad_map'), isNull);
+      expect(store.playlistById('bad_string'), isNull);
+      expect(box.get('playlist:bad_string'), 'corrupt');
+    },
+  );
+
+  test(
+    'favorites invariants are enforced on read and missing records are synthesized',
+    () async {
+      final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+      await box.put('playlist:favorites', {
+        'id': 'evil',
+        'name': '被篡改',
+        'trackIds': ['t1', 't1', '', '  ', 't2', 3],
+        'createdAt': 'bad',
+        'updatedAt': 123.9,
+        'builtIn': false,
+      });
+      final favorites = store.playlistById('favorites')!;
+      expect(favorites.id, 'favorites');
+      expect(favorites.name, '');
+      expect(favorites.builtIn, isTrue);
+      expect(favorites.trackIds, ['t1', 't2', '3']);
+      expect(favorites.createdAt, 0);
+      expect(favorites.updatedAt, 123);
+      expect(favorites.length, 3);
+      expect(favorites.isEmpty, isFalse);
+      expect(store.isFavorite('t1'), isTrue);
+      expect(store.isFavorite('t2'), isTrue);
+      expect(store.isFavorite('missing'), isFalse);
+      expect(store.isFavorite(''), isFalse);
+      expect(store.playlists().first.id, 'favorites');
+      expect(store.playlists().first.name, '');
+      expect(store.playlists().first.builtIn, isTrue);
+      expect(store.playlists().first.trackIds, ['t1', 't2', '3']);
+      expect((box.get('playlist:favorites') as Map)['name'], '被篡改');
+      expect((box.get('playlist:favorites') as Map)['builtIn'], isFalse);
+
+      await box.delete('playlist:favorites');
+      final synthesized = store.playlistById('favorites')!;
+      expect(synthesized.id, 'favorites');
+      expect(synthesized.name, '');
+      expect(synthesized.builtIn, isTrue);
+      expect(synthesized.trackIds, isEmpty);
+      expect(synthesized.createdAt, 0);
+      expect(synthesized.updatedAt, 0);
+      expect(store.playlists().single.id, 'favorites');
+      expect(store.isFavorite('t1'), isFalse);
+      expect(box.get('playlist:favorites'), isNull);
+
+      await box.put('playlist:favorites', 'corrupt');
+      final corrupt = store.playlistById('favorites')!;
+      expect(corrupt.id, 'favorites');
+      expect(corrupt.builtIn, isTrue);
+      expect(corrupt.isEmpty, isTrue);
+      expect(store.playlists().single.id, 'favorites');
+      expect(store.isFavorite('t1'), isFalse);
+    },
+  );
+
+  test(
+    'createPlaylist validates names, trims, and stores unique ids',
+    () async {
+      final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+      final baseline = store.changes.value;
+      for (final invalid in ['', '   ', '\t\n', 'a' * 41, '歌' * 41]) {
+        await expectLater(
+          store.createPlaylist(invalid),
+          throwsA(isA<ArgumentError>()),
+          reason: 'name=$invalid',
+        );
+      }
+      expect(store.changes.value, baseline);
+      expect(store.playlists().map((playlist) => playlist.id), ['favorites']);
+
+      final trimmed = await store.createPlaylist('  晨跑 🏃  ');
+      expect(trimmed.name, '晨跑 🏃');
+      expect(trimmed.id, startsWith('pl_'));
+      expect(trimmed.builtIn, isFalse);
+      expect(trimmed.trackIds, isEmpty);
+      expect(trimmed.isEmpty, isTrue);
+      expect(trimmed.createdAt, greaterThan(0));
+      expect(trimmed.updatedAt, trimmed.createdAt);
+      expect(store.changes.value, baseline + 1);
+      expect(box.get('playlist:${trimmed.id}'), trimmed.toMap());
+      expect(store.playlistById(trimmed.id)!.name, '晨跑 🏃');
+
+      final maxLength = await store.createPlaylist('b' * 40);
+      expect(maxLength.name, 'b' * 40);
+      expect(maxLength.name.length, 40);
+      expect(maxLength.id, isNot(trimmed.id));
+      expect(maxLength.id, startsWith('pl_'));
+
+      final chineseMax = await store.createPlaylist('歌' * 40);
+      expect(chineseMax.name.length, 40);
+      expect(chineseMax.name, '歌' * 40);
+
+      final paddedMax = await store.createPlaylist('  ${'c' * 40}  ');
+      expect(paddedMax.name, 'c' * 40);
+      await expectLater(
+        store.createPlaylist('${'d' * 40}  x'),
+        throwsA(isA<ArgumentError>()),
+      );
+      expect(store.changes.value, baseline + 4);
+
+      final second = await store.createPlaylist('第二个');
+      expect(second.id, isNot(trimmed.id));
+      expect(second.id, startsWith('pl_'));
+      expect(store.changes.value, baseline + 5);
+      expect(store.playlists().first.id, 'favorites');
+      expect(store.playlists().map((playlist) => playlist.id).toSet(), {
+        'favorites',
+        trimmed.id,
+        maxLength.id,
+        chineseMax.id,
+        paddedMax.id,
+        second.id,
+      });
+      expect(store.playlists(), hasLength(6));
+    },
+  );
+
+  test('playlist name limits count grapheme clusters', () async {
+    final baseline = store.changes.value;
+    final emoji40 = '🎵' * 40;
+    final combining40 = 'e\u0301' * 40;
+    expect(emoji40.length, 80);
+    expect(combining40.length, 80);
+    expect(emoji40.characters.length, 40);
+    expect(combining40.characters.length, 40);
+
+    final emojiPlaylist = await store.createPlaylist(emoji40);
+    expect(emojiPlaylist.name, emoji40);
+    expect(emojiPlaylist.name.characters.length, 40);
+    final combiningPlaylist = await store.createPlaylist(combining40);
+    expect(combiningPlaylist.name, combining40);
+    expect(combiningPlaylist.name.characters.length, 40);
+    expect(store.changes.value, baseline + 2);
+
+    await expectLater(
+      store.createPlaylist('🎵' * 41),
+      throwsA(isA<ArgumentError>()),
+    );
+    await expectLater(
+      store.createPlaylist('e\u0301' * 41),
+      throwsA(isA<ArgumentError>()),
+    );
+    expect(store.changes.value, baseline + 2);
+
+    // Rename shares the same grapheme-cluster limit.
+    await store.renamePlaylist(emojiPlaylist.id, combining40);
+    expect(store.playlistById(emojiPlaylist.id)!.name, combining40);
+    expect(store.changes.value, baseline + 3);
+    await expectLater(
+      store.renamePlaylist(emojiPlaylist.id, '🎵' * 41),
+      throwsA(isA<ArgumentError>()),
+    );
+    await expectLater(
+      store.renamePlaylist(emojiPlaylist.id, 'e\u0301' * 41),
+      throwsA(isA<ArgumentError>()),
+    );
+    expect(store.changes.value, baseline + 3);
+    expect(store.playlistById(emojiPlaylist.id)!.name, combining40);
+  });
+
+  test(
+    'renamePlaylist validates, preserves fields, and rejects missing or built-in',
+    () async {
+      final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+      final baseline = store.changes.value;
+      await expectLater(
+        store.renamePlaylist('favorites', '新名'),
+        throwsA(isA<ArgumentError>()),
+      );
+      await expectLater(
+        store.renamePlaylist('pl_missing', '新名'),
+        throwsA(isA<StateError>()),
+      );
+      final seeded = MusicPlaylist(
+        id: 'pl_seed',
+        name: '旧名',
+        trackIds: const ['a', 'b'],
+        createdAt: 111,
+        updatedAt: 222,
+        builtIn: true,
+      );
+      await box.put('playlist:pl_seed', seeded.toMap());
+      await box.put('playlist:pl_corrupt', 'corrupt');
+      await expectLater(
+        store.renamePlaylist('pl_corrupt', '新名'),
+        throwsA(isA<StateError>()),
+      );
+      for (final invalid in ['', '   ', 'x' * 41]) {
+        await expectLater(
+          store.renamePlaylist('pl_seed', invalid),
+          throwsA(isA<ArgumentError>()),
+          reason: 'name=$invalid',
+        );
+      }
+      expect(store.changes.value, baseline);
+      expect(box.get('playlist:pl_seed'), seeded.toMap());
+
+      await store.renamePlaylist('pl_seed', '  新名字  ');
+      expect(store.changes.value, baseline + 1);
+      final updated = store.playlistById('pl_seed')!;
+      expect(updated.id, 'pl_seed');
+      expect(updated.name, '新名字');
+      expect(updated.trackIds, ['a', 'b']);
+      expect(updated.createdAt, 111);
+      expect(updated.builtIn, isTrue);
+      expect(updated.updatedAt, greaterThan(222));
+      final raw = box.get('playlist:pl_seed') as Map;
+      expect(raw['name'], '新名字');
+      expect(raw['trackIds'], ['a', 'b']);
+      expect(raw['createdAt'], 111);
+      expect(raw['builtIn'], true);
+      expect(raw['updatedAt'], updated.updatedAt);
+      expect(
+        store
+            .playlists()
+            .firstWhere((playlist) => playlist.id == 'pl_seed')
+            .name,
+        '新名字',
+      );
+
+      await store.renamePlaylist('pl_seed', ' ${'z' * 40} ');
+      expect(store.playlistById('pl_seed')!.name, 'z' * 40);
+      expect(store.changes.value, baseline + 2);
+    },
+  );
+
+  test(
+    'deletePlaylist removes user playlists, ignores missing, and rejects favorites',
+    () async {
+      final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+      final baseline = store.changes.value;
+      await expectLater(
+        store.deletePlaylist('favorites'),
+        throwsA(isA<ArgumentError>()),
+      );
+      expect(box.get('playlist:favorites'), isNotNull);
+      await store.deletePlaylist('pl_missing');
+      expect(store.changes.value, baseline);
+      expect(store.playlists().map((playlist) => playlist.id), ['favorites']);
+
+      final created = await store.createPlaylist('临时');
+      expect(store.changes.value, baseline + 1);
+      expect(store.playlistById(created.id), isNotNull);
+      await store.deletePlaylist(created.id);
+      expect(store.changes.value, baseline + 2);
+      expect(store.playlistById(created.id), isNull);
+      expect(box.get('playlist:${created.id}'), isNull);
+      expect(store.playlists().map((playlist) => playlist.id), ['favorites']);
+
+      await store.deletePlaylist(created.id);
+      expect(store.changes.value, baseline + 2);
+
+      await box.put('playlist:pl_corrupt', 'corrupt');
+      await store.deletePlaylist('pl_corrupt');
+      expect(box.get('playlist:pl_corrupt'), isNull);
+      expect(store.changes.value, baseline + 3);
+      expect(store.playlists().map((playlist) => playlist.id), ['favorites']);
+    },
+  );
+
+  test(
+    'addTracksToPlaylist dedupes, keeps input order, and skips unknown or existing ids',
+    () async {
+      final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+      final t1 = await importOne('01 - A.mp3', [1, 2, 3, 4]);
+      final t2 = await importOne('02 - B.mp3', [5, 6, 7, 8]);
+      final t3 = await importOne('03 - C.mp3', [9, 10, 11, 12]);
+      final playlist = await store.createPlaylist('顺序');
+      final oldRaw = MusicPlaylist(
+        id: playlist.id,
+        name: '顺序',
+        trackIds: const [],
+        createdAt: 10,
+        updatedAt: 20,
+      ).toMap();
+      await box.put('playlist:${playlist.id}', oldRaw);
+      final baseline = store.changes.value;
+
+      await expectLater(
+        store.addTracksToPlaylist('pl_missing', [t1.id]),
+        throwsA(isA<StateError>()),
+      );
+      expect(store.changes.value, baseline);
+
+      final noop = await store.addTracksToPlaylist(playlist.id, [
+        '',
+        '   ',
+        'music_missing',
+      ]);
+      expect(noop.id, playlist.id);
+      expect(noop.trackIds, isEmpty);
+      expect(noop.createdAt, 10);
+      expect(noop.updatedAt, 20);
+      expect(box.get('playlist:${playlist.id}'), oldRaw);
+      expect(store.changes.value, baseline);
+
+      final updated = await store.addTracksToPlaylist(playlist.id, [
+        t2.id,
+        t2.id,
+        '',
+        t1.id,
+        'music_missing',
+        t3.id,
+        t1.id,
+        '  ',
+      ]);
+      expect(updated.id, playlist.id);
+      expect(updated.name, '顺序');
+      expect(updated.trackIds, [t2.id, t1.id, t3.id]);
+      expect(updated.createdAt, 10);
+      expect(updated.updatedAt, greaterThan(20));
+      expect(updated.builtIn, isFalse);
+      expect(store.changes.value, baseline + 1);
+      expect(store.playlistById(playlist.id)!.trackIds, [t2.id, t1.id, t3.id]);
+      expect(store.playlistById(playlist.id)!.updatedAt, updated.updatedAt);
+      final rawAfter = box.get('playlist:${playlist.id}') as Map;
+      expect(rawAfter['createdAt'], 10);
+      expect(rawAfter['trackIds'], [t2.id, t1.id, t3.id]);
+
+      final sentinelRaw = MusicPlaylist(
+        id: playlist.id,
+        name: '顺序',
+        trackIds: [t2.id, t1.id, t3.id],
+        createdAt: 10,
+        updatedAt: 33,
+      ).toMap();
+      await box.put('playlist:${playlist.id}', sentinelRaw);
+      final again = await store.addTracksToPlaylist(playlist.id, [
+        t1.id,
+        '',
+        'music_missing',
+        t2.id,
+      ]);
+      expect(again.trackIds, [t2.id, t1.id, t3.id]);
+      expect(again.updatedAt, 33);
+      expect(box.get('playlist:${playlist.id}'), sentinelRaw);
+      expect(store.changes.value, baseline + 1);
+
+      final ordered = await store.createPlaylist('指定顺序');
+      final second = await store.addTracksToPlaylist(ordered.id, [
+        t3.id,
+        t1.id,
+      ]);
+      expect(second.trackIds, [t3.id, t1.id]);
+
+      final favBefore = store.changes.value;
+      final favoritesUpdated = await store.addTracksToPlaylist(
+        MusicLibraryStore.favoritesPlaylistId,
+        [t2.id, t2.id, 'music_missing', t1.id],
+      );
+      expect(favoritesUpdated.id, 'favorites');
+      expect(favoritesUpdated.name, '');
+      expect(favoritesUpdated.builtIn, isTrue);
+      expect(favoritesUpdated.trackIds, [t2.id, t1.id]);
+      expect(store.isFavorite(t2.id), isTrue);
+      expect(store.isFavorite(t1.id), isTrue);
+      expect(store.changes.value, favBefore + 1);
+      final rawFavorites = box.get('playlist:favorites') as Map;
+      expect(rawFavorites['id'], 'favorites');
+      expect(rawFavorites['name'], '');
+      expect(rawFavorites['builtIn'], true);
+      expect(rawFavorites['trackIds'], [t2.id, t1.id]);
+      expect(rawFavorites['createdAt'], greaterThan(0));
+
+      final favoritesRepeat = await store.addTracksToPlaylist(
+        MusicLibraryStore.favoritesPlaylistId,
+        [t2.id, t1.id, 'music_missing'],
+      );
+      expect(favoritesRepeat.trackIds, [t2.id, t1.id]);
+      expect(store.changes.value, favBefore + 1);
+
+      await box.delete('playlist:favorites');
+      final restoredFavorites = await store.addTracksToPlaylist(
+        MusicLibraryStore.favoritesPlaylistId,
+        [t3.id],
+      );
+      expect(restoredFavorites.id, 'favorites');
+      expect(restoredFavorites.name, '');
+      expect(restoredFavorites.builtIn, isTrue);
+      expect(restoredFavorites.trackIds, [t3.id]);
+      expect(restoredFavorites.createdAt, greaterThan(0));
+      expect(
+        restoredFavorites.updatedAt,
+        greaterThanOrEqualTo(restoredFavorites.createdAt),
+      );
+      expect(store.isFavorite(t3.id), isTrue);
+      expect(box.get('playlist:favorites'), isA<Map>());
+      expect(store.changes.value, favBefore + 2);
+    },
+  );
+
+  test(
+    'removeTrackFromPlaylist removes present tracks and no-ops otherwise',
+    () async {
+      final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+      final seeded = MusicPlaylist(
+        id: 'pl_remove',
+        name: '移除',
+        trackIds: const ['a', 'b', 'c'],
+        createdAt: 5,
+        updatedAt: 6,
+      );
+      await box.put('playlist:pl_remove', seeded.toMap());
+      final raw = seeded.toMap();
+      final baseline = store.changes.value;
+
+      await expectLater(
+        store.removeTrackFromPlaylist('pl_missing', 'a'),
+        throwsA(isA<StateError>()),
+      );
+      expect(store.changes.value, baseline);
+
+      final notContained = await store.removeTrackFromPlaylist(
+        'pl_remove',
+        'missing',
+      );
+      expect(notContained.trackIds, ['a', 'b', 'c']);
+      expect(notContained.updatedAt, 6);
+      expect(box.get('playlist:pl_remove'), raw);
+      expect(store.changes.value, baseline);
+
+      final removed = await store.removeTrackFromPlaylist('pl_remove', 'b');
+      expect(removed.id, 'pl_remove');
+      expect(removed.name, '移除');
+      expect(removed.trackIds, ['a', 'c']);
+      expect(removed.createdAt, 5);
+      expect(removed.updatedAt, greaterThan(6));
+      expect(store.changes.value, baseline + 1);
+      expect((box.get('playlist:pl_remove') as Map)['trackIds'], ['a', 'c']);
+      expect(store.playlistById('pl_remove')!.trackIds, ['a', 'c']);
+
+      await box.put(
+        'playlist:favorites',
+        MusicPlaylist(
+          id: 'favorites',
+          name: '',
+          trackIds: const ['t1', 't2'],
+          createdAt: 1,
+          updatedAt: 2,
+          builtIn: true,
+        ).toMap(),
+      );
+      final favoritesRemoved = await store.removeTrackFromPlaylist(
+        'favorites',
+        't1',
+      );
+      expect(favoritesRemoved.id, 'favorites');
+      expect(favoritesRemoved.name, '');
+      expect(favoritesRemoved.builtIn, isTrue);
+      expect(favoritesRemoved.trackIds, ['t2']);
+      expect(store.isFavorite('t1'), isFalse);
+      expect(store.isFavorite('t2'), isTrue);
+      expect(store.changes.value, baseline + 2);
+      final favoritesNoop = await store.removeTrackFromPlaylist(
+        'favorites',
+        't1',
+      );
+      expect(favoritesNoop.trackIds, ['t2']);
+      expect(store.changes.value, baseline + 2);
+    },
+  );
+
+  test(
+    'reorderPlaylist follows ReorderableListView semantics with clamping and no-ops',
+    () async {
+      final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+      MusicPlaylist seed(String id, List<String> ids) => MusicPlaylist(
+        id: id,
+        name: '排序',
+        trackIds: ids,
+        createdAt: 7,
+        updatedAt: 8,
+      );
+      final raw = seed('pl_order', ['a', 'b', 'c']).toMap();
+      await box.put('playlist:pl_order', raw);
+      await box.put('playlist:pl_single', seed('pl_single', ['only']).toMap());
+      await box.put('playlist:pl_empty', seed('pl_empty', const []).toMap());
+      final baseline = store.changes.value;
+
+      await expectLater(
+        store.reorderPlaylist('pl_missing', 0, 1),
+        throwsA(isA<StateError>()),
+      );
+      expect(store.changes.value, baseline);
+
+      final single = await store.reorderPlaylist('pl_single', 0, 1);
+      expect(single.trackIds, ['only']);
+      expect(single.updatedAt, 8);
+      final empty = await store.reorderPlaylist('pl_empty', 0, 1);
+      expect(empty.trackIds, isEmpty);
+      expect(
+        box.get('playlist:pl_single'),
+        seed('pl_single', ['only']).toMap(),
+      );
+      expect(box.get('playlist:pl_empty'), seed('pl_empty', const []).toMap());
+      expect(store.changes.value, baseline);
+
+      for (final args in [
+        [1, 1],
+        [0, 1],
+        [-5, -3],
+        [99, 99],
+      ]) {
+        final noop = await store.reorderPlaylist('pl_order', args[0], args[1]);
+        expect(noop.trackIds, ['a', 'b', 'c'], reason: '$args');
+        expect(noop.updatedAt, 8, reason: '$args');
+        expect(box.get('playlist:pl_order'), raw, reason: '$args');
+        expect(store.changes.value, baseline, reason: '$args');
+      }
+
+      var moved = await store.reorderPlaylist('pl_order', 0, 3);
+      expect(moved.trackIds, ['b', 'c', 'a']);
+      expect(moved.updatedAt, greaterThan(8));
+      expect(moved.createdAt, 7);
+      expect(moved.name, '排序');
+      expect(store.changes.value, baseline + 1);
+      expect((box.get('playlist:pl_order') as Map)['trackIds'], [
+        'b',
+        'c',
+        'a',
+      ]);
+
+      moved = await store.reorderPlaylist('pl_order', 2, 0);
+      expect(moved.trackIds, ['a', 'b', 'c']);
+      expect(store.changes.value, baseline + 2);
+
+      moved = await store.reorderPlaylist('pl_order', 1, 3);
+      expect(moved.trackIds, ['a', 'c', 'b']);
+      moved = await store.reorderPlaylist('pl_order', 2, 1);
+      expect(moved.trackIds, ['a', 'b', 'c']);
+
+      moved = await store.reorderPlaylist('pl_order', -5, 999);
+      expect(moved.trackIds, ['b', 'c', 'a']);
+      expect(moved.updatedAt, greaterThan(8));
+      expect(store.changes.value, baseline + 5);
+
+      await box.put(
+        'playlist:favorites',
+        MusicPlaylist(
+          id: 'favorites',
+          name: '',
+          trackIds: const ['x', 'y'],
+          createdAt: 1,
+          updatedAt: 2,
+          builtIn: true,
+        ).toMap(),
+      );
+      final favoritesMoved = await store.reorderPlaylist('favorites', 0, 2);
+      expect(favoritesMoved.id, 'favorites');
+      expect(favoritesMoved.name, '');
+      expect(favoritesMoved.builtIn, isTrue);
+      expect(favoritesMoved.trackIds, ['y', 'x']);
+      expect(store.changes.value, baseline + 6);
+    },
+  );
+
+  test(
+    'toggleFavorite toggles membership, ignores unknown tracks, and repairs missing favorites',
+    () async {
+      final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+      final t1 = await importOne('01 - 收藏.mp3', [1, 2, 3, 4]);
+      final t2 = await importOne('02 - 收藏2.mp3', [5, 6, 7, 8]);
+      final baseline = store.changes.value;
+      expect(store.isFavorite(t1.id), isFalse);
+
+      final on = await store.toggleFavorite(t1.id);
+      expect(on, isTrue);
+      expect(store.isFavorite(t1.id), isTrue);
+      expect(store.changes.value, baseline + 1);
+      final favoritesRaw = box.get('playlist:favorites') as Map;
+      expect(favoritesRaw['id'], 'favorites');
+      expect(favoritesRaw['name'], '');
+      expect(favoritesRaw['trackIds'], [t1.id]);
+      expect(favoritesRaw['builtIn'], true);
+      expect(favoritesRaw['createdAt'], greaterThan(0));
+      expect(favoritesRaw['updatedAt'], greaterThan(0));
+
+      final sentinelRaw = MusicPlaylist(
+        id: 'favorites',
+        name: '',
+        trackIds: [t1.id],
+        createdAt: 10,
+        updatedAt: 20,
+        builtIn: true,
+      ).toMap();
+      await box.put('playlist:favorites', sentinelRaw);
+      expect(await store.toggleFavorite('music_missing'), isFalse);
+      expect(await store.toggleFavorite(''), isFalse);
+      expect(await store.toggleFavorite('   '), isFalse);
+      expect(box.get('playlist:favorites'), sentinelRaw);
+      expect(store.changes.value, baseline + 1);
+
+      final on2 = await store.toggleFavorite(t2.id);
+      expect(on2, isTrue);
+      expect(store.isFavorite(t1.id), isTrue);
+      expect(store.isFavorite(t2.id), isTrue);
+      expect(store.playlistById('favorites')!.trackIds, [t1.id, t2.id]);
+      expect(store.changes.value, baseline + 2);
+
+      final off = await store.toggleFavorite(t1.id);
+      expect(off, isFalse);
+      expect(store.isFavorite(t1.id), isFalse);
+      expect(store.isFavorite(t2.id), isTrue);
+      expect(store.playlistById('favorites')!.trackIds, [t2.id]);
+      expect(store.changes.value, baseline + 3);
+
+      await box.delete('playlist:favorites');
+      expect(await store.toggleFavorite('music_missing'), isFalse);
+      expect(box.get('playlist:favorites'), isNull);
+      expect(store.changes.value, baseline + 3);
+
+      final restored = await store.toggleFavorite(t1.id);
+      expect(restored, isTrue);
+      expect(box.get('playlist:favorites'), isA<Map>());
+      final restoredRaw = box.get('playlist:favorites') as Map;
+      expect(restoredRaw['id'], 'favorites');
+      expect(restoredRaw['name'], '');
+      expect(restoredRaw['builtIn'], true);
+      expect(restoredRaw['trackIds'], [t1.id]);
+      expect(restoredRaw['createdAt'], greaterThan(0));
+      expect(restoredRaw['updatedAt'], greaterThan(0));
+      expect(store.isFavorite(t1.id), isTrue);
+      expect(store.changes.value, baseline + 4);
+
+      await box.put('playlist:favorites', 'corrupt');
+      final repaired = await store.toggleFavorite(t2.id);
+      expect(repaired, isTrue);
+      expect(store.playlistById('favorites')!.trackIds, [t2.id]);
+      expect(store.changes.value, baseline + 5);
+    },
+  );
+
+  test(
+    'remove purges the track from favorites and every user playlist',
+    () async {
+      final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+      final t1 = await importOne('01 - 删除.mp3', [1, 2, 3, 4]);
+      final t2 = await importOne('02 - 保留.mp3', [5, 6, 7, 8]);
+      final t3 = await importOne('03 - 保留2.mp3', [9, 10, 11, 12]);
+      expect(await store.toggleFavorite(t1.id), isTrue);
+      expect(await store.toggleFavorite(t2.id), isTrue);
+      final p1 = await store.createPlaylist('歌单一');
+      final p2 = await store.createPlaylist('歌单二');
+      final p3 = await store.createPlaylist('歌单三');
+      await store.addTracksToPlaylist(p1.id, [t1.id, t2.id]);
+      await store.addTracksToPlaylist(p2.id, [t3.id, t1.id]);
+      await store.addTracksToPlaylist(p3.id, [t2.id]);
+      await box.put('playlist:bad_corrupt', 'corrupt');
+      await box.put('playlist:bad_map', {
+        'name': 'no id',
+        'trackIds': [t1.id],
+      });
+      Future<void> patchUpdatedAt(String key, int updatedAt) async {
+        final raw = Map<String, dynamic>.from(box.get(key) as Map);
+        raw['updatedAt'] = updatedAt;
+        await box.put(key, raw);
+      }
+
+      await patchUpdatedAt('playlist:${p1.id}', 501);
+      await patchUpdatedAt('playlist:${p2.id}', 502);
+      await patchUpdatedAt('playlist:${p3.id}', 503);
+      await patchUpdatedAt('playlist:favorites', 504);
+      final baseline = store.changes.value;
+
+      await store.remove(t1);
+      expect(store.changes.value, baseline + 1);
+      expect(store.trackById(t1.id), isNull);
+      expect(File(t1.filePath).existsSync(), isFalse);
+      expect(store.trackById(t2.id), isNotNull);
+      expect(store.trackById(t3.id), isNotNull);
+
+      final favoritesRaw = box.get('playlist:favorites') as Map;
+      expect(favoritesRaw['id'], 'favorites');
+      expect(favoritesRaw['name'], '');
+      expect(favoritesRaw['builtIn'], true);
+      expect(favoritesRaw['trackIds'], [t2.id]);
+      expect(favoritesRaw['updatedAt'], greaterThan(504));
+      expect(favoritesRaw['createdAt'], isA<int>());
+      expect(store.isFavorite(t1.id), isFalse);
+      expect(store.isFavorite(t2.id), isTrue);
+
+      final p1Raw = box.get('playlist:${p1.id}') as Map;
+      expect(p1Raw['trackIds'], [t2.id]);
+      expect(p1Raw['updatedAt'], greaterThan(501));
+      expect(p1Raw['name'], '歌单一');
+      expect(p1Raw['builtIn'], false);
+      final p2Raw = box.get('playlist:${p2.id}') as Map;
+      expect(p2Raw['trackIds'], [t3.id]);
+      expect(p2Raw['updatedAt'], greaterThan(502));
+      final p3Raw = box.get('playlist:${p3.id}') as Map;
+      expect(p3Raw['trackIds'], [t2.id]);
+      expect(p3Raw['updatedAt'], 503);
+      expect(box.get('playlist:bad_corrupt'), 'corrupt');
+      expect(box.get('playlist:bad_map'), {
+        'name': 'no id',
+        'trackIds': [t1.id],
+      });
+      final remaining = store.playlists();
+      expect(remaining, hasLength(4));
+      expect(remaining.first.id, 'favorites');
+      expect(remaining.skip(1).map((playlist) => playlist.id).toSet(), {
+        p1.id,
+        p2.id,
+        p3.id,
+      });
+      expect(store.trackById(t2.id)!.filePath, t2.filePath);
+
+      final beforeSecond = store.changes.value;
+      await store.remove(t2);
+      expect(store.changes.value, beforeSecond + 1);
+      expect(box.get('playlist:favorites'), isA<Map>());
+      expect(store.playlistById('favorites')!.trackIds, isEmpty);
+      expect(box.get('playlist:${p1.id}'), isA<Map>());
+      expect(store.playlistById(p1.id)!.trackIds, isEmpty);
+      expect(box.get('playlist:${p2.id}'), isA<Map>());
+      expect(store.playlistById(p2.id)!.trackIds, [t3.id]);
+      expect(box.get('playlist:${p3.id}'), isA<Map>());
+      expect(store.playlistById(p3.id)!.trackIds, isEmpty);
+    },
+  );
+
+  test(
+    'remove keeps playlist references when the music directory cannot be resolved',
+    () async {
+      final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+      final trackMap = <String, dynamic>{
+        'id': 'music_x',
+        'title': 'X',
+        'filePath': p.join(temp.path, 'music', 'music_x.mp3'),
+        'sourceName': 'x.mp3',
+        'sizeBytes': 4,
+        'addedAt': 1,
+      };
+      final favorites = MusicPlaylist(
+        id: 'favorites',
+        name: '',
+        trackIds: const ['music_x'],
+        createdAt: 1,
+        updatedAt: 2,
+        builtIn: true,
+      );
+      final user = MusicPlaylist(
+        id: 'pl_keep',
+        name: '保留',
+        trackIds: const ['music_x'],
+        createdAt: 3,
+        updatedAt: 4,
+      );
+      await box.put('track:music_x', trackMap);
+      await box.put('playlist:favorites', favorites.toMap());
+      await box.put('playlist:pl_keep', user.toMap());
+      final failing = MusicLibraryStore(
+        hive: Hive,
+        directoryResolver: () async =>
+            throw const FileSystemException('unavailable'),
+      );
+      await failing.warmUp();
+      expect(failing.isReady, isTrue);
+      final track = MusicTrack.fromMap(trackMap)!;
+      await expectLater(
+        failing.remove(track),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(failing.changes.value, 0);
+      expect(box.get('track:music_x'), trackMap);
+      expect(box.get('playlist:favorites'), favorites.toMap());
+      expect(box.get('playlist:pl_keep'), user.toMap());
+      expect(failing.isFavorite('music_x'), isTrue);
+      expect(failing.playlistById('pl_keep')!.trackIds, ['music_x']);
+    },
+  );
+
+  test(
+    'remove does not purge playlists when audio file deletion fails',
+    () async {
+      final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+      final track = await importOne('01 - 锁定.mp3', [1, 2, 3, 4]);
+      expect(await store.toggleFavorite(track.id), isTrue);
+      final playlist = await store.createPlaylist('保留引用');
+      await store.addTracksToPlaylist(playlist.id, [track.id]);
+      final baseline = store.changes.value;
+      final favoritesRawBefore = box.get('playlist:favorites');
+      final playlistRawBefore = box.get('playlist:${playlist.id}');
+
+      final lock = await _lockAudioFile(track.filePath);
+      if (lock) {
+        try {
+          await expectLater(
+            store.remove(track),
+            throwsA(isA<FileSystemException>()),
+          );
+          expect(store.changes.value, baseline);
+          expect(store.trackById(track.id), isNotNull);
+          expect(File(track.filePath).existsSync(), isTrue);
+          expect(box.get('playlist:favorites'), favoritesRawBefore);
+          expect(box.get('playlist:${playlist.id}'), playlistRawBefore);
+          expect(store.isFavorite(track.id), isTrue);
+          expect(store.playlistById(playlist.id)!.trackIds, [track.id]);
+        } finally {
+          await _unlockAudioFile(track.filePath);
+        }
+        await store.remove(track);
+        expect(store.changes.value, baseline + 1);
+        expect(store.trackById(track.id), isNull);
+        expect(store.isFavorite(track.id), isFalse);
+        expect(store.playlistById(playlist.id)!.trackIds, isEmpty);
+      }
+    },
+    skip: !Platform.isWindows ? '仅 Windows 用只读属性模拟删除失败' : false,
+  );
+
+  test('remove continues when purging one playlist fails', () async {
+    final hive = _FailKeyPutHive('playlist:pl_fail');
+    final failing = MusicLibraryStore(
+      hive: hive,
+      directoryResolver: () async => temp,
+    );
+    await failing.warmUp();
+    final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+    final trackMap = <String, dynamic>{
+      'id': 'music_fail',
+      'title': '失败',
+      'filePath': p.join(temp.path, 'music', 'music_fail.mp3'),
+      'sourceName': 'fail.mp3',
+      'sizeBytes': 4,
+      'addedAt': 1,
+    };
+    await box.put('track:music_fail', trackMap);
+    await box.put(
+      'playlist:favorites',
+      MusicPlaylist(
+        id: 'favorites',
+        name: '',
+        trackIds: const ['music_fail'],
+        createdAt: 1,
+        updatedAt: 2,
+        builtIn: true,
+      ).toMap(),
+    );
+    await box.put(
+      'playlist:pl_fail',
+      MusicPlaylist(
+        id: 'pl_fail',
+        name: '失败歌单',
+        trackIds: const ['music_fail'],
+        createdAt: 3,
+        updatedAt: 4,
+      ).toMap(),
+    );
+    await box.put(
+      'playlist:pl_ok',
+      MusicPlaylist(
+        id: 'pl_ok',
+        name: '正常歌单',
+        trackIds: const ['music_fail'],
+        createdAt: 5,
+        updatedAt: 6,
+      ).toMap(),
+    );
+    final track = MusicTrack.fromMap(trackMap)!;
+    await failing.remove(track);
+    expect(failing.changes.value, 1);
+    expect(box.get('track:music_fail'), isNull);
+    expect(failing.isFavorite('music_fail'), isFalse);
+    expect(failing.playlistById('pl_ok')!.trackIds, isEmpty);
+    expect(failing.playlistById('pl_fail')!.trackIds, ['music_fail']);
+    expect(failing.playlistById('pl_fail')!.updatedAt, 4);
+  });
+
+  test(
+    'concurrent playlist writes and imports serialize without losing data',
+    () async {
+      final importFuture = store.importSources([
+        source('01 - 并发A.mp3', [1, 2, 3, 4]),
+        source('02 - 并发B.mp3', [5, 6, 7, 8]),
+      ]);
+      final aFuture = store.createPlaylist('并发 A');
+      final bFuture = store.createPlaylist('并发 B');
+      final cFuture = store.createPlaylist('并发 C');
+      final results = await Future.wait<dynamic>([
+        importFuture,
+        aFuture,
+        bFuture,
+        cFuture,
+      ]);
+      final importResult = results[0] as MusicImportResult;
+      final a = results[1] as MusicPlaylist;
+      final b = results[2] as MusicPlaylist;
+      final c = results[3] as MusicPlaylist;
+      expect((importResult.imported, importResult.skipped), (2, 0));
+      final ids = {a.id, b.id, c.id};
+      expect(ids, hasLength(3));
+      expect(ids.every((id) => id.startsWith('pl_')), isTrue);
+      expect(store.changes.value, 4);
+      expect(store.tracks(), hasLength(2));
+      expect(store.playlists().map((playlist) => playlist.id).toSet(), {
+        'favorites',
+        ...ids,
+      });
+
+      final tracks = store.tracks();
+      final t1 = tracks.first;
+      final t2 = tracks.last;
+      await store.addTracksToPlaylist(a.id, [t1.id]);
+      final before = store.changes.value;
+      final toggleFuture = store.toggleFavorite(t2.id);
+      final addFuture = store.addTracksToPlaylist(a.id, [t2.id]);
+      final renameFuture = store.renamePlaylist(a.id, '并发改名');
+      final noopFuture = store.removeTrackFromPlaylist(b.id, 'missing');
+      final createFuture = store.createPlaylist('并发 D');
+      expect(await toggleFuture, isTrue);
+      final updatedA = await addFuture;
+      await renameFuture;
+      await noopFuture;
+      final d = await createFuture;
+      expect(updatedA.trackIds, [t1.id, t2.id]);
+      expect(store.changes.value, before + 4);
+      final finalA = store.playlistById(a.id)!;
+      expect(finalA.name, '并发改名');
+      expect(finalA.trackIds, [t1.id, t2.id]);
+      expect(store.isFavorite(t2.id), isTrue);
+      expect(store.playlistById(b.id)!.name, '并发 B');
+      expect(store.playlistById(c.id)!.name, '并发 C');
+      expect(store.playlistById(d.id)!.name, '并发 D');
+    },
+  );
+
+  test('playlist write failures propagate without bumping changes', () async {
+    final hive = _FailPutHive();
+    final failing = MusicLibraryStore(
+      hive: hive,
+      directoryResolver: () async => temp,
+    );
+    await failing.warmUp();
+    final imported = await failing.importSources([
+      source('01 - 写失败.mp3', [1, 2, 3, 4]),
+    ]);
+    expect((imported.imported, imported.skipped), (1, 0));
+    final track = failing.tracks().single;
+    final before = failing.changes.value;
+    hive.failPut = true;
+    await expectLater(failing.createPlaylist('失败'), throwsA(isA<HiveError>()));
+    await expectLater(
+      failing.toggleFavorite(track.id),
+      throwsA(isA<HiveError>()),
+    );
+    await expectLater(
+      failing.addTracksToPlaylist(MusicLibraryStore.favoritesPlaylistId, [
+        track.id,
+      ]),
+      throwsA(isA<HiveError>()),
+    );
+    expect(failing.changes.value, before);
+    expect(failing.playlists().single.id, 'favorites');
+    expect(failing.playlists().single.isEmpty, isTrue);
+    expect(failing.isFavorite(track.id), isFalse);
+    expect(failing.trackById(track.id), isNotNull);
+    hive.failPut = false;
+    final created = await failing.createPlaylist('恢复');
+    expect(failing.playlistById(created.id)!.name, '恢复');
+    expect(failing.changes.value, before + 1);
+  });
 }
 
 Future<bool> _lockAudioFile(String path) async {
@@ -2479,4 +3949,50 @@ class _PausingBox extends Fake implements Box<dynamic> {
     await _hive._maybePause(isPut: false);
     return _inner.delete(key);
   }
+}
+
+/// Delegates to the real Hive box, but fails `put` for one specific key.
+class _FailKeyPutHive extends Fake implements HiveInterface {
+  _FailKeyPutHive(this.failKey);
+
+  final String failKey;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) {
+    if (invocation.memberName == #openBox) {
+      final name = invocation.positionalArguments.first as String;
+      return Hive.openBox<dynamic>(
+        name,
+      ).then((inner) => _FailKeyPutBox(inner, failKey));
+    }
+    return super.noSuchMethod(invocation);
+  }
+}
+
+class _FailKeyPutBox extends Fake implements Box<dynamic> {
+  _FailKeyPutBox(this._inner, this._failKey);
+
+  final Box<dynamic> _inner;
+  final String _failKey;
+
+  @override
+  bool get isOpen => _inner.isOpen;
+
+  @override
+  Iterable<dynamic> get keys => _inner.keys;
+
+  @override
+  dynamic get(dynamic key, {dynamic defaultValue}) =>
+      _inner.get(key, defaultValue: defaultValue);
+
+  @override
+  Future<void> put(dynamic key, dynamic value) {
+    if (key == _failKey) {
+      return Future<void>.error(HiveError('simulated put failure'));
+    }
+    return _inner.put(key, value);
+  }
+
+  @override
+  Future<void> delete(dynamic key) => _inner.delete(key);
 }

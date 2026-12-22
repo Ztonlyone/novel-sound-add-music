@@ -5,6 +5,48 @@
 
 ---
 
+## 2026-12-22（深夜）歌单 / 收藏：schema 迁移 + 曲库页分段/收藏 + 歌单详情页
+
+### 结论 / 决策
+
+- 按 `../后续功能详细计划-2026-12-22.md` §3 完成「歌单 / 收藏（P1）」：同箱 `music_library_v1` 新增 `playlist:<id>` 与 `meta:schemaVersion=2`；favorites 作为内置歌单固定第一（`name=''`、`builtIn=true`，名称走 l10n），用户歌单按 `createdAt`→`id` 升序。
+- 先冻结跨模块契约（`D:/flutter-install/verify/playlist-integration-contract.md`），主会话补 22 个三语 l10n key（三份 ARB 各 98 message keys/99 条目、`app_localizations.dart` 三套 map + getter，`app_localization(s)_test` 通过），3 个实现子代理按文件所有权并行（Store / 曲库页 / 歌单详情页，各限时并定期回报）。
+- Store：新 `MusicPlaylist`（容错 `fromMap` 跳过 `null`/空白/去重保序、`copyWith`/`toMap`）；名称按 **grapheme clusters（`characters.length`）1..40**，与 `TextField maxLength: 40` 口径一致；`warmUp` 迁移——旧箱/损坏版本（非 int、bool、double、负/0/1 等）确保 favorites 有效并写 `meta:schemaVersion=2`，**未来版本（int > 2）不做任何写**（版本只增不减），损坏 favorites 记录自愈；不触碰 `track:`/`state:playback`。
+- Store 读写：`playlists()`/`playlistById()`/`isFavorite()`（box 未就绪降级：favorites 合成/空）；写 API 全部经 `_serialize` 串行（`createPlaylist`/`renamePlaylist`/`deletePlaylist`/`addTracksToPlaylist`/`removeTrackFromPlaylist`/`reorderPlaylist`/`toggleFavorite`），参数/缺失/空操作**不写不 bump**，成功后 `changes.value++`；favorites 拒绝 rename/delete，可加/移/重排/取消收藏；`remove(track)` 在 `box.delete(track)` 之后、`changes++` 之前 `_purgeTrackFromPlaylists` 级联清理所有歌单引用（单条清理失败只记日志，音频删除失败时保留引用）。
+- 曲库页：AppBar 下新增「歌曲 / 歌单」分段（`ChoiceChip`，`music-section-songs`/`music-section-playlists`，选中 `accentFill`/`onAccent`，`SingleChildScrollView` 横向防溢出）；歌曲行尾心形收藏按钮（`music-favorite-<id>`，`Icons.favorite`/`favorite_border`，40×40，tooltip 收藏/取消收藏，320dp 不溢出；时长文字字号上限 1.5× 防 3.0 大字溢出）；长按歌曲打开「加入歌单」面板（`ValueListenableBuilder` 实时读 store；favorites+用户歌单+新建歌单；先 pop 再 SnackBar `已加入 N 首`/`已在歌单中`/失败；删除歌单后点旧行提示「歌单不存在」）；歌单 tab：新建入口、我的收藏第一、用户歌单计数、空提示（仅无用户歌单时）、push `MusicPlaylistPage`；新建对话框（`maxLength: 40` 按字素，空名禁用确定、键盘 done 提交、失败提示）。
+- 新 `lib/pages/music_playlist_page.dart`：`_reload` generation + 整体 try/catch（读异常降级 NotFound 不抛未处理错误）；按 `trackIds` 顺序匹配曲库、跳过失效记录、`File.existsSync` 计算缺失文件（不可用行 `Opacity 0.8` + 「文件不可用」用 `palette.ink`/移除与手柄 `ink`，不可点、不进队列、索引重映射；播放全部在无可播项时隐藏）；AppBar 添加歌曲/播放全部/菜单（favorites 无菜单）；`ReorderableListView` 拖拽手柄（`ReorderableDragStartListener`）+ ghost trackId 时 visible→完整 `trackIds` 索引映射（无 ghost 直传原索引）；列表底部 padding 加系统导航栏 inset；移除/重命名/删除确认对话框（删除成功 `maybePop`）；添加歌曲面板按勾选顺序返回、已在歌单禁用、按 store 最新值算新增数（≤0 提示「已在歌单中」）；`playQueue` 异常 SnackBar；`didUpdateWidget` 重绑 store/player；播放监听仅在 current/playing 变化时重建。
+- 已知说明：`ReorderableListView.onReorder` 在 material_ui 1.11.0 / Flutter 3.50 已 deprecated（推荐 `onReorderItem`，其 newIndex 已减去移除偏移），本轮保留 `onReorder` 语义并局部 `ignore`；未来切换 `onReorderItem` 时需同步去掉 `reorderPlaylist` 的 `newI > oldI → newI -= 1` 调整。`embeddedInShell` 参数按契约保留但详情页为全屏 push 路由未使用；缺失文件仅在 `_reload`（进入/`store.changes`）同步检查，外部删文件且无 store 变更时需重新进入或触发重载。
+- 独立对抗审查（4 个只读子代理：Store / 曲库页 / 详情页 / 契约）确认问题全部修复并补测：名称 UTF-16 vs 字素不一致、未来 schema 版本被降写、损坏 favorites 未自愈、ghost trackId 重排错位、详情页底部 inset、缺失行对比度不足、`_reload`/`playQueue` 异常兜底、`didUpdateWidget` 缺失、添加面板选序与计数、加入歌单面板快照过期、分段栏窄屏大字号溢出、`fromMap` null 项、英文计数 `song(s)` 等。
+- 最终包 `playlist2`（含全部修复）已构建并实机复验；首轮 `playlist` 包 12/12 项实机 PASS（无功能性 bug）。
+
+### 完成
+
+1. Store：`lib/services/music_library_store.dart`（+439 行：`MusicPlaylist`、常量、迁移、读写 API、级联清理）、`test/music_library_store_test.dart`（54→**78** 项）。
+2. 曲库页：`lib/pages/music_library_page.dart`（+518 行：分段、收藏、加入面板、歌单 tab、新建对话框）、`test/music_library_page_test.dart`（19→**30** 项，`_FakeStore` 补齐全部歌单/收藏内存实现）。
+3. 歌单详情页：新 `lib/pages/music_playlist_page.dart`（~32 KB）、新 `test/music_playlist_page_test.dart`（**23** 项：加载/缺失/ghost 重排/播放队列/移除/重命名/删除/favorites 限制/添加面板/异常/320-1280dp/墨水屏/`didUpdateWidget`）。
+4. l10n：三份 ARB + `app_localizations.dart` 新增 22 key（共 98 message keys，三语一致）。
+5. 测试/CI：`test/music_lyrics_store_test.dart` 的 `implements MusicLibraryStore` 替身补 10 个歌单 API 最小桩；`.github/workflows/music-verify.yml` 清单 20→21 文件（加 `test/music_playlist_page_test.dart`）。
+6. 文档：`../后续功能详细计划-2026-12-22.md` P1 歌单/收藏 → 已完成；`../交接文档-2026-12-22-深夜.md` 新建；`D:/flutter-install/verify/RUNBOOK.md` 追加 §13。
+
+### 验证结果
+
+- `flutter analyze --no-pub`：No issues found；改动 Dart 文件 `dart format --output=none --set-exit-if-changed` 0 changed；`git diff --check` 干净。
+- 合并 21 个测试文件 **449 项全过**（58s；含 store 78、library page 30、playlist page 23、lyrics store 30、lyrics sheet 29、picker 61、metadata fixtures 11、app l10n 6 等）。
+- APK（本地镜像 env，Kotlin 编译通过）：
+  - 最终 `playlist2` 普通包 `D:/flutter-install/apk/novel-sound-music-debug-arm64-1.0.207-playlist2-20261222.apk`（108,842,545 B，sha1 `32d6272e009152b9705b14e30b9347f553a0a213`）
+  - 最终 `playlist2` 共存包 `D:/flutter-install/apk/novel-sound-music-coexist-debug-arm64-1.0.207-playlist2-20261222.apk`（108,842,553 B，sha1 `43d449d1810aa380ca5a0f649a97c6c4b02d9786`）
+  - 首轮 `playlist` 包：普通 108,840,193 B sha1 `e7d5c379709fbbc7b6394f65c221b2d2ecc46ed0`；共存 108,840,829 B sha1 `b6171f713df0918e868350207fd5bca3c215c1b0`（保留作对照）。
+- 模拟器实机（`emulator-5554`，`music_verify2`）第一轮 `playlist` 包 12/12 PASS（证据 `lyrics?` 无，前缀 `pl_*`）：安装 `-r` 旧 15 首/4 lrc/播放条保留；歌单空态；收藏（心形↔取消、计数、详情播放、无菜单、移除）；新建 `Commute`/`Night`（空名禁用确定）；长按加入（已加入 1 首 / 已在歌单中）；新建 `Work` 并自动加入；添加歌曲面板（已在歌单禁用、多选加入 2 首 → 3 首、移除）；播放全部与 `dispatch next` 顺序；拖拽重排 → `force-stop` 重启后顺序保持且播放队列按重排后歌单顺序（ogg meta→测试歌曲A）；重命名 `Commute→Commute2`、删除确认取消/确认后返回列表；删除曲目级联从收藏/歌单清理并删音频文件；内嵌歌词面板回归正常；共存包冒烟 + 两包并存；logcat/app.log 无异常。无功能性 bug。
+- 第二轮 `playlist2` 包针对性复验（证据前缀 `pl2_*`）：1–4 PASS——安装 Success、旧数据（我的收藏 0/Night/Work 1、14 首）保留、歌词面板正常；`Work` 详情移走 aac 文件后行不可点/「文件不可用」清晰可读/播放全部隐藏/还原恢复，底部 inset 实测最后一行移除钮距屏底 126px 在手势条上方；`Night` 添加歌曲先勾 aac 后勾测试歌曲A → 详情顺序 `[aac tone, 测试歌曲A]`（按勾选顺序）；拖拽重排 → 强杀重启保持 → 播放全部/next 按歌单顺序。5–7 PASS——删曲级联（歌曲 tab 删 aac tone → Work/Night 中消失、aac 文件删除，`files/music` 13 个音频）；共存包 playlist2 冒烟（安装/启动/音乐与歌单页/force-stop 后两包并存/普通包正常）；日志（logcat 34,248 行无 FATAL/ANR/E flutter/RenderFlex overflow/Unhandled；app.log 无 `[E]`/Exception；Native Heap 15,164 KB、TOTAL PSS 760,214 KB）。
+
+### 遗留 / 注意
+
+- 计划 §4（EQ / 频谱）尚未开始。
+- 已知限制：详情页缺失文件仅进入/`store.changes` 时同步 `existsSync` 检查（大歌单在 UI 线程，后续可异步/回前台刷新）；`onReorder` deprecated 迁移注意；详情页四主题×亮暗矩阵未单独跑（颜色均取 `HomePalette`，已测 320/768/1280 宽度与墨水屏）；`embeddedInShell` 未用；英文计数用 `song(s)`。
+- 模拟器状态：本轮结束时仍在运行（playlist2 普通包，数据含我的收藏/Night/Work 等）；需要时 `adb emu kill`。
+
+---
+
 ## 2026-12-22（晚）P1 歌词接入：LRC 面板 + 内嵌/外挂歌词导入 + 数据层与选择器加固
 
 ### 结论 / 决策

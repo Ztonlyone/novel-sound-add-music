@@ -72,6 +72,7 @@ jobs:
             test/music_entry_points_test.dart
             test/music_library_store_test.dart
             test/music_library_page_test.dart
+            test/music_playlist_page_test.dart
             test/music_tab_navigation_test.dart
             test/music_metadata_test.dart
             test/music_metadata_fixtures_test.dart

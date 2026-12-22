@@ -707,4 +707,48 @@ class _FakeLibrary implements MusicLibraryStore {
 
   @override
   Future<void> savePlaybackState(MusicPlaybackState state) async {}
+
+  // 歌单/收藏 API 与歌词加载无关，测试中未使用：保持最小桩。
+  @override
+  List<MusicPlaylist> playlists() => const <MusicPlaylist>[];
+
+  @override
+  MusicPlaylist? playlistById(String id) => null;
+
+  @override
+  bool isFavorite(String trackId) => false;
+
+  @override
+  Future<MusicPlaylist> createPlaylist(String name) async =>
+      throw UnimplementedError();
+
+  @override
+  Future<void> renamePlaylist(String id, String name) async =>
+      throw UnimplementedError();
+
+  @override
+  Future<void> deletePlaylist(String id) async => throw UnimplementedError();
+
+  @override
+  Future<MusicPlaylist> addTracksToPlaylist(
+    String id,
+    Iterable<String> trackIds,
+  ) async => throw UnimplementedError();
+
+  @override
+  Future<MusicPlaylist> removeTrackFromPlaylist(
+    String id,
+    String trackId,
+  ) async => throw UnimplementedError();
+
+  @override
+  Future<MusicPlaylist> reorderPlaylist(
+    String id,
+    int oldIndex,
+    int newIndex,
+  ) async => throw UnimplementedError();
+
+  @override
+  Future<bool> toggleFavorite(String trackId) async =>
+      throw UnimplementedError();
 }

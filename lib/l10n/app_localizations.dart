@@ -181,6 +181,33 @@ class AppLocalizations {
   String get musicLyricsTooLarge => lookup('musicLyricsTooLarge');
   String get musicLyricsLibraryEmpty => lookup('musicLyricsLibraryEmpty');
   String get musicLyricsTrackMissing => lookup('musicLyricsTrackMissing');
+  String get musicTabSongs => lookup('musicTabSongs');
+  String get musicTabPlaylists => lookup('musicTabPlaylists');
+  String get musicPlaylistFavorites => lookup('musicPlaylistFavorites');
+  String get musicPlaylistCreate => lookup('musicPlaylistCreate');
+  String get musicPlaylistNameHint => lookup('musicPlaylistNameHint');
+  String musicPlaylistTrackCount(int count) =>
+      _formatMessage('musicPlaylistTrackCount', {'count': '$count'});
+  String get musicPlaylistEmptyNotice => lookup('musicPlaylistEmptyNotice');
+  String get musicPlaylistEmptyHint => lookup('musicPlaylistEmptyHint');
+  String get musicPlaylistPlayAll => lookup('musicPlaylistPlayAll');
+  String get musicPlaylistRename => lookup('musicPlaylistRename');
+  String get musicPlaylistDeleteTitle => lookup('musicPlaylistDeleteTitle');
+  String musicPlaylistDeleteBody(String name) =>
+      _formatMessage('musicPlaylistDeleteBody', {'name': name});
+  String get musicPlaylistAddTo => lookup('musicPlaylistAddTo');
+  String get musicPlaylistAddTracks => lookup('musicPlaylistAddTracks');
+  String get musicPlaylistRemoveTrack => lookup('musicPlaylistRemoveTrack');
+  String get musicPlaylistTrackUnavailable =>
+      lookup('musicPlaylistTrackUnavailable');
+  String musicPlaylistAdded(int count) =>
+      _formatMessage('musicPlaylistAdded', {'count': '$count'});
+  String get musicPlaylistAlreadyAdded => lookup('musicPlaylistAlreadyAdded');
+  String musicPlaylistCreateFailed(String error) =>
+      _formatMessage('musicPlaylistCreateFailed', {'error': error});
+  String get musicLibraryFavoriteOn => lookup('musicLibraryFavoriteOn');
+  String get musicLibraryFavoriteOff => lookup('musicLibraryFavoriteOff');
+  String get musicPlaylistNotFound => lookup('musicPlaylistNotFound');
 
   static const Map<String, String> _zhMessages = <String, String>{
     'appTitle': '什锦铺',
@@ -261,6 +288,28 @@ class AppLocalizations {
     'musicLyricsTooLarge': '歌词文件过大',
     'musicLyricsLibraryEmpty': '曲库为空，请先导入音乐',
     'musicLyricsTrackMissing': '曲目已不存在',
+    'musicTabSongs': '歌曲',
+    'musicTabPlaylists': '歌单',
+    'musicPlaylistFavorites': '我的收藏',
+    'musicPlaylistCreate': '新建歌单',
+    'musicPlaylistNameHint': '歌单名称',
+    'musicPlaylistTrackCount': '{count} 首',
+    'musicPlaylistEmptyNotice': '歌单还没有歌曲',
+    'musicPlaylistEmptyHint': '还没有歌单，新建一个来整理你的音乐吧',
+    'musicPlaylistPlayAll': '播放全部',
+    'musicPlaylistRename': '重命名',
+    'musicPlaylistDeleteTitle': '删除歌单',
+    'musicPlaylistDeleteBody': '删除歌单「{name}」？歌曲文件不会被删除',
+    'musicPlaylistAddTo': '加入歌单',
+    'musicPlaylistAddTracks': '添加歌曲',
+    'musicPlaylistRemoveTrack': '从歌单移除',
+    'musicPlaylistTrackUnavailable': '文件不可用',
+    'musicPlaylistAdded': '已加入 {count} 首',
+    'musicPlaylistAlreadyAdded': '已在歌单中',
+    'musicPlaylistCreateFailed': '操作失败：{error}',
+    'musicLibraryFavoriteOn': '收藏',
+    'musicLibraryFavoriteOff': '取消收藏',
+    'musicPlaylistNotFound': '歌单不存在',
   };
 
   static const Map<String, String> _zhHantMessages = <String, String>{
@@ -342,6 +391,28 @@ class AppLocalizations {
     'musicLyricsTooLarge': '歌詞檔案過大',
     'musicLyricsLibraryEmpty': '曲庫為空，請先匯入音樂',
     'musicLyricsTrackMissing': '曲目已不存在',
+    'musicTabSongs': '歌曲',
+    'musicTabPlaylists': '歌單',
+    'musicPlaylistFavorites': '我的收藏',
+    'musicPlaylistCreate': '新增歌單',
+    'musicPlaylistNameHint': '歌單名稱',
+    'musicPlaylistTrackCount': '{count} 首',
+    'musicPlaylistEmptyNotice': '歌單還沒有歌曲',
+    'musicPlaylistEmptyHint': '還沒有歌單，新增一個來整理你的音樂吧',
+    'musicPlaylistPlayAll': '播放全部',
+    'musicPlaylistRename': '重新命名',
+    'musicPlaylistDeleteTitle': '刪除歌單',
+    'musicPlaylistDeleteBody': '刪除歌單「{name}」？歌曲檔案不會被刪除',
+    'musicPlaylistAddTo': '加入歌單',
+    'musicPlaylistAddTracks': '新增歌曲',
+    'musicPlaylistRemoveTrack': '從歌單移除',
+    'musicPlaylistTrackUnavailable': '檔案不可用',
+    'musicPlaylistAdded': '已加入 {count} 首',
+    'musicPlaylistAlreadyAdded': '已在歌單中',
+    'musicPlaylistCreateFailed': '操作失敗：{error}',
+    'musicLibraryFavoriteOn': '收藏',
+    'musicLibraryFavoriteOff': '取消收藏',
+    'musicPlaylistNotFound': '歌單不存在',
   };
 
   static const Map<String, String> _enMessages = <String, String>{
@@ -428,6 +499,30 @@ class AppLocalizations {
     'musicLyricsTooLarge': 'Lyrics file is too large',
     'musicLyricsLibraryEmpty': 'Library is empty; import music first',
     'musicLyricsTrackMissing': 'Track no longer exists',
+    'musicTabSongs': 'Songs',
+    'musicTabPlaylists': 'Playlists',
+    'musicPlaylistFavorites': 'Favorites',
+    'musicPlaylistCreate': 'New playlist',
+    'musicPlaylistNameHint': 'Playlist name',
+    'musicPlaylistTrackCount': '{count} song(s)',
+    'musicPlaylistEmptyNotice': 'No songs in this playlist yet',
+    'musicPlaylistEmptyHint':
+        'No playlists yet. Create one to organize your music.',
+    'musicPlaylistPlayAll': 'Play all',
+    'musicPlaylistRename': 'Rename',
+    'musicPlaylistDeleteTitle': 'Delete playlist',
+    'musicPlaylistDeleteBody':
+        'Delete playlist "{name}"? Songs will not be deleted',
+    'musicPlaylistAddTo': 'Add to playlist',
+    'musicPlaylistAddTracks': 'Add songs',
+    'musicPlaylistRemoveTrack': 'Remove from playlist',
+    'musicPlaylistTrackUnavailable': 'File unavailable',
+    'musicPlaylistAdded': 'Added {count} song(s)',
+    'musicPlaylistAlreadyAdded': 'Already in this playlist',
+    'musicPlaylistCreateFailed': 'Operation failed: {error}',
+    'musicLibraryFavoriteOn': 'Add to favorites',
+    'musicLibraryFavoriteOff': 'Remove from favorites',
+    'musicPlaylistNotFound': 'Playlist not found',
   };
 }
 

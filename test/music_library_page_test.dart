@@ -12,6 +12,7 @@ import 'package:path/path.dart' as p;
 
 import 'package:fqapp/pages/music_library_page.dart';
 import 'package:fqapp/pages/music_lyrics_sheet.dart';
+import 'package:fqapp/pages/music_playlist_page.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/music_library_store.dart';
@@ -83,9 +84,23 @@ Widget _app(Widget home) => MaterialApp(
 /// In-memory store double; never touches Hive or the real music directory.
 class _FakeStore extends MusicLibraryStore {
   _FakeStore({List<MusicTrack> tracks = const <MusicTrack>[]})
-    : _tracks = List<MusicTrack>.of(tracks);
+    : _tracks = List<MusicTrack>.of(tracks) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    _playlists.add(
+      MusicPlaylist(
+        id: MusicLibraryStore.favoritesPlaylistId,
+        name: '',
+        trackIds: const <String>[],
+        createdAt: now,
+        updatedAt: now,
+        builtIn: true,
+      ),
+    );
+  }
 
   final List<MusicTrack> _tracks;
+  final List<MusicPlaylist> _playlists = <MusicPlaylist>[];
+  int _playlistSeq = 0;
   final List<List<MusicImportSource>> batches = <List<MusicImportSource>>[];
   MusicImportResult nextResult = const MusicImportResult(
     imported: 1,
@@ -97,6 +112,14 @@ class _FakeStore extends MusicLibraryStore {
   void Function(String name, int copiedBytes, int totalBytes)?
   lastOnFileProgress;
   int removeCalls = 0;
+
+  final List<String> createPlaylistCalls = <String>[];
+  final List<({String id, List<String> trackIds})> addTracksCalls =
+      <({String id, List<String> trackIds})>[];
+  final List<String> toggleFavoriteCalls = <String>[];
+  Object? createPlaylistError;
+  Object? addTracksError;
+  Object? toggleFavoriteError;
 
   @override
   bool get isReady => true;
@@ -122,6 +145,246 @@ class _FakeStore extends MusicLibraryStore {
     return null;
   }
 
+  MusicPlaylist? _findPlaylist(String id) {
+    for (final playlist in _playlists) {
+      if (playlist.id == id) return playlist;
+    }
+    return null;
+  }
+
+  @override
+  List<MusicPlaylist> playlists() {
+    final rows = List<MusicPlaylist>.of(_playlists);
+    rows.sort((a, b) {
+      final aFav = a.id == MusicLibraryStore.favoritesPlaylistId;
+      final bFav = b.id == MusicLibraryStore.favoritesPlaylistId;
+      if (aFav != bFav) return aFav ? -1 : 1;
+      final byCreated = a.createdAt.compareTo(b.createdAt);
+      return byCreated != 0 ? byCreated : a.id.compareTo(b.id);
+    });
+    return List<MusicPlaylist>.unmodifiable(rows);
+  }
+
+  @override
+  MusicPlaylist? playlistById(String id) {
+    final existing = _findPlaylist(id);
+    if (existing != null) return existing;
+    if (id != MusicLibraryStore.favoritesPlaylistId) return null;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    return MusicPlaylist(
+      id: MusicLibraryStore.favoritesPlaylistId,
+      name: '',
+      trackIds: const <String>[],
+      createdAt: now,
+      updatedAt: now,
+      builtIn: true,
+    );
+  }
+
+  @override
+  bool isFavorite(String trackId) =>
+      _findPlaylist(
+        MusicLibraryStore.favoritesPlaylistId,
+      )?.trackIds.contains(trackId) ??
+      false;
+
+  @override
+  Future<MusicPlaylist> createPlaylist(String name) async {
+    createPlaylistCalls.add(name);
+    final error = createPlaylistError;
+    if (error != null) throw error;
+    final trimmed = name.trim();
+    if (trimmed.isEmpty || trimmed.characters.length > 40) {
+      throw ArgumentError.value(name, 'name', '歌单名称须为 1–40 个字符');
+    }
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final id = 'pl_${now}_${_playlistSeq++}';
+    final playlist = MusicPlaylist(
+      id: id,
+      name: trimmed,
+      trackIds: const <String>[],
+      createdAt: now,
+      updatedAt: now,
+    );
+    _playlists.add(playlist);
+    changes.value++;
+    return playlist;
+  }
+
+  @override
+  Future<void> renamePlaylist(String id, String name) async {
+    if (id == MusicLibraryStore.favoritesPlaylistId) {
+      throw ArgumentError.value(id, 'id', '内置收藏不可重命名');
+    }
+    final trimmed = name.trim();
+    if (trimmed.isEmpty || trimmed.characters.length > 40) {
+      throw ArgumentError.value(name, 'name', '歌单名称须为 1–40 个字符');
+    }
+    final index = _playlists.indexWhere((playlist) => playlist.id == id);
+    if (index < 0) throw StateError('歌单不存在');
+    final playlist = _playlists[index];
+    _playlists[index] = MusicPlaylist(
+      id: playlist.id,
+      name: trimmed,
+      trackIds: List<String>.of(playlist.trackIds),
+      createdAt: playlist.createdAt,
+      updatedAt: DateTime.now().millisecondsSinceEpoch,
+      builtIn: playlist.builtIn,
+    );
+    changes.value++;
+  }
+
+  @override
+  Future<void> deletePlaylist(String id) async {
+    if (id == MusicLibraryStore.favoritesPlaylistId) {
+      throw ArgumentError.value(id, 'id', '内置收藏不可删除');
+    }
+    final index = _playlists.indexWhere((playlist) => playlist.id == id);
+    if (index < 0) return;
+    _playlists.removeAt(index);
+    changes.value++;
+  }
+
+  @override
+  Future<MusicPlaylist> addTracksToPlaylist(
+    String id,
+    Iterable<String> trackIds,
+  ) async {
+    addTracksCalls.add((id: id, trackIds: List<String>.of(trackIds)));
+    final error = addTracksError;
+    if (error != null) throw error;
+    final index = _playlists.indexWhere((playlist) => playlist.id == id);
+    if (index < 0) throw StateError('歌单不存在');
+    final playlist = _playlists[index];
+    final existing = playlist.trackIds.toSet();
+    final additions = <String>[];
+    for (final raw in trackIds) {
+      if (raw.isEmpty || existing.contains(raw)) continue;
+      if (trackById(raw) == null) continue;
+      existing.add(raw);
+      additions.add(raw);
+    }
+    if (additions.isEmpty) return playlist;
+    final updated = MusicPlaylist(
+      id: playlist.id,
+      name: playlist.name,
+      trackIds: <String>[...playlist.trackIds, ...additions],
+      createdAt: playlist.createdAt,
+      updatedAt: DateTime.now().millisecondsSinceEpoch,
+      builtIn: playlist.builtIn,
+    );
+    _playlists[index] = updated;
+    changes.value++;
+    return updated;
+  }
+
+  @override
+  Future<MusicPlaylist> removeTrackFromPlaylist(
+    String id,
+    String trackId,
+  ) async {
+    final index = _playlists.indexWhere((playlist) => playlist.id == id);
+    if (index < 0) throw StateError('歌单不存在');
+    final playlist = _playlists[index];
+    if (!playlist.trackIds.contains(trackId)) return playlist;
+    final updated = MusicPlaylist(
+      id: playlist.id,
+      name: playlist.name,
+      trackIds: <String>[
+        for (final item in playlist.trackIds)
+          if (item != trackId) item,
+      ],
+      createdAt: playlist.createdAt,
+      updatedAt: DateTime.now().millisecondsSinceEpoch,
+      builtIn: playlist.builtIn,
+    );
+    _playlists[index] = updated;
+    changes.value++;
+    return updated;
+  }
+
+  @override
+  Future<MusicPlaylist> reorderPlaylist(
+    String id,
+    int oldIndex,
+    int newIndex,
+  ) async {
+    final index = _playlists.indexWhere((playlist) => playlist.id == id);
+    if (index < 0) throw StateError('歌单不存在');
+    final playlist = _playlists[index];
+    final length = playlist.trackIds.length;
+    if (length < 2) return playlist;
+    final oldI = oldIndex.clamp(0, length - 1);
+    var newI = newIndex.clamp(0, length);
+    if (newI > oldI) newI -= 1;
+    newI = newI.clamp(0, length - 1);
+    final list = List<String>.of(playlist.trackIds);
+    final item = list.removeAt(oldI);
+    list.insert(newI, item);
+    if (listEquals(list, playlist.trackIds)) return playlist;
+    final updated = MusicPlaylist(
+      id: playlist.id,
+      name: playlist.name,
+      trackIds: list,
+      createdAt: playlist.createdAt,
+      updatedAt: DateTime.now().millisecondsSinceEpoch,
+      builtIn: playlist.builtIn,
+    );
+    _playlists[index] = updated;
+    changes.value++;
+    return updated;
+  }
+
+  @override
+  Future<bool> toggleFavorite(String trackId) async {
+    toggleFavoriteCalls.add(trackId);
+    final error = toggleFavoriteError;
+    if (error != null) throw error;
+    if (trackById(trackId) == null) return false;
+    var index = _playlists.indexWhere(
+      (playlist) => playlist.id == MusicLibraryStore.favoritesPlaylistId,
+    );
+    if (index < 0) {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      _playlists.insert(
+        0,
+        MusicPlaylist(
+          id: MusicLibraryStore.favoritesPlaylistId,
+          name: '',
+          trackIds: const <String>[],
+          createdAt: now,
+          updatedAt: now,
+          builtIn: true,
+        ),
+      );
+      index = 0;
+    }
+    final favorites = _playlists[index];
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final bool nowFavorite;
+    final List<String> nextIds;
+    if (favorites.trackIds.contains(trackId)) {
+      nextIds = <String>[
+        for (final item in favorites.trackIds)
+          if (item != trackId) item,
+      ];
+      nowFavorite = false;
+    } else {
+      nextIds = <String>[...favorites.trackIds, trackId];
+      nowFavorite = true;
+    }
+    _playlists[index] = MusicPlaylist(
+      id: favorites.id,
+      name: '',
+      trackIds: nextIds,
+      createdAt: favorites.createdAt,
+      updatedAt: now,
+      builtIn: true,
+    );
+    changes.value++;
+    return nowFavorite;
+  }
+
   @override
   Future<MusicImportResult> importSources(
     List<MusicImportSource> sources, {
@@ -142,6 +405,21 @@ class _FakeStore extends MusicLibraryStore {
   Future<void> remove(MusicTrack track) async {
     removeCalls++;
     _tracks.removeWhere((item) => item.id == track.id);
+    for (var i = 0; i < _playlists.length; i++) {
+      final playlist = _playlists[i];
+      if (!playlist.trackIds.contains(track.id)) continue;
+      _playlists[i] = MusicPlaylist(
+        id: playlist.id,
+        name: playlist.name,
+        trackIds: <String>[
+          for (final item in playlist.trackIds)
+            if (item != track.id) item,
+        ],
+        createdAt: playlist.createdAt,
+        updatedAt: DateTime.now().millisecondsSinceEpoch,
+        builtIn: playlist.builtIn,
+      );
+    }
     changes.value++;
   }
 }
@@ -345,6 +623,7 @@ void main() {
     MusicLibraryStore? customStore,
     _FakePicker? customPicker,
     MusicLyricsStore? lyricsStore,
+    double textScale = 1.0,
   }) async {
     final page = MusicLibraryPage(
       picker: customPicker ?? picker,
@@ -352,8 +631,18 @@ void main() {
       player: player ?? MusicPlayer.forTesting(),
       lyricsStore: lyricsStore,
     );
+    final home = textScale == 1.0
+        ? page
+        : Builder(
+            builder: (context) => MediaQuery(
+              data: MediaQuery.of(
+                context,
+              ).copyWith(textScaler: TextScaler.linear(textScale)),
+              child: page,
+            ),
+          );
     addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
-    await tester.pumpWidget(_app(page));
+    await tester.pumpWidget(_app(home));
     await tester.pumpAndSettle();
   }
 
@@ -1462,5 +1751,727 @@ void main() {
       if (cleanupError != null) throw cleanupError!;
       expect(cleaned, isTrue, reason: 'sidecar test cleanup did not finish');
     }
+  });
+
+  group('歌单与收藏（曲库页契约 §3）', () {
+    MusicTrack makeTrack(String id, {String? title, int addedAt = 0}) {
+      final file = audioFile('$id.mp3');
+      return trackFromMap(
+        trackMap(
+          id: id,
+          title: title ?? '歌曲 $id',
+          artist: '歌手',
+          album: '专辑',
+          filePath: file.path,
+          addedAt: addedAt,
+          durationMs: 60000,
+        ),
+      );
+    }
+
+    Future<void> clearSnackBars(WidgetTester tester) async {
+      ScaffoldMessenger.of(
+        tester.element(find.byType(MusicLibraryPage)),
+      ).removeCurrentSnackBar();
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('分段切换显示歌单 tab：收藏第一、新建入口与空提示', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      store = _FakeStore(tracks: [makeTrack('seg1', title: '分段曲', addedAt: 1)]);
+      await mountPage(tester);
+
+      expect(find.byKey(const ValueKey('music-section-songs')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('music-section-playlists')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('music-track-seg1')), findsOneWidget);
+      expect(find.byKey(const ValueKey('music-playlist-create')), findsNothing);
+
+      await tester.tap(find.byKey(const ValueKey('music-section-playlists')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('music-track-seg1')), findsNothing);
+      final createEntry = find.byKey(const ValueKey('music-playlist-create'));
+      expect(createEntry, findsOneWidget);
+      expect(
+        find.descendant(of: createEntry, matching: find.text('新建歌单')),
+        findsOneWidget,
+      );
+      final favorites = find.byKey(const ValueKey('music-playlist-favorites'));
+      expect(favorites, findsOneWidget);
+      expect(
+        find.descendant(of: favorites, matching: find.text('我的收藏')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: favorites, matching: find.text('0 首')),
+        findsOneWidget,
+      );
+      final hint = find.byKey(const ValueKey('music-playlist-empty-hint'));
+      expect(hint, findsOneWidget);
+      expect(tester.widget<Text>(hint).data, '还没有歌单，新建一个来整理你的音乐吧');
+
+      final createY = tester.getTopLeft(createEntry).dy;
+      final favoritesY = tester.getTopLeft(favorites).dy;
+      final hintY = tester.getTopLeft(hint).dy;
+      expect(createY, lessThan(favoritesY));
+      expect(favoritesY, lessThan(hintY));
+
+      await tester.tap(find.byKey(const ValueKey('music-section-songs')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('music-track-seg1')), findsOneWidget);
+      expect(find.byKey(const ValueKey('music-playlist-create')), findsNothing);
+      expect(tester.takeException(), isNull);
+      await unmountPage(tester);
+    });
+
+    testWidgets('新建歌单弹窗：空名禁用、确认创建并显示、取消不创建、失败提示', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      store = _FakeStore();
+      await mountPage(tester);
+      await tester.tap(find.byKey(const ValueKey('music-section-playlists')));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('music-playlist-create')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('music-playlist-create-dialog')),
+        findsOneWidget,
+      );
+      final field = find.byKey(const ValueKey('music-playlist-name-field'));
+      final confirm = find.byKey(
+        const ValueKey('music-playlist-create-confirm'),
+      );
+      expect(field, findsOneWidget);
+      expect(tester.widget<TextButton>(confirm).onPressed, isNull);
+
+      await tester.enterText(field, '   ');
+      await tester.pump();
+      expect(tester.widget<TextButton>(confirm).onPressed, isNull);
+
+      await tester.enterText(field, '  我的跑步  ');
+      await tester.pump();
+      expect(tester.widget<TextButton>(confirm).onPressed, isNotNull);
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('music-playlist-create-dialog')),
+        findsNothing,
+      );
+      expect(store.createPlaylistCalls, ['我的跑步']);
+      final names = store.playlists().map((p) => p.name).toList();
+      expect(names, ['', '我的跑步']);
+      final created = store.playlists().last;
+      expect(created.builtIn, isFalse);
+      expect(
+        find.byKey(ValueKey('music-playlist-${created.id}')),
+        findsOneWidget,
+      );
+      expect(find.text('我的跑步'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('music-playlist-empty-hint')),
+        findsNothing,
+      );
+      // 收藏固定在用户歌单之前。
+      final favoritesY = tester
+          .getTopLeft(find.byKey(const ValueKey('music-playlist-favorites')))
+          .dy;
+      final createdY = tester
+          .getTopLeft(find.byKey(ValueKey('music-playlist-${created.id}')))
+          .dy;
+      expect(favoritesY, lessThan(createdY));
+
+      // 取消不创建。
+      await tester.tap(find.byKey(const ValueKey('music-playlist-create')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('music-playlist-name-field')),
+        '不创建的歌单',
+      );
+      await tester.pump();
+      await tester.tap(find.widgetWithText(TextButton, '取消'));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('music-playlist-create-dialog')),
+        findsNothing,
+      );
+      expect(store.createPlaylistCalls, ['我的跑步']);
+      expect(store.playlists(), hasLength(2));
+      expect(find.text('不创建的歌单'), findsNothing);
+
+      // 创建失败 → 提示操作失败，弹窗关闭且不新增歌单。
+      store.createPlaylistError = StateError('storage gone');
+      await tester.tap(find.byKey(const ValueKey('music-playlist-create')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('music-playlist-name-field')),
+        '失败歌单',
+      );
+      await tester.pump();
+      await tester.tap(
+        find.byKey(const ValueKey('music-playlist-create-confirm')),
+      );
+      await tester.pumpAndSettle();
+      expect(store.playlists(), hasLength(2));
+      expect(find.textContaining('操作失败：'), findsOneWidget);
+      expect(find.textContaining('storage gone'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await unmountPage(tester);
+    });
+
+    testWidgets('歌曲行心形按钮切换图标、提示与收藏状态，失败时提示', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      store = _FakeStore(tracks: [makeTrack('fav1', title: '收藏曲', addedAt: 1)]);
+      await mountPage(tester);
+      final context = tester.element(find.byType(MusicLibraryPage));
+      final palette = HomePalette.of(context);
+
+      final button = find.byKey(const ValueKey('music-favorite-fav1'));
+      expect(button, findsOneWidget);
+      expect(tester.widget<IconButton>(button).tooltip, '收藏');
+      Icon icon() => tester.widget<Icon>(
+        find.descendant(of: button, matching: find.byType(Icon)),
+      );
+      expect(icon().icon, Icons.favorite_border);
+      expect(icon().color, palette.muted);
+      expect(store.isFavorite('fav1'), isFalse);
+
+      final changesBefore = store.changes.value;
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(store.isFavorite('fav1'), isTrue);
+      expect(store.toggleFavoriteCalls, ['fav1']);
+      expect(store.changes.value, changesBefore + 1);
+      expect(tester.widget<IconButton>(button).tooltip, '取消收藏');
+      expect(icon().icon, Icons.favorite);
+      expect(icon().color, palette.accentFill);
+
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(store.isFavorite('fav1'), isFalse);
+      expect(tester.widget<IconButton>(button).tooltip, '收藏');
+      expect(icon().icon, Icons.favorite_border);
+      expect(icon().color, palette.muted);
+
+      store.toggleFavoriteError = StateError('write locked');
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(store.isFavorite('fav1'), isFalse);
+      expect(find.textContaining('操作失败：'), findsOneWidget);
+      expect(find.textContaining('write locked'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await unmountPage(tester);
+    });
+
+    testWidgets('长按歌曲打开加入歌单面板：加入、重复加入与失败提示', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      store = _FakeStore(
+        tracks: [
+          makeTrack('lp1', title: '第一首', addedAt: 1),
+          makeTrack('lp2', title: '第二首', addedAt: 2),
+        ],
+      );
+      final commute = await store.createPlaylist('通勤');
+      await store.addTracksToPlaylist(commute.id, ['lp1']);
+      await mountPage(tester);
+
+      await tester.longPress(find.byKey(const ValueKey('music-track-lp2')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('music-add-to-playlist-sheet')),
+        findsOneWidget,
+      );
+      expect(find.text('加入歌单'), findsOneWidget);
+      expect(find.text('第二首'), findsWidgets);
+
+      final favoritesTile = find.byKey(
+        const ValueKey('music-add-to-playlist-favorites'),
+      );
+      expect(favoritesTile, findsOneWidget);
+      expect(
+        find.descendant(of: favoritesTile, matching: find.text('我的收藏')),
+        findsOneWidget,
+      );
+      final commuteTile = find.byKey(
+        ValueKey('music-add-to-playlist-${commute.id}'),
+      );
+      expect(commuteTile, findsOneWidget);
+      expect(
+        find.descendant(of: commuteTile, matching: find.text('通勤')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: commuteTile, matching: find.text('1 首')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: commuteTile,
+          matching: find.byIcon(LucideIcons.check),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('music-add-to-playlist-create')),
+        findsOneWidget,
+      );
+
+      await tester.tap(commuteTile);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('music-add-to-playlist-sheet')),
+        findsNothing,
+      );
+      expect(store.addTracksCalls.last.id, commute.id);
+      expect(store.addTracksCalls.last.trackIds, ['lp2']);
+      expect(store.playlistById(commute.id)!.trackIds, ['lp1', 'lp2']);
+      expect(find.text('已加入 1 首'), findsOneWidget);
+
+      // 已加入的曲目再次加入：不重复写入并提示已在歌单中。
+      await clearSnackBars(tester);
+      final changesBefore = store.changes.value;
+      await tester.longPress(find.byKey(const ValueKey('music-track-lp2')));
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: commuteTile,
+          matching: find.byIcon(LucideIcons.check),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: commuteTile, matching: find.text('2 首')),
+        findsOneWidget,
+      );
+      await tester.tap(commuteTile);
+      await tester.pumpAndSettle();
+      expect(store.playlistById(commute.id)!.trackIds, ['lp1', 'lp2']);
+      expect(store.changes.value, changesBefore);
+      expect(find.text('已在歌单中'), findsOneWidget);
+
+      // 调用失败（如收藏夹写入异常）→ SnackBar 提示操作失败。
+      await clearSnackBars(tester);
+      store.addTracksError = StateError('io failed');
+      await tester.longPress(find.byKey(const ValueKey('music-track-lp2')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('music-add-to-playlist-favorites')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('music-add-to-playlist-sheet')),
+        findsNothing,
+      );
+      expect(store.isFavorite('lp2'), isFalse);
+      expect(find.textContaining('操作失败：'), findsOneWidget);
+      expect(find.textContaining('io failed'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await unmountPage(tester);
+    });
+
+    testWidgets('长按歌曲 → 面板新建歌单：创建后自动把该曲加入并提示', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      store = _FakeStore(
+        tracks: [makeTrack('new1', title: '待加入曲', addedAt: 1)],
+      );
+      await mountPage(tester);
+
+      await tester.longPress(find.byKey(const ValueKey('music-track-new1')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('music-add-to-playlist-sheet')),
+        findsOneWidget,
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('music-add-to-playlist-create')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('music-add-to-playlist-sheet')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('music-playlist-create-dialog')),
+        findsOneWidget,
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('music-playlist-name-field')),
+        '夜间',
+      );
+      await tester.pump();
+      await tester.tap(
+        find.byKey(const ValueKey('music-playlist-create-confirm')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('music-playlist-create-dialog')),
+        findsNothing,
+      );
+      expect(store.createPlaylistCalls, ['夜间']);
+      final created = store.playlists().last;
+      expect(created.name, '夜间');
+      expect(created.trackIds, ['new1']);
+      expect(store.addTracksCalls.last.id, created.id);
+      expect(store.addTracksCalls.last.trackIds, ['new1']);
+      expect(find.text('已加入 1 首'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await unmountPage(tester);
+    });
+
+    testWidgets('点歌单行 push MusicPlaylistPage 并传递依赖与歌单 id', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final player = MusicPlayer.forTesting();
+      final track = makeTrack('pl1', title: '歌单曲', addedAt: 1);
+      store = _FakeStore(tracks: [track]);
+      final playlist = await store.createPlaylist('我的歌单');
+      await store.addTracksToPlaylist(playlist.id, [track.id]);
+      await mountPage(tester, player: player);
+      await tester.tap(find.byKey(const ValueKey('music-section-playlists')));
+      await tester.pumpAndSettle();
+
+      final row = find.byKey(ValueKey('music-playlist-${playlist.id}'));
+      expect(row, findsOneWidget);
+      expect(
+        find.descendant(of: row, matching: find.text('1 首')),
+        findsOneWidget,
+      );
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+
+      expect(find.byType(MusicPlaylistPage), findsOneWidget);
+      var pushed = tester.widget<MusicPlaylistPage>(
+        find.byType(MusicPlaylistPage),
+      );
+      expect(pushed.playlistId, playlist.id);
+      expect(pushed.store, same(store));
+      expect(pushed.player, same(player));
+      expect(pushed.embeddedInShell, isFalse);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.byType(MusicPlaylistPage), findsNothing);
+      expect(find.byType(MusicLibraryPage), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('music-playlist-empty-hint')),
+        findsNothing,
+      );
+
+      await tester.tap(find.byKey(const ValueKey('music-playlist-favorites')));
+      await tester.pumpAndSettle();
+      expect(find.byType(MusicPlaylistPage), findsOneWidget);
+      pushed = tester.widget<MusicPlaylistPage>(find.byType(MusicPlaylistPage));
+      expect(pushed.playlistId, MusicLibraryStore.favoritesPlaylistId);
+      expect(pushed.store, same(store));
+      expect(pushed.player, same(player));
+      expect(tester.takeException(), isNull);
+      await unmountPage(tester);
+    });
+
+    testWidgets('320dp 窄屏歌曲行含心形与删除按钮不溢出', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(320, 640));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      store = _FakeStore(
+        tracks: [
+          makeTrack('narrow1', title: '很长的歌曲标题' * 6, addedAt: 1),
+          makeTrack('narrow2', title: '窄屏歌曲', addedAt: 2),
+        ],
+      );
+      await mountPage(tester);
+      expect(tester.takeException(), isNull);
+
+      for (final id in ['narrow1', 'narrow2']) {
+        expect(find.byKey(ValueKey('music-favorite-$id')), findsOneWidget);
+        expect(find.byKey(ValueKey('music-delete-$id')), findsOneWidget);
+      }
+      expect(find.byKey(const ValueKey('music-section-songs')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('music-section-playlists')),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byKey(const ValueKey('music-favorite-narrow2')));
+      await tester.pumpAndSettle();
+      expect(store.isFavorite('narrow2'), isTrue);
+      expect(tester.takeException(), isNull);
+      await unmountPage(tester);
+    });
+
+    testWidgets('加入歌单面板实时反映 store 变化；已删除歌单点击失败不崩溃', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      store = _FakeStore(
+        tracks: [
+          makeTrack('live1', title: '实时曲', addedAt: 1),
+          makeTrack('live2', title: '另一曲', addedAt: 2),
+        ],
+      );
+      final commute = await store.createPlaylist('通勤');
+      await mountPage(tester);
+
+      await tester.longPress(find.byKey(const ValueKey('music-track-live1')));
+      await tester.pumpAndSettle();
+      final commuteTile = find.byKey(
+        ValueKey('music-add-to-playlist-${commute.id}'),
+      );
+      expect(commuteTile, findsOneWidget);
+      expect(
+        find.descendant(of: commuteTile, matching: find.text('0 首')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: commuteTile,
+          matching: find.byIcon(LucideIcons.check),
+        ),
+        findsNothing,
+      );
+
+      // 外部写入歌单：打开中的面板计数随 changes 刷新。
+      await store.addTracksToPlaylist(commute.id, ['live2']);
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(of: commuteTile, matching: find.text('1 首')),
+        findsOneWidget,
+      );
+
+      // 外部新增歌单后出现在打开中的面板里，删除后消失。
+      final external = await store.createPlaylist('外部新增');
+      await tester.pumpAndSettle();
+      final externalTile = find.byKey(
+        ValueKey('music-add-to-playlist-${external.id}'),
+      );
+      expect(externalTile, findsOneWidget);
+      expect(
+        find.descendant(of: externalTile, matching: find.text('外部新增')),
+        findsOneWidget,
+      );
+      await store.deletePlaylist(external.id);
+      await tester.pumpAndSettle();
+      expect(externalTile, findsNothing);
+
+      // 面板仍展示旧行时外部删除歌单：点击旧行先 pop 再提示歌单不存在。
+      final addCallsBefore = store.addTracksCalls.length;
+      unawaited(store.deletePlaylist(commute.id));
+      await tester.tap(commuteTile);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('music-add-to-playlist-sheet')),
+        findsNothing,
+      );
+      expect(store.addTracksCalls.length, addCallsBefore);
+      expect(find.textContaining('操作失败：'), findsOneWidget);
+      expect(find.textContaining('歌单不存在'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await unmountPage(tester);
+    });
+
+    testWidgets('歌单名按 grapheme 计长：40 个 🎵 创建成功、41 个被 maxLength 限制', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      store = _FakeStore();
+      await mountPage(tester);
+      await tester.tap(find.byKey(const ValueKey('music-section-playlists')));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('music-playlist-create')));
+      await tester.pumpAndSettle();
+      final field = find.byKey(const ValueKey('music-playlist-name-field'));
+      final confirm = find.byKey(
+        const ValueKey('music-playlist-create-confirm'),
+      );
+      final forty = '🎵' * 40;
+      await tester.enterText(field, forty);
+      await tester.pump();
+      expect(tester.widget<TextField>(field).controller?.text, forty);
+      expect(tester.widget<TextButton>(confirm).onPressed, isNotNull);
+
+      // 键盘完成键提交等价于点击确认。
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('music-playlist-create-dialog')),
+        findsNothing,
+      );
+      expect(store.createPlaylistCalls, [forty]);
+      final created = store.playlists().last;
+      expect(created.name, forty);
+      expect(created.name.characters.length, 40);
+      expect(find.text(forty), findsOneWidget);
+
+      // 41 个 emoji 被 TextField maxLength（grapheme）截断到 40。
+      await tester.tap(find.byKey(const ValueKey('music-playlist-create')));
+      await tester.pumpAndSettle();
+      await tester.enterText(field, '🎵' * 41);
+      await tester.pump();
+      final text = tester.widget<TextField>(field).controller!.text;
+      expect(text.characters.length, 40);
+      expect(text, forty);
+      await tester.tap(find.widgetWithText(TextButton, '取消'));
+      await tester.pumpAndSettle();
+      expect(store.createPlaylistCalls, [forty]);
+
+      // fake 与 store 同口径：超过 40 个 grapheme 直接拒绝。
+      await expectLater(
+        store.createPlaylist('🎵' * 41),
+        throwsA(isA<ArgumentError>()),
+      );
+      expect(store.playlists(), hasLength(2));
+      expect(tester.takeException(), isNull);
+      await unmountPage(tester);
+    });
+
+    testWidgets('320dp + 3.0 大字号下分段栏、歌曲行与歌单 tab 不溢出', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(320, 640));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      store = _FakeStore(
+        tracks: [makeTrack('big1', title: '字号很大的歌名' * 3, addedAt: 1)],
+      );
+      await mountPage(tester, textScale: 3.0);
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const ValueKey('music-section-songs')), findsOneWidget);
+      expect(find.byKey(const ValueKey('music-favorite-big1')), findsOneWidget);
+      expect(find.byKey(const ValueKey('music-delete-big1')), findsOneWidget);
+
+      final playlistsChip = find.byKey(
+        const ValueKey('music-section-playlists'),
+      );
+      await tester.ensureVisible(playlistsChip);
+      await tester.pumpAndSettle();
+      await tester.tap(playlistsChip);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(
+        find.byKey(const ValueKey('music-playlist-create')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('music-playlist-favorites')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('music-playlist-empty-hint')),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byKey(const ValueKey('music-playlist-create')));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(
+        find.byKey(const ValueKey('music-playlist-create-dialog')),
+        findsOneWidget,
+      );
+      await tester.tap(find.widgetWithText(TextButton, '取消'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      await unmountPage(tester);
+    });
+
+    testWidgets('墨水屏下分段、歌单 tab、加入面板与新建弹窗无异常且仅黑白', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      einkModeNotifier.value = true;
+      addTearDown(() => einkModeNotifier.value = false);
+      store = _FakeStore(tracks: [makeTrack('e1', title: '墨水曲', addedAt: 1)]);
+      await mountPage(tester);
+      final palette = HomePalette.of(
+        tester.element(find.byType(MusicLibraryPage)),
+      );
+      expect(palette.eink, isTrue);
+      expect(palette.canvas, Colors.white);
+      expect(palette.surface, Colors.white);
+      expect(palette.ink, Colors.black);
+      expect(palette.muted, Colors.black);
+      expect(palette.accentFill, Colors.black);
+      expect(palette.onAccent, Colors.white);
+
+      final songsChip = tester.widget<ChoiceChip>(
+        find.byKey(const ValueKey('music-section-songs')),
+      );
+      expect(songsChip.selectedColor, Colors.black);
+      expect(songsChip.backgroundColor, Colors.white);
+      expect(songsChip.labelStyle?.color, Colors.white);
+      final playlistsChip = tester.widget<ChoiceChip>(
+        find.byKey(const ValueKey('music-section-playlists')),
+      );
+      expect(playlistsChip.selectedColor, Colors.black);
+      expect(playlistsChip.labelStyle?.color, Colors.black);
+
+      final favoriteIcon = tester.widget<Icon>(
+        find.descendant(
+          of: find.byKey(const ValueKey('music-favorite-e1')),
+          matching: find.byType(Icon),
+        ),
+      );
+      expect(favoriteIcon.color, Colors.black);
+
+      // 加入歌单面板：白底、黑白图标，点空白处关闭。
+      await tester.longPress(find.byKey(const ValueKey('music-track-e1')));
+      await tester.pumpAndSettle();
+      final sheet = tester.widget<Material>(
+        find.byKey(const ValueKey('music-add-to-playlist-sheet')),
+      );
+      expect(sheet.color, Colors.white);
+      final sheetFavIcon = tester.widget<Icon>(
+        find.descendant(
+          of: find.byKey(const ValueKey('music-add-to-playlist-favorites')),
+          matching: find.byIcon(Icons.favorite),
+        ),
+      );
+      expect(sheetFavIcon.color, Colors.black);
+      await tester.tapAt(const Offset(195, 20));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('music-add-to-playlist-sheet')),
+        findsNothing,
+      );
+
+      // 歌单 tab：收藏图标、计数与空提示均为黑白。
+      await tester.tap(find.byKey(const ValueKey('music-section-playlists')));
+      await tester.pumpAndSettle();
+      final favoritesTile = find.byKey(
+        const ValueKey('music-playlist-favorites'),
+      );
+      expect(favoritesTile, findsOneWidget);
+      final favoritesIcon = tester.widget<Icon>(
+        find.descendant(
+          of: favoritesTile,
+          matching: find.byIcon(Icons.favorite),
+        ),
+      );
+      expect(favoritesIcon.color, Colors.black);
+      final hint = tester.widget<Text>(
+        find.byKey(const ValueKey('music-playlist-empty-hint')),
+      );
+      expect(hint.style?.color, Colors.black);
+
+      // 新建歌单弹窗无异常。
+      await tester.tap(find.byKey(const ValueKey('music-playlist-create')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('music-playlist-create-dialog')),
+        findsOneWidget,
+      );
+      await tester.tap(find.widgetWithText(TextButton, '取消'));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('music-playlist-create-dialog')),
+        findsNothing,
+      );
+      expect(tester.takeException(), isNull);
+      await unmountPage(tester);
+    });
   });
 }
