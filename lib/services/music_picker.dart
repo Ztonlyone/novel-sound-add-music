@@ -11,6 +11,9 @@ const String _musicLibraryChannel = 'fqapp/music_library';
 const String _musicImportProgressChannel =
     'fqapp/music_library/import_progress';
 
+/// UTF-8 byte ceiling shared with `LrcParser.maxFileBytes`.
+const int _maxLyricsBytes = 512 * 1024;
+
 /// One audio file copied by the platform picker into an app-private staging
 /// path, ready to be handed to `MusicLibraryStore.importSources`.
 @immutable
@@ -41,6 +44,15 @@ class MusicRejectedFile {
 
   /// One of `unsupported`, `too_large`, `storage`, `read_failed`.
   final String reason;
+}
+
+/// A picked lyrics text file (raw bytes, at most 512 KiB).
+@immutable
+class MusicLyricsPick {
+  const MusicLyricsPick({required this.name, required this.bytes});
+
+  final String name;
+  final Uint8List bytes;
 }
 
 /// Result of one [MusicPicker.pickAudio] call.
@@ -94,6 +106,12 @@ abstract class MusicPicker {
   /// Picks audio files. Returns an outcome with `cancelled: true` when the
   /// user dismisses the chooser.
   Future<MusicPickOutcome> pickAudio({String? chooserTitle});
+
+  /// Picks one lyrics text file (.lrc/.txt). Returns null when the user
+  /// cancels. Failures throw [PlatformException] with code
+  /// `LYRICS_TOO_LARGE` / `READ_FAILED` / `PICKER_BUSY` / `NO_ACTIVITY` /
+  /// `PICKER_UNAVAILABLE`.
+  Future<MusicLyricsPick?> pickLyrics({String? chooserTitle});
 
   /// Broadcast progress events emitted while the picker copies/stages files.
   Stream<MusicImportProgress> get progress;
@@ -351,6 +369,20 @@ class AndroidMusicPicker implements MusicPicker {
   }
 
   @override
+  Future<MusicLyricsPick?> pickLyrics({String? chooserTitle}) async {
+    final dynamic raw = await _method.invokeMethod<dynamic>(
+      'pickLyrics',
+      <String, dynamic>{'chooserTitle': chooserTitle},
+    );
+    if (raw is! Map) return null;
+    final rawName = raw['name'];
+    final name = rawName is String && rawName.trim().isNotEmpty
+        ? rawName
+        : 'lyrics.lrc';
+    return MusicLyricsPick(name: name, bytes: _asUint8List(raw['bytes']));
+  }
+
+  @override
   Future<void> cancelCurrent() async {
     final token = _activeToken;
     if (token == null) return;
@@ -461,6 +493,67 @@ class FileSelectorMusicPicker implements MusicPicker {
   }
 
   @override
+  Future<MusicLyricsPick?> pickLyrics({String? chooserTitle}) async {
+    final title = chooserTitle != null && chooserTitle.trim().isNotEmpty
+        ? chooserTitle
+        : null;
+    final picked = await _openLyricsFile(title);
+    if (picked == null) return null;
+    final name = picked.name.isNotEmpty ? picked.name : 'lyrics.lrc';
+    try {
+      final length = await picked.length();
+      if (length > _maxLyricsBytes) {
+        throw PlatformException(
+          code: 'LYRICS_TOO_LARGE',
+          message: '歌词文件超过 512 KiB 上限',
+        );
+      }
+      final bytes = await picked.readAsBytes();
+      if (bytes.length > _maxLyricsBytes) {
+        throw PlatformException(
+          code: 'LYRICS_TOO_LARGE',
+          message: '歌词文件超过 512 KiB 上限',
+        );
+      }
+      return MusicLyricsPick(name: name, bytes: bytes);
+    } on PlatformException catch (error) {
+      if (error.code == 'LYRICS_TOO_LARGE') rethrow;
+      throw PlatformException(
+        code: 'READ_FAILED',
+        message: error.message ?? error.toString(),
+      );
+    } catch (error) {
+      throw PlatformException(code: 'READ_FAILED', message: error.toString());
+    }
+  }
+
+  Future<XFile?> _openLyricsFile(String? title) async {
+    try {
+      return await openFile(
+        acceptedTypeGroups: <XTypeGroup>[
+          XTypeGroup(
+            label: title ?? 'Lyrics',
+            extensions: const <String>['lrc', 'txt'],
+            // file_selector_ios requires uniformTypeIdentifiers and throws
+            // ArgumentError without them.
+            uniformTypeIdentifiers: const <String>['public.plain-text'],
+          ),
+        ],
+        confirmButtonText: title,
+      );
+    } on PlatformException catch (error) {
+      // openFile failures share the READ_FAILED surface so callers only need
+      // to special-case LYRICS_TOO_LARGE.
+      throw PlatformException(
+        code: 'READ_FAILED',
+        message: error.message ?? error.toString(),
+      );
+    } catch (error) {
+      throw PlatformException(code: 'READ_FAILED', message: error.toString());
+    }
+  }
+
+  @override
   Future<void> cancelCurrent() async {}
 
   @override
@@ -473,4 +566,28 @@ int _asInt(Object? value, {int fallback = 0}) {
   if (value is num && value.isFinite) return value.toInt();
   if (value is String) return int.tryParse(value) ?? fallback;
   return fallback;
+}
+
+/// Normalizes a platform `bytes` payload into a fresh [Uint8List]. Accepts
+/// `Uint8List`, `ByteData` and plain byte lists; anything malformed yields an
+/// empty byte list.
+Uint8List _asUint8List(Object? value) {
+  if (value is Uint8List) return Uint8List.fromList(value);
+  if (value is ByteData) {
+    return Uint8List.fromList(
+      value.buffer.asUint8List(value.offsetInBytes, value.lengthInBytes),
+    );
+  }
+  if (value is List) {
+    final bytes = Uint8List(value.length);
+    for (var i = 0; i < value.length; i++) {
+      final entry = value[i];
+      if (entry is! int || entry < 0 || entry > 255) {
+        return Uint8List(0);
+      }
+      bytes[i] = entry;
+    }
+    return bytes;
+  }
+  return Uint8List(0);
 }

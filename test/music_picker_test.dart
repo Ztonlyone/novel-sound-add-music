@@ -1,9 +1,12 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+// ignore: depend_on_referenced_packages
+import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
 import 'package:path/path.dart' as p;
 
 import 'package:fqapp/services/music_formats.dart';
@@ -226,6 +229,11 @@ void main() {
       expect(outcome.files, isEmpty);
       expect(outcome.rejected, isEmpty);
       expect(outcome.cancelled, isFalse);
+
+      final bytes = Uint8List.fromList(<int>[1, 2, 3]);
+      final lyrics = MusicLyricsPick(name: 'a.lrc', bytes: bytes);
+      expect(lyrics.name, 'a.lrc');
+      expect(lyrics.bytes, same(bytes));
     });
   });
 
@@ -454,6 +462,288 @@ void main() {
         expect(outcome.cancelled, isFalse);
       },
     );
+  });
+
+  group('AndroidMusicPicker.pickLyrics', () {
+    test('parses name and Uint8List bytes with method and args', () async {
+      final calls = <MethodCall>[];
+      final expectedBytes = Uint8List.fromList(<int>[91, 116, 105, 58, 0, 255]);
+      messenger.setMockMethodCallHandler(_methodChannel, (call) async {
+        calls.add(call);
+        if (call.method == 'pickLyrics') {
+          return <String, Object?>{'name': '晴天.lrc', 'bytes': expectedBytes};
+        }
+        return null;
+      });
+
+      final pick = await AndroidMusicPicker().pickLyrics(chooserTitle: '导入歌词');
+
+      expect(calls, hasLength(1));
+      expect(calls.single.method, 'pickLyrics');
+      final args = calls.single.arguments as Map;
+      expect(args.keys, <String>['chooserTitle']);
+      expect(args['chooserTitle'], '导入歌词');
+      expect(eventChannelCalls, isEmpty);
+
+      expect(pick, isNotNull);
+      expect(pick!.name, '晴天.lrc');
+      expect(pick.bytes, isA<Uint8List>());
+      expect(pick.bytes, expectedBytes);
+    });
+
+    test('accepts plain integer lists as bytes', () async {
+      messenger.setMockMethodCallHandler(_methodChannel, (call) async {
+        return <String, Object?>{
+          'name': '副歌.txt',
+          'bytes': <int>[91, 48, 48, 58, 48, 48, 93],
+        };
+      });
+
+      final pick = await AndroidMusicPicker().pickLyrics();
+
+      expect(pick, isNotNull);
+      expect(pick!.name, '副歌.txt');
+      expect(pick.bytes, isA<Uint8List>());
+      expect(pick.bytes, <int>[91, 48, 48, 58, 48, 48, 93]);
+    });
+
+    test('omitted chooser title is sent as a null argument', () async {
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(_methodChannel, (call) async {
+        calls.add(call);
+        return <String, Object?>{'name': 'a.lrc', 'bytes': <int>[]};
+      });
+
+      final pick = await AndroidMusicPicker().pickLyrics();
+
+      expect(calls.single.method, 'pickLyrics');
+      final args = calls.single.arguments as Map;
+      expect(args.containsKey('chooserTitle'), isTrue);
+      expect(args['chooserTitle'], isNull);
+      expect(pick!.bytes, isEmpty);
+    });
+
+    test('defaults missing or blank names to lyrics.lrc', () async {
+      for (final payload in <Map<String, Object?>>[
+        <String, Object?>{
+          'bytes': <int>[1, 2],
+        },
+        <String, Object?>{
+          'name': null,
+          'bytes': <int>[1, 2],
+        },
+        <String, Object?>{
+          'name': '',
+          'bytes': <int>[1, 2],
+        },
+        <String, Object?>{
+          'name': '   ',
+          'bytes': <int>[1, 2],
+        },
+        <String, Object?>{
+          'name': 123,
+          'bytes': <int>[1, 2],
+        },
+      ]) {
+        messenger.setMockMethodCallHandler(
+          _methodChannel,
+          (call) async => payload,
+        );
+
+        final pick = await AndroidMusicPicker().pickLyrics();
+
+        expect(pick, isNotNull, reason: '$payload');
+        expect(pick!.name, 'lyrics.lrc', reason: '$payload');
+        expect(pick.bytes, <int>[1, 2], reason: '$payload');
+      }
+    });
+
+    test('missing or malformed bytes fall back to empty bytes', () async {
+      for (final rawBytes in <Object?>[
+        null,
+        'not-bytes',
+        42,
+        <Object?>['a', 'b'],
+        <Object?>[1, -1, 3],
+        <Object?>[1, 256],
+        <Object?>[1, null],
+        <String, Object?>{'0': 1},
+      ]) {
+        messenger.setMockMethodCallHandler(_methodChannel, (call) async {
+          return <String, Object?>{'name': 'x.lrc', 'bytes': rawBytes};
+        });
+
+        final pick = await AndroidMusicPicker().pickLyrics();
+
+        expect(pick, isNotNull, reason: '$rawBytes');
+        expect(pick!.name, 'x.lrc', reason: '$rawBytes');
+        expect(pick.bytes, isA<Uint8List>(), reason: '$rawBytes');
+        expect(pick.bytes, isEmpty, reason: '$rawBytes');
+      }
+    });
+
+    test('null result maps to a cancelled pick', () async {
+      messenger.setMockMethodCallHandler(_methodChannel, (call) async {
+        expect(call.method, 'pickLyrics');
+        return null;
+      });
+
+      final pick = await AndroidMusicPicker().pickLyrics();
+
+      expect(pick, isNull);
+    });
+
+    test('non-map channel results map to a cancelled pick', () async {
+      for (final result in <Object?>[
+        'not-a-map',
+        42,
+        true,
+        <Object?>[1, 2],
+      ]) {
+        messenger.setMockMethodCallHandler(
+          _methodChannel,
+          (call) async => result,
+        );
+
+        final pick = await AndroidMusicPicker().pickLyrics();
+
+        expect(pick, isNull, reason: '$result');
+      }
+    });
+
+    test('propagates PlatformException codes from the native picker', () async {
+      const codes = <String>[
+        'LYRICS_TOO_LARGE',
+        'READ_FAILED',
+        'PICKER_BUSY',
+        'NO_ACTIVITY',
+        'PICKER_UNAVAILABLE',
+      ];
+      for (final code in codes) {
+        messenger.setMockMethodCallHandler(_methodChannel, (call) async {
+          throw PlatformException(code: code, message: 'native failure');
+        });
+
+        Object? caught;
+        try {
+          await AndroidMusicPicker().pickLyrics();
+        } catch (error) {
+          caught = error;
+        }
+
+        expect(caught, isA<PlatformException>(), reason: code);
+        final exception = caught! as PlatformException;
+        expect(exception.code, code);
+        expect(exception.message, 'native failure');
+      }
+    });
+
+    test('pickLyrics does not disturb a pending pickAudio token', () async {
+      final calls = <MethodCall>[];
+      final pendingAudio = Completer<Object?>();
+      messenger.setMockMethodCallHandler(_methodChannel, (call) async {
+        calls.add(call);
+        if (call.method == 'pickAudio') return pendingAudio.future;
+        if (call.method == 'pickLyrics') {
+          return <String, Object?>{
+            'name': 'a.lrc',
+            'bytes': <int>[1],
+          };
+        }
+        return null;
+      });
+
+      final picker = AndroidMusicPicker();
+      final audioFuture = picker.pickAudio(chooserTitle: '导入音频');
+      await _waitFor(
+        () => calls.any((call) => call.method == 'pickAudio'),
+        reason: 'pickAudio should reach the method channel',
+      );
+      final audioToken =
+          (calls.firstWhere((call) => call.method == 'pickAudio').arguments
+              as Map)['token'];
+      expect(audioToken, isA<String>());
+      expect((audioToken as String), isNotEmpty);
+
+      // A lyrics pick resolves independently while the audio pick is pending.
+      final lyricsPick = await picker.pickLyrics(chooserTitle: '导入歌词');
+      expect(lyricsPick, isNotNull);
+      expect(lyricsPick!.name, 'a.lrc');
+      expect(lyricsPick.bytes, <int>[1]);
+
+      // cancelCurrent still targets the pending audio pick's token.
+      await picker.cancelCurrent();
+      final cancelCalls = calls
+          .where((call) => call.method == 'cancelImport')
+          .toList();
+      expect(cancelCalls, hasLength(1));
+      expect((cancelCalls.single.arguments as Map)['token'], audioToken);
+
+      pendingAudio.complete(<String, Object?>{
+        'files': <Object?>[],
+        'rejected': <Object?>[],
+        'cancelled': true,
+      });
+      final outcome = await audioFuture;
+      expect(outcome.cancelled, isTrue);
+    });
+
+    test('cancelCurrent stays a no-op after a lyrics-only pick', () async {
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(_methodChannel, (call) async {
+        calls.add(call);
+        if (call.method == 'pickLyrics') {
+          return <String, Object?>{
+            'name': 'a.lrc',
+            'bytes': <int>[1],
+          };
+        }
+        return null;
+      });
+
+      final picker = AndroidMusicPicker();
+      await picker.pickLyrics();
+      await picker.cancelCurrent();
+
+      expect(calls.map((call) => call.method), <String>['pickLyrics']);
+    });
+
+    test('parses a ByteData bytes payload from a raw channel', () async {
+      final raw = Uint8List.fromList(<int>[9, 1, 2, 250, 9]);
+      final view = ByteData.sublistView(raw, 1, 4);
+      final channel = _StubMethodChannel(
+        (call) async => <String, Object?>{'name': 'b.lrc', 'bytes': view},
+      );
+
+      final pick = await AndroidMusicPicker(
+        methodChannel: channel,
+      ).pickLyrics(chooserTitle: '导入歌词');
+
+      expect(channel.calls, hasLength(1));
+      expect(channel.calls.single.method, 'pickLyrics');
+      expect((channel.calls.single.arguments as Map)['chooserTitle'], '导入歌词');
+      expect(pick, isNotNull);
+      expect(pick!.name, 'b.lrc');
+      expect(pick.bytes, isA<Uint8List>());
+      expect(pick.bytes, <int>[1, 2, 250]);
+    });
+
+    test('copies Uint8List bytes so later mutations cannot leak', () async {
+      final source = Uint8List.fromList(<int>[1, 2, 3]);
+      final channel = _StubMethodChannel(
+        (call) async => <String, Object?>{'name': 'c.lrc', 'bytes': source},
+      );
+
+      final pick = await AndroidMusicPicker(
+        methodChannel: channel,
+      ).pickLyrics();
+
+      expect(pick, isNotNull);
+      expect(pick!.bytes, <int>[1, 2, 3]);
+      expect(identical(pick.bytes, source), isFalse);
+      source[0] = 99;
+      expect(pick.bytes, <int>[1, 2, 3]);
+    });
   });
 
   group('AndroidMusicPicker.cancelCurrent', () {
@@ -1428,5 +1718,213 @@ void main() {
         ),
       );
     });
+
+    test(
+      'pickLyrics reads a picked .lrc file with its name and bytes',
+      () async {
+        final content = utf8.encode('[00:00.00]故事的小黄花\n[00:05.00]从出生那年就飘着\n');
+        final lyrics = writeAudio('晴天.lrc', content);
+        final calls = <MethodCall>[];
+        messenger.setMockMethodCallHandler(_fileSelectorChannel, (call) async {
+          calls.add(call);
+          if (call.method == 'openFile') return <String>[lyrics.path];
+          return null;
+        });
+
+        final pick = await FileSelectorMusicPicker().pickLyrics(
+          chooserTitle: '导入歌词',
+        );
+
+        expect(calls, hasLength(1));
+        expect(calls.single.method, 'openFile');
+        final args = calls.single.arguments as Map;
+        expect(args['multiple'], isFalse);
+        final groups = args['acceptedTypeGroups'] as List;
+        expect(groups, hasLength(1));
+        final group = groups.single as Map;
+        expect(group['label'], '导入歌词');
+        expect(group['extensions'], <String>['lrc', 'txt']);
+        expect(group['mimeTypes'], isNull);
+        expect(group['uniformTypeIdentifiers'], <String>['public.plain-text']);
+        expect(args['confirmButtonText'], '导入歌词');
+
+        expect(pick, isNotNull);
+        expect(pick!.name, '晴天.lrc');
+        expect(pick.bytes, isA<Uint8List>());
+        expect(pick.bytes, content);
+      },
+    );
+
+    test('pickLyrics returns null when the chooser is cancelled', () async {
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(_fileSelectorChannel, (call) async {
+        calls.add(call);
+        return null;
+      });
+
+      final pick = await FileSelectorMusicPicker().pickLyrics();
+
+      expect(pick, isNull);
+      expect(calls, hasLength(1));
+      expect(calls.single.method, 'openFile');
+      final args = calls.single.arguments as Map;
+      expect(args['confirmButtonText'], isNull);
+      final group = (args['acceptedTypeGroups'] as List).single as Map;
+      expect(group['label'], 'Lyrics');
+      expect(group['extensions'], <String>['lrc', 'txt']);
+      expect(group['uniformTypeIdentifiers'], <String>['public.plain-text']);
+    });
+
+    test('pickLyrics accepts a file exactly at the 512 KiB boundary', () async {
+      final content = List<int>.filled(512 * 1024, 65);
+      final lyrics = writeAudio('max.txt', content);
+      messenger.setMockMethodCallHandler(_fileSelectorChannel, (call) async {
+        return <String>[lyrics.path];
+      });
+
+      final pick = await FileSelectorMusicPicker().pickLyrics();
+
+      expect(pick, isNotNull);
+      expect(pick!.name, 'max.txt');
+      expect(pick.bytes, hasLength(512 * 1024));
+      expect(pick.bytes.first, 65);
+      expect(pick.bytes.last, 65);
+    });
+
+    test('pickLyrics rejects files larger than 512 KiB', () async {
+      final content = List<int>.filled(512 * 1024 + 1, 65);
+      final lyrics = writeAudio('too_big.lrc', content);
+      messenger.setMockMethodCallHandler(_fileSelectorChannel, (call) async {
+        return <String>[lyrics.path];
+      });
+
+      await expectLater(
+        FileSelectorMusicPicker().pickLyrics(),
+        throwsA(
+          isA<PlatformException>().having(
+            (error) => error.code,
+            'code',
+            'LYRICS_TOO_LARGE',
+          ),
+        ),
+      );
+    });
+
+    test('pickLyrics wraps unreadable files as READ_FAILED', () async {
+      final missing = p.join(tempDir.path, 'missing.lrc');
+      messenger.setMockMethodCallHandler(_fileSelectorChannel, (call) async {
+        return <String>[missing];
+      });
+
+      Object? caught;
+      try {
+        await FileSelectorMusicPicker().pickLyrics();
+      } catch (error) {
+        caught = error;
+      }
+
+      expect(caught, isA<PlatformException>());
+      final exception = caught! as PlatformException;
+      expect(exception.code, 'READ_FAILED');
+      expect(exception.message, isNotNull);
+      expect(exception.message, isNotEmpty);
+    });
+
+    test(
+      'pickLyrics maps file_selector channel errors to READ_FAILED',
+      () async {
+        messenger.setMockMethodCallHandler(_fileSelectorChannel, (call) async {
+          throw PlatformException(code: 'picker_unavailable', message: 'boom');
+        });
+
+        await expectLater(
+          FileSelectorMusicPicker().pickLyrics(),
+          throwsA(
+            isA<PlatformException>()
+                .having((error) => error.code, 'code', 'READ_FAILED')
+                .having((error) => error.message, 'message', 'boom'),
+          ),
+        );
+      },
+    );
+
+    test(
+      'pickLyrics maps ArgumentError from openFile to READ_FAILED',
+      () async {
+        final original = FileSelectorPlatform.instance;
+        final fake = _FakeFileSelectorPlatform(
+          () async => throw ArgumentError('type group needs a filter'),
+        );
+        FileSelectorPlatform.instance = fake;
+        addTearDown(() => FileSelectorPlatform.instance = original);
+
+        Object? caught;
+        try {
+          await FileSelectorMusicPicker().pickLyrics();
+        } catch (error) {
+          caught = error;
+        }
+
+        expect(fake.openFileCalls, 1);
+        expect(caught, isA<PlatformException>());
+        final exception = caught! as PlatformException;
+        expect(exception.code, 'READ_FAILED');
+        expect(exception.message, contains('type group needs a filter'));
+      },
+    );
+
+    test(
+      'pickLyrics falls back to lyrics.lrc when XFile.name is empty',
+      () async {
+        final original = FileSelectorPlatform.instance;
+        final fake = _FakeFileSelectorPlatform(
+          () async => XFile.fromData(
+            Uint8List.fromList(<int>[91, 48, 48, 93]),
+            name: '',
+          ),
+        );
+        FileSelectorPlatform.instance = fake;
+        addTearDown(() => FileSelectorPlatform.instance = original);
+
+        final pick = await FileSelectorMusicPicker().pickLyrics();
+
+        expect(fake.openFileCalls, 1);
+        expect(pick, isNotNull);
+        expect(pick!.name, 'lyrics.lrc');
+        expect(pick.bytes, <int>[91, 48, 48, 93]);
+      },
+    );
   });
+}
+
+class _StubMethodChannel extends MethodChannel {
+  _StubMethodChannel(this._onCall) : super('test/lyrics_stub');
+
+  final Future<Object?> Function(MethodCall call) _onCall;
+  final List<MethodCall> calls = <MethodCall>[];
+
+  @override
+  Future<T?> invokeMethod<T>(String method, [dynamic arguments]) async {
+    final call = MethodCall(method, arguments);
+    calls.add(call);
+    final result = await _onCall(call);
+    return result as T?;
+  }
+}
+
+class _FakeFileSelectorPlatform extends FileSelectorPlatform {
+  _FakeFileSelectorPlatform(this._onOpenFile);
+
+  final Future<XFile?> Function() _onOpenFile;
+  int openFileCalls = 0;
+
+  @override
+  Future<XFile?> openFile({
+    List<XTypeGroup>? acceptedTypeGroups,
+    String? initialDirectory,
+    String? confirmButtonText,
+  }) {
+    openFileCalls++;
+    return _onOpenFile();
+  }
 }

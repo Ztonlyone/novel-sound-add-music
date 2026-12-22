@@ -64,5 +64,16 @@
   "musicLibraryImportUnsupportedList": "Unsupported format: {names}",
   "musicLibraryImportStorageFull": "Not enough storage or file too large",
   "musicLibraryImportReadFailed": "Could not read \"{name}\"",
-  "musicLibraryImportTooLarge": "\"{name}\" is too large and was skipped"
+  "musicLibraryImportTooLarge": "\"{name}\" is too large and was skipped",
+  "musicLyricsTitle": "Lyrics",
+  "musicLyricsClose": "Close",
+  "musicLyricsEmpty": "No lyrics",
+  "musicLyricsLoading": "Loading…",
+  "musicLyricsImport": "Import lyrics",
+  "musicLyricsImportFailed": "Failed to import lyrics: {error}",
+  "musicLyricsPickTrack": "Choose a song",
+  "musicLyricsImported": "Lyrics imported",
+  "musicLyricsTooLarge": "Lyrics file is too large",
+  "musicLyricsLibraryEmpty": "Library is empty; import music first",
+  "musicLyricsTrackMissing": "Track no longer exists"
 }

@@ -64,5 +64,16 @@
   "musicLibraryImportUnsupportedList": "不支援的格式：{names}",
   "musicLibraryImportStorageFull": "儲存空間不足或檔案過大",
   "musicLibraryImportReadFailed": "無法讀取「{name}」",
-  "musicLibraryImportTooLarge": "「{name}」過大，已略過"
+  "musicLibraryImportTooLarge": "「{name}」過大，已略過",
+  "musicLyricsTitle": "歌詞",
+  "musicLyricsClose": "關閉",
+  "musicLyricsEmpty": "暫無歌詞",
+  "musicLyricsLoading": "載入中…",
+  "musicLyricsImport": "匯入歌詞",
+  "musicLyricsImportFailed": "匯入歌詞失敗：{error}",
+  "musicLyricsPickTrack": "選擇歌曲",
+  "musicLyricsImported": "歌詞已匯入",
+  "musicLyricsTooLarge": "歌詞檔案過大",
+  "musicLyricsLibraryEmpty": "曲庫為空，請先匯入音樂",
+  "musicLyricsTrackMissing": "曲目已不存在"
 }

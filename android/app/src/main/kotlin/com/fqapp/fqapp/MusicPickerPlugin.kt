@@ -18,6 +18,7 @@ import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -57,6 +58,25 @@ internal class MusicPickerPlugin :
         var pendingOutcome: DocumentPickerBridge.Outcome? = null
     }
 
+    private class ActiveLyricsPick(
+        val result: MethodChannel.Result,
+    ) {
+        var bridgeToken: Int? = null
+        val cancelled = AtomicBoolean(false)
+        val outcomeReleased = AtomicBoolean(false)
+
+        @Volatile
+        var currentInput: InputStream? = null
+
+        @Volatile
+        var pendingOutcome: DocumentPickerBridge.Outcome? = null
+    }
+
+    private class LyricsPickException(
+        val code: String,
+        message: String,
+    ) : Exception(message)
+
     private data class UriMeta(
         val name: String,
         val mime: String,
@@ -81,6 +101,7 @@ internal class MusicPickerPlugin :
     private var engineAttached = false
     // Only touched on the main thread.
     private var activePick: ActivePick? = null
+    private var activeLyricsPick: ActiveLyricsPick? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val ioExecutor = Executors.newSingleThreadExecutor()
 
@@ -122,6 +143,17 @@ internal class MusicPickerPlugin :
             current.bridgeToken = null
             current.pendingOutcome?.let { pending -> releaseOutcomeOnce(current, pending) }
         }
+        val currentLyrics = activeLyricsPick
+        activeLyricsPick = null
+        if (currentLyrics != null) {
+            currentLyrics.cancelled.set(true)
+            currentLyrics.currentInput?.let { stream -> runCatching { stream.close() } }
+            DocumentPickerBridge.cancel(currentLyrics.bridgeToken)
+            currentLyrics.bridgeToken = null
+            currentLyrics.pendingOutcome?.let { pending ->
+                releaseOutcomeOnce(currentLyrics, pending)
+            }
+        }
         eventChannel.setStreamHandler(null)
         eventSink = null
         methodChannel.setMethodCallHandler(null)
@@ -139,6 +171,7 @@ internal class MusicPickerPlugin :
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "pickAudio" -> pickAudio(call, result)
+            "pickLyrics" -> pickLyrics(call, result)
             "cancelImport" -> cancelImport(call, result)
             "discardStaged" -> discardStaged(call, result)
             "supportedExtensions" -> result.success(SUPPORTED_EXTENSIONS.toList())
@@ -147,7 +180,7 @@ internal class MusicPickerPlugin :
     }
 
     private fun pickAudio(call: MethodCall, result: MethodChannel.Result) {
-        if (activePick != null) {
+        if (activePick != null || activeLyricsPick != null) {
             result.error("PICKER_BUSY", "音频选择器正在使用", null)
             return
         }
@@ -193,6 +226,185 @@ internal class MusicPickerPlugin :
             if (activePick === current) activePick = null
             result.error("PICKER_UNAVAILABLE", error.message ?: "无法打开音频选择器", null)
         }
+    }
+
+    private fun pickLyrics(call: MethodCall, result: MethodChannel.Result) {
+        if (activePick != null || activeLyricsPick != null) {
+            result.error("PICKER_BUSY", "选择器正在使用", null)
+            return
+        }
+        val activity = activityBinding?.activity
+        if (activity == null) {
+            result.error("NO_ACTIVITY", "歌词选择器尚未就绪", null)
+            return
+        }
+        val chooserTitle = call.argument<String>("chooserTitle")?.takeIf { it.isNotBlank() }
+        val current = ActiveLyricsPick(result = result)
+        activeLyricsPick = current
+        try {
+            current.bridgeToken = DocumentPickerBridge.launch(
+                activity = activity,
+                intents = DocumentPickerBridge.buildLyricsPickerIntents(),
+                chooserTitle = chooserTitle,
+                grantFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                persistable = false,
+            ) { outcome ->
+                handleLyricsOutcome(current, outcome)
+            }
+        } catch (error: Exception) {
+            current.bridgeToken = null
+            if (activeLyricsPick === current) activeLyricsPick = null
+            result.error("PICKER_UNAVAILABLE", error.message ?: "无法打开歌词文件选择器", null)
+        }
+    }
+
+    private fun releaseOutcomeOnce(
+        current: ActiveLyricsPick,
+        outcome: DocumentPickerBridge.Outcome,
+    ) {
+        if (current.outcomeReleased.compareAndSet(false, true)) {
+            runCatching { outcome.release() }
+        }
+    }
+
+    private fun handleLyricsOutcome(current: ActiveLyricsPick, outcome: DocumentPickerBridge.Outcome) {
+        if (activeLyricsPick !== current) {
+            releaseOutcomeOnce(current, outcome)
+            return
+        }
+        current.bridgeToken = null
+        if (outcome.resultCode == DocumentPickerBridge.RESULT_LAUNCH_FAILED) {
+            activeLyricsPick = null
+            releaseOutcomeOnce(current, outcome)
+            current.result.error("PICKER_UNAVAILABLE", "无法打开歌词文件选择器", null)
+            return
+        }
+        if (outcome.resultCode != Activity.RESULT_OK) {
+            activeLyricsPick = null
+            releaseOutcomeOnce(current, outcome)
+            current.result.success(null)
+            return
+        }
+        val data = outcome.data
+        if (data == null) {
+            activeLyricsPick = null
+            releaseOutcomeOnce(current, outcome)
+            current.result.success(null)
+            return
+        }
+        val extracted = runCatching { DocumentPickerBridge.extractSingleUri(data) }
+        if (extracted.isFailure) {
+            activeLyricsPick = null
+            releaseOutcomeOnce(current, outcome)
+            current.result.error("READ_FAILED", "无法解析所选歌词文件", null)
+            return
+        }
+        val uri = extracted.getOrNull()
+        if (uri == null) {
+            activeLyricsPick = null
+            releaseOutcomeOnce(current, outcome)
+            current.result.success(null)
+            return
+        }
+        current.pendingOutcome = outcome
+        val targetUri: Uri = uri
+        try {
+            ioExecutor.execute {
+                val read = runCatching {
+                    try {
+                        readLyrics(current, targetUri)
+                    } finally {
+                        releaseOutcomeOnce(current, outcome)
+                    }
+                }
+                mainHandler.post {
+                    if (activeLyricsPick !== current) return@post
+                    activeLyricsPick = null
+                    if (!engineAttached) return@post
+                    read.fold(
+                        onSuccess = { payload -> current.result.success(payload) },
+                        onFailure = { error ->
+                            val code = (error as? LyricsPickException)?.code ?: "READ_FAILED"
+                            val fallback =
+                                if (code == "LYRICS_TOO_LARGE") "歌词文件过大" else "无法读取歌词文件"
+                            current.result.error(code, error.message ?: fallback, null)
+                        },
+                    )
+                }
+            }
+        } catch (error: Exception) {
+            activeLyricsPick = null
+            releaseOutcomeOnce(current, outcome)
+            runCatching {
+                current.result.error("READ_FAILED", error.message ?: "无法读取歌词文件", null)
+            }
+        }
+    }
+
+    private fun readLyrics(current: ActiveLyricsPick, uri: Uri): Map<String, Any> {
+        if (current.cancelled.get()) {
+            throw LyricsPickException("READ_FAILED", "歌词读取已取消")
+        }
+        val resolver = appContext.contentResolver
+        val name = queryLyricsName(resolver, uri)
+        val opened = try {
+            resolver.openInputStream(uri)
+        } catch (error: Exception) {
+            throw LyricsPickException("READ_FAILED", error.message ?: "无法打开歌词文件")
+        }
+        val input = opened ?: throw LyricsPickException("READ_FAILED", "无法打开歌词文件")
+        current.currentInput = input
+        try {
+            val out = ByteArrayOutputStream()
+            val buffer = ByteArray(LYRICS_BUFFER_BYTES)
+            var total = 0
+            while (true) {
+                if (current.cancelled.get()) {
+                    throw LyricsPickException("READ_FAILED", "歌词读取已取消")
+                }
+                val remaining = MAX_LYRICS_BYTES + 1 - total
+                val requested = minOf(buffer.size, remaining)
+                val count = input.read(buffer, 0, requested)
+                if (count < 0) break
+                if (count == 0) continue
+                total += count
+                if (total > MAX_LYRICS_BYTES) {
+                    throw LyricsPickException("LYRICS_TOO_LARGE", "歌词文件过大")
+                }
+                out.write(buffer, 0, count)
+            }
+            return mapOf<String, Any>("name" to name, "bytes" to out.toByteArray())
+        } catch (error: LyricsPickException) {
+            throw error
+        } catch (error: Exception) {
+            throw LyricsPickException("READ_FAILED", error.message ?: "无法读取歌词文件")
+        } finally {
+            if (current.currentInput === input) current.currentInput = null
+            runCatching { input.close() }
+        }
+    }
+
+    private fun queryLyricsName(resolver: ContentResolver, uri: Uri): String {
+        var displayName: String? = null
+        runCatching {
+            resolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameIndex >= 0 && !cursor.isNull(nameIndex)) {
+                        displayName = cursor.getString(nameIndex)
+                    }
+                }
+            }
+        }
+        return sanitizeName(displayName)
+            ?: sanitizeName(runCatching { uri.lastPathSegment }.getOrNull())
+            ?: DEFAULT_LYRICS_NAME
     }
 
     private fun releaseOutcomeOnce(current: ActivePick, outcome: DocumentPickerBridge.Outcome) {
@@ -672,6 +884,9 @@ internal class MusicPickerPlugin :
         const val PROGRESS_BYTES_STEP = 256L * 1024L
         const val PROGRESS_TIME_STEP_MS = 100L
         const val MAX_NAME_LENGTH = 240
+        const val MAX_LYRICS_BYTES = 512 * 1024
+        const val LYRICS_BUFFER_BYTES = 8 * 1024
+        const val DEFAULT_LYRICS_NAME = "lyrics.lrc"
         val SUPPORTED_EXTENSIONS = listOf(
             "mp3",
             "flac",

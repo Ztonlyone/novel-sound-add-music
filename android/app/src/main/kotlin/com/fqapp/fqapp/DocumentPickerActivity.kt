@@ -254,6 +254,36 @@ internal object DocumentPickerBridge {
         return listOf(openDocument, getContent)
     }
 
+    /**
+     * Single-file lyrics picker (`.lrc` / `.txt`). `.lrc` is reported as
+     * `application/lrc` by Android 16 MediaStore and as
+     * `application/octet-stream` by some document providers, while `.txt` is
+     * `text/plain`; accept all three so strict MIME-filtering DocumentsUI/OEM
+     * pickers do not hide `.lrc`. Multiple selection is deliberately not
+     * enabled.
+     */
+    fun buildLyricsPickerIntents(): List<Intent> {
+        val lyricsMimes = arrayOf(
+            "text/plain",
+            "application/lrc",
+            "application/octet-stream",
+        )
+        val openDocument = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "text/plain"
+            putExtra(Intent.EXTRA_MIME_TYPES, lyricsMimes)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        // Fallback for ROMs whose DocumentsUI rejects ACTION_OPEN_DOCUMENT.
+        val getContent = Intent(Intent.ACTION_GET_CONTENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "text/plain"
+            putExtra(Intent.EXTRA_MIME_TYPES, lyricsMimes)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        return listOf(openDocument, getContent)
+    }
+
     fun buildBookPickerIntents(multiple: Boolean, folder: Boolean): List<Intent> {
         if (folder) {
             return listOf(

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -10,9 +11,12 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import 'package:fqapp/pages/music_library_page.dart';
+import 'package:fqapp/pages/music_lyrics_sheet.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/music_library_store.dart';
+import 'package:fqapp/services/music_lyrics.dart';
+import 'package:fqapp/services/music_lyrics_store.dart';
 import 'package:fqapp/services/music_picker.dart';
 import 'package:fqapp/services/music_player.dart';
 import 'package:fqapp/services/native_player.dart';
@@ -185,6 +189,78 @@ class _FakePicker implements MusicPicker {
   Future<void> discardStaged(Iterable<MusicPickedFile> files) async {
     discarded.add(List<MusicPickedFile>.of(files));
   }
+
+  MusicLyricsPick? lyricsPick;
+  Object? lyricsPickError;
+  Completer<MusicLyricsPick?>? pendingLyricsPick;
+  int lyricsPickCalls = 0;
+  final List<String?> lyricsChooserTitles = <String?>[];
+
+  @override
+  Future<MusicLyricsPick?> pickLyrics({String? chooserTitle}) async {
+    lyricsPickCalls++;
+    lyricsChooserTitles.add(chooserTitle);
+    final pending = pendingLyricsPick;
+    if (pending != null) return pending.future;
+    final error = lyricsPickError;
+    if (error != null) throw error;
+    return lyricsPick;
+  }
+}
+
+/// In-memory [MusicLyricsStore] double; never touches Hive or real files.
+class _FakeLyricsStore implements MusicLyricsStore {
+  _FakeLyricsStore({Map<String, LrcDocument>? documents})
+    : _documents = <String, LrcDocument>{...?documents};
+
+  final Map<String, LrcDocument> _documents;
+
+  @override
+  final ValueNotifier<int> changes = ValueNotifier<int>(0);
+
+  final List<String> loadCalls = <String>[];
+  final List<({String trackId, List<int> bytes})> attached =
+      <({String trackId, List<int> bytes})>[];
+
+  @override
+  Future<LrcDocument?> load(MusicTrack track) async {
+    loadCalls.add(track.id);
+    return _documents[track.id];
+  }
+
+  @override
+  Future<MusicTrack?> attachBytes(MusicTrack track, List<int> bytes) async {
+    attached.add((trackId: track.id, bytes: List<int>.of(bytes)));
+    final document = LrcParser.parseBytes(bytes);
+    if (document.isEmpty) return null;
+    _documents[track.id] = document;
+    changes.value++;
+    return track;
+  }
+
+  @override
+  Future<MusicTrack?> attachText(MusicTrack track, String text) async {
+    final document = LrcParser.parse(text);
+    if (document.isEmpty) return null;
+    _documents[track.id] = document;
+    changes.value++;
+    return track;
+  }
+
+  @override
+  Future<MusicTrack?> importSidecar(MusicTrack track, String lrcPath) async =>
+      null;
+
+  @override
+  void invalidate(String trackId) {
+    _documents.remove(trackId);
+    changes.value++;
+  }
+
+  @override
+  void dispose() {
+    changes.dispose();
+  }
 }
 
 void main() {
@@ -266,13 +342,15 @@ void main() {
   Future<void> mountPage(
     WidgetTester tester, {
     MusicPlayer? player,
-    _FakeStore? customStore,
+    MusicLibraryStore? customStore,
     _FakePicker? customPicker,
+    MusicLyricsStore? lyricsStore,
   }) async {
     final page = MusicLibraryPage(
       picker: customPicker ?? picker,
       store: customStore ?? store,
       player: player ?? MusicPlayer.forTesting(),
+      lyricsStore: lyricsStore,
     );
     addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
     await tester.pumpWidget(_app(page));
@@ -1092,5 +1170,297 @@ void main() {
         });
       }
     });
+  });
+
+  testWidgets('播放条标题区打开歌词面板、点击歌词跳转并可关闭', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final file = audioFile('bar-lyrics.mp3');
+    final track = trackFromMap(
+      trackMap(
+        id: 'lyric1',
+        title: '歌词曲',
+        artist: '歌手',
+        filePath: file.path,
+        addedAt: 1,
+        durationMs: 60000,
+      ),
+    );
+    final lyricsStore = _FakeLyricsStore(
+      documents: {'lyric1': LrcParser.parse('[00:01.00]第一句\n[00:05.00]第二句')},
+    );
+    store = _FakeStore(tracks: [track]);
+    final player = MusicPlayer.forTesting();
+    final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+    await tester.runAsync(() async {
+      await box.putAll({
+        'track:lyric1': track.toMap(),
+        'state:playback': {
+          'queueIds': ['lyric1'],
+          'index': 0,
+          'positionMs': 0,
+        },
+      });
+    });
+    try {
+      await tester.pumpWidget(
+        _app(
+          MusicLibraryPage(
+            picker: picker,
+            store: store,
+            player: player,
+            lyricsStore: lyricsStore,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(player.current?.id, 'lyric1');
+      final openLyrics = find.byKey(const ValueKey('music-open-lyrics'));
+      expect(openLyrics, findsOneWidget);
+      expect(find.byTooltip('歌词'), findsOneWidget);
+
+      // 原有播放条按钮保持存在。
+      expect(find.byKey(const ValueKey('music-play-toggle')), findsOneWidget);
+      expect(find.byKey(const ValueKey('music-previous')), findsOneWidget);
+      expect(find.byKey(const ValueKey('music-next')), findsOneWidget);
+
+      await tester.tap(openLyrics);
+      await tester.pumpAndSettle();
+      expect(find.byType(MusicLyricsSheet), findsOneWidget);
+      expect(lyricsStore.loadCalls, contains('lyric1'));
+      expect(find.byKey(const ValueKey('music-lyrics-line-0')), findsOneWidget);
+      expect(find.byKey(const ValueKey('music-lyrics-line-1')), findsOneWidget);
+      expect(find.text('第一句'), findsOneWidget);
+      expect(find.text('第二句'), findsOneWidget);
+
+      // 点击歌词行调用 player.seek（无原生播放器时更新待播放位置）。
+      await tester.tap(find.byKey(const ValueKey('music-lyrics-line-0')));
+      await tester.pump();
+      expect(player.position, const Duration(seconds: 1));
+
+      // 关闭面板回到页面，播放条仍在。
+      await tester.tap(find.byKey(const ValueKey('music-lyrics-close')));
+      await tester.pumpAndSettle();
+      expect(find.byType(MusicLyricsSheet), findsNothing);
+      expect(find.byType(MusicLibraryPage), findsOneWidget);
+      expect(find.byKey(const ValueKey('music-open-lyrics')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await unmountPage(tester);
+      await tester.runAsync(() async {
+        final keys = box.keys.toList();
+        if (keys.isNotEmpty) await box.deleteAll(keys);
+      });
+    }
+  });
+
+  testWidgets('播放条打开歌词面板后跨曲导入反馈在面板内可见', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final file = audioFile('modal-feedback.mp3');
+    final t1 = trackFromMap(
+      trackMap(
+        id: 'fb1',
+        title: '当前曲',
+        sourceName: '当前曲.mp3',
+        filePath: file.path,
+        addedAt: 1,
+        durationMs: 60000,
+      ),
+    );
+    final t2 = trackFromMap(
+      trackMap(
+        id: 'fb2',
+        title: '第二首',
+        sourceName: '第二首.mp3',
+        filePath: file.path,
+        addedAt: 2,
+        durationMs: 60000,
+      ),
+    );
+    store = _FakeStore(tracks: [t1, t2]);
+    final lyricsStore = _FakeLyricsStore();
+    final player = MusicPlayer.forTesting();
+    final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+    await tester.runAsync(() async {
+      await box.putAll({
+        'track:fb1': t1.toMap(),
+        'track:fb2': t2.toMap(),
+        'state:playback': {
+          'queueIds': ['fb1', 'fb2'],
+          'index': 0,
+          'positionMs': 0,
+        },
+      });
+    });
+    try {
+      await tester.pumpWidget(
+        _app(
+          MusicLibraryPage(
+            picker: picker,
+            store: store,
+            player: player,
+            lyricsStore: lyricsStore,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(player.current?.id, 'fb1');
+      await tester.tap(find.byKey(const ValueKey('music-open-lyrics')));
+      await tester.pumpAndSettle();
+      expect(find.byType(MusicLyricsSheet), findsOneWidget);
+      expect(find.text('暂无歌词'), findsOneWidget);
+
+      // 跨曲导入（第二首非当前曲目）：反馈必须在 modal 面板子树内可见，
+      // 而不是被面板挡住的底层 Scaffold SnackBar。
+      picker.lyricsPick = MusicLyricsPick(
+        name: '第二首.lrc',
+        bytes: Uint8List.fromList(utf8.encode('[00:00.00]跨曲歌词')),
+      );
+      await tester.tap(find.byKey(const ValueKey('music-lyrics-import')));
+      await tester.pumpAndSettle();
+      expect(lyricsStore.attached, hasLength(1));
+      expect(lyricsStore.attached.single.trackId, 'fb2');
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('music-lyrics-sheet')),
+          matching: find.text('歌词已导入'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('music-lyrics-sheet')),
+          matching: find.byKey(const ValueKey('music-lyrics-feedback')),
+        ),
+        findsOneWidget,
+      );
+      expect(find.byType(SnackBar), findsNothing);
+      expect(find.text('暂无歌词'), findsOneWidget);
+      expect(find.text('跨曲歌词'), findsNothing);
+
+      // 导入失败同样在面板内可见。
+      picker.lyricsPickError = PlatformException(
+        code: 'LYRICS_TOO_LARGE',
+        message: 'too big',
+      );
+      await tester.tap(find.byKey(const ValueKey('music-lyrics-import')));
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('music-lyrics-sheet')),
+          matching: find.text('导入歌词失败：歌词文件过大'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.byType(SnackBar), findsNothing);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await unmountPage(tester);
+      await tester.runAsync(() async {
+        final keys = box.keys.toList();
+        if (keys.isNotEmpty) await box.deleteAll(keys);
+      });
+    }
+  });
+
+  testWidgets('桌面/iOS 导入音频后自动匹配同目录同名 .lrc 外挂歌词', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final temp = await tester.runAsync(
+      () => Directory.systemTemp.createTemp('fqapp-sidecar-'),
+    );
+    final root = Directory(p.join(temp!.path, 'library'));
+    final srcDir = Directory(p.join(temp.path, 'src'))
+      ..createSync(recursive: true);
+    const lrcContent = '[00:01.00]同目录歌词\n[00:03.00]第二句';
+    final srcMp3 = File(p.join(srcDir.path, 'sidecar_song.mp3'))
+      ..writeAsBytesSync(const <int>[1, 2, 3, 4]);
+    File(p.join(srcDir.path, 'sidecar_song.lrc')).writeAsStringSync(lrcContent);
+    final library = MusicLibraryStore(directoryResolver: () async => root);
+    final lyricsStore = MusicLyricsStore(library: library);
+    final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+    await tester.runAsync(() async {
+      final keys = box.keys.toList();
+      if (keys.isNotEmpty) await box.deleteAll(keys);
+      await library.warmUp();
+    });
+    picker.outcome = MusicPickOutcome(
+      files: [
+        MusicPickedFile(
+          token: '',
+          name: 'sidecar_song.mp3',
+          stagedPath: srcMp3.path,
+          sizeBytes: 4,
+        ),
+      ],
+    );
+    try {
+      await mountPage(
+        tester,
+        customStore: library,
+        lyricsStore: lyricsStore,
+        player: MusicPlayer.forTesting(),
+      );
+      await tester.tap(find.byKey(const ValueKey('music-import')));
+      await pumpUntil(
+        tester,
+        () {
+          final tracks = library.tracks();
+          if (tracks.isEmpty) return false;
+          final track = tracks.first;
+          return track.sourceName == 'sidecar_song.mp3' &&
+              track.lyricsPath.isNotEmpty &&
+              picker.discarded.isNotEmpty &&
+              find
+                  .byKey(ValueKey('music-track-${track.id}'))
+                  .evaluate()
+                  .isNotEmpty;
+        },
+        attempts: 600,
+        reason: 'import and sidecar lyrics attach should finish',
+      );
+      await tester.pumpAndSettle();
+
+      final track = library.tracks().single;
+      final expectedLyrics = p.join(
+        root.path,
+        'music',
+        'lyrics',
+        '${track.id}.lrc',
+      );
+      expect(track.lyricsPath, expectedLyrics);
+      expect(File(expectedLyrics).existsSync(), isTrue);
+      expect(File(expectedLyrics).readAsStringSync(), lrcContent);
+      expect(File(track.filePath).existsSync(), isTrue);
+      expect(find.byKey(ValueKey('music-track-${track.id}')), findsOneWidget);
+      expect(find.textContaining('已导入 1 首'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await unmountPage(tester);
+      // 共享 Hive box 的写队列由 fake-async 区发起的导入持有：清理操作在
+      // fake 区发起并交替让出真实事件循环与 fake 微任务，避免互相等待。
+      var cleaned = false;
+      Object? cleanupError;
+      unawaited(() async {
+        try {
+          final keys = box.keys.toList();
+          if (keys.isNotEmpty) await box.deleteAll(keys);
+          lyricsStore.dispose();
+          await deleteTempDir(temp);
+        } catch (error) {
+          cleanupError = error;
+        }
+        cleaned = true;
+      }());
+      for (var i = 0; i < 800 && !cleaned; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 2)),
+        );
+        await tester.pump(const Duration(milliseconds: 2));
+      }
+      if (cleanupError != null) throw cleanupError!;
+      expect(cleaned, isTrue, reason: 'sidecar test cleanup did not finish');
+    }
   });
 }

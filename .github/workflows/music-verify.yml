@@ -81,6 +81,8 @@ jobs:
             test/music_formats_test.dart
             test/music_picker_test.dart
             test/music_lyrics_test.dart
+            test/music_lyrics_store_test.dart
+            test/music_lyrics_sheet_test.dart
             test/music_cover_ui_test.dart
             test/settings_home_reorg_visual_test.dart
             test/classic_profile_settings_ui_test.dart

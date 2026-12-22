@@ -5,6 +5,50 @@
 
 ---
 
+## 2026-12-22（晚）P1 歌词接入：LRC 面板 + 内嵌/外挂歌词导入 + 数据层与选择器加固
+
+### 结论 / 决策
+
+- 按 `../后续功能详细计划-2026-12-22.md` §2 把已落地的 LRC 解析器（`music_lyrics.dart`）与 `MusicTags.lyrics` 接入完整链路：**导入写盘 → 数据层加载 → 歌词底部面板高亮/自动滚动/点击跳转 → 原生/跨平台导入外挂 `.lrc` → 删除清理**。
+- 先冻结跨模块契约（`D:/flutter-install/verify/lyrics-integration-contract.md`），4 个子代理按文件所有权并行（数据层 / 原生+Dart 选择器 / 歌词面板+页面+l10n / fixtures），各自限时并每 ~10 分钟回报进度，主会话合并门禁 + 构建 + 实机验证 + 独立对抗审查（4 个只读审查子代理）。
+- 数据层：`MusicTrack` 新增 `lyricsPath`（默认 `''`，旧记录 `fromMap` 兼容）；导入内嵌歌词写 `music/lyrics/<id>.lrc`（UTF-8 ≤512 KiB，失败只记日志、清理半成品，不阻断导入）；`remove` 防越界删除歌词并一并清理；新增 `MusicLibraryStore.attachLyricsText`（安全覆盖：临时文件+备份回滚，`box.put` 失败恢复旧歌词）；`importSources`/`attachLyricsText`/`remove`/`updateDuration` 统一 `_serialize` 串行队列（`remove`/`updateDuration` 队列内重读最新记录，避免幽灵曲目/孤儿歌词/丢 `lyricsPath`）。
+- 新 `MusicLyricsStore`：LRU 8 条加载缓存（优先库中最新记录）、`attachBytes`/`attachText`/`importSidecar`、`invalidate` + `changes`；`normalizeLyricsMatchKey`/`matchLyricsTracks` 匹配规则：歌词键只归一一次，sourceName 只去扩展名一次、标题不去扩展名/不切目录，避免 `Dr.lrc`↔`Dr. Dre`、`01.lrc`↔`01.晴天.mp3`、`DC.lrc`↔`AC/DC` 等假阳性；文件名命中优先，其次标题，唯一命中自动绑定，否则弹选曲对话框。
+- 原生 `MusicPickerPlugin.pickLyrics`（通道 `fqapp/music_library`，经 `DocumentPickerBridge` 标准桥接，8 KiB 缓冲流式读 ≤512 KiB、`LYRICS_TOO_LARGE`/`READ_FAILED`/`PICKER_BUSY`/`NO_ACTIVITY`/`PICKER_UNAVAILABLE`、`Outcome.release()` 恰好一次、detach 取消不回调、与 `pickAudio` 双向互斥）；`buildLyricsPickerIntents` MIME 为 `text/plain`、`application/lrc`（**Android 16 MediaStore 对 `.lrc` 的实际 MIME**）、`application/octet-stream`，单选、READ 授权、OPEN_DOCUMENT→GET_CONTENT 回退。Dart `MusicPicker.pickLyrics`：Android 走通道，非 Android 用 `file_selector`（`uniformTypeIdentifiers: ['public.plain-text']` + `extensions: ['lrc','txt']`，`chooserTitle` 透传 label/confirmButtonText，异常统一 `READ_FAILED`）。
+- UI：新 `lib/pages/music_lyrics_sheet.dart` 底部面板（`ConstrainedBox(maxWidth: 640)`，`showModalBottomSheet` 打开）；同步歌词当前行 18/w600/`palette.ink`、其余 14.5/w400/`palette.muted`，`Scrollable.ensureVisible` 跟随高亮行（墨水屏/禁用动画 `Duration.zero`），点击行 `player.seek(timestamp)`（空行/负时间不跳），`Semantics(selected/button)` 读屏可辨；纯文本歌词静态展示不滚动不跳转；加载态静态文案、空态 + 导入按钮；加载/空态可滚动，320/768/1280dp 与矮视口/大字号不溢出。**面板内联反馈条**（key `music-lyrics-feedback`，4 秒自动消失）替代被 modal bottom sheet 遮挡的 SnackBar（`LYRICS_TOO_LARGE`/解析空/空曲库/曲目不存在/跨曲导入成功/当前曲导入成功均可见）。
+- 播放入口：`_MusicPlayerBar` 封面+标题区包 `InkWell`（`music-open-lyrics`，语义「歌词」），点击弹出面板；`MusicLibraryPage._import` 在桌面/iOS 导入成功后自动检测源文件同目录同名 `.lrc` 并 `importSidecar` 外挂（Android 暂存路径不触发）。
+- l10n：三语 ARB + 手写 `app_localizations.dart` 新增 11 个 key（`musicLyricsTitle`/`Close`/`Empty`/`Loading`/`Import`/`ImportFailed`/`PickTrack`/`Imported`/`TooLarge`/`LibraryEmpty`/`TrackMissing`），三份 ARB 共 77 key 一致。
+- fixtures：新增真实音频 `test/fixtures/music/flac_lyrics.flac`（248,748 B，Vorbis `lyrics`）、`id3v23_lyrics.mp3`（160,916 B，手工拼接 ID3v2.3 `USLT` UTF-8）、`m4a_lyrics.m4a`（165,466 B，`©lyr`），内嵌同一 327 B 中文同步 LRC（`[ti:测试歌曲]`、多时间戳行、8 句/9 行）；`music_metadata_fixtures_test` 追加断言（7→11 项）。
+- 对抗审查（数据/原生选择器/UI/契约 4 个只读子代理）确认问题已全部修复并补测：数据层 4 项（匹配假阳性、覆盖写失败丢旧歌词、`attachLyricsText`↔`remove` 竞态、`updateDuration` 丢 `lyricsPath`）+ 真实 fixtures 导入端到端测试；选择器（`application/lrc` MIME 使 `.lrc` 可选、iOS UTI/`chooserTitle`/`ArgumentError→READ_FAILED`、测试语义修正）；UI（SnackBar 被遮挡→面板内联反馈、空曲库/曲目缺失文案、矮视口滚动、高亮行语义、真实 Store 写盘→刷新测试、e-ink 主题用例、桌面/iOS 同目录 `.lrc` 自动匹配接线）。
+- 已知限制/残留：`pickLyrics` 无独立取消 API（仅 detach/进程结束时释放；异常 provider 阻塞读会占住 busy，正常本地 provider 不触发）；原生新增 ~240 行无 Kotlin 单测（依赖构建 + 模拟器实测兜底）；桌面/iOS 同目录 `.lrc` 仅 widget 测试（真实 Windows/macOS/iOS 设备未跑）；共存包同时运行时后端端口 18921 被占用会回退 18922，首次冷启动偶发 15s 启动超时（点重试恢复）——既有共存环境问题，非歌词改动。
+
+### 完成
+
+1. 数据层：`lib/services/music_library_store.dart`、新 `lib/services/music_lyrics_store.dart`、`test/music_library_store_test.dart`（35→54）、新 `test/music_lyrics_store_test.dart`（30）。
+2. 选择器：`android/.../MusicPickerPlugin.kt`（+`pickLyrics` 等 217 行）、`DocumentPickerActivity.kt`（+`buildLyricsPickerIntents`）、`lib/services/music_picker.dart`（+`MusicLyricsPick`/`pickLyrics` 等）、`test/music_picker_test.dart`（41→61）。
+3. UI/l10n：新 `lib/pages/music_lyrics_sheet.dart`、`lib/pages/music_library_page.dart`、4 个 l10n 文件、新 `test/music_lyrics_sheet_test.dart`（29）、`test/music_library_page_test.dart`（16→19）。
+4. fixtures/CI：3 个真实音频 fixtures + `test/music_metadata_fixtures_test.dart`（7→11）；`.github/workflows/music-verify.yml` 测试清单 18→20 文件（加 `music_lyrics_store_test.dart`、`music_lyrics_sheet_test.dart`）。
+5. 文档：`../后续功能详细计划-2026-12-22.md` 执行状态 P1 歌词 → 已完成；`../交接文档-2026-12-22-晚.md` 新建；`D:/flutter-install/verify/RUNBOOK.md` 追加 §12 歌词接入验证流程。
+
+### 验证结果
+
+- `flutter analyze --no-pub`：No issues found；12 个改动/新增 Dart 文件 `dart format --output=none --set-exit-if-changed` 0 changed；`git diff --check` 干净；新 fixtures 命中 `.gitattributes` binary。
+- 合并后 20 个测试文件 **391 项全过**（46s；含 `music_library_store_test` 54、`music_lyrics_store_test` 30、`music_lyrics_sheet_test` 29、`music_library_page_test` 19、`music_picker_test` 61、`music_metadata_fixtures_test` 11、`app_localization(s)_test`）。
+- 最终 APK（本地镜像 env，Kotlin 编译通过）：
+  - 普通包 `D:/flutter-install/apk/novel-sound-music-debug-arm64-1.0.207-lyrics2-20261222.apk`（108,779,205 B，sha1 `75f3f0e631158e6db6823589e33231a2b5a83fbc`）
+  - 共存包 `D:/flutter-install/apk/novel-sound-music-coexist-debug-arm64-1.0.207-lyrics2-20261222.apk`（108,779,213 B，sha1 `e3f6cc992b1fdce65512e196a57619a601b623cc`）
+  - 首轮验证包 `lyrics-20261222`（无 MIME/内联反馈修复）：普通 sha1 `2e55c18c74888f02a0ae5e0c8e82e77143b8d42b`、共存 `8bcab6d4afcb3c1b17ed66a46d5cec5a314efd8b`，保留作对照。
+- 模拟器实机（`emulator-5554`，`music_verify2`）第一轮（lyrics 包）：安装 `-r` 旧数据 12 首保留；三格式内嵌歌词导入写 `lyrics/<id>.lrc`（327 B）且暂存目录空；面板高亮与 `[00:10][00:15]` 多时间戳行对齐（1s→行0、7s→行2、13s→行4/5）；点击「钢琴声在耳边盛开」`media_session position=12565ms`（目标 12.5s）；无匹配弹「选择歌曲」并可选曲写入；删除曲目对应音频+`.lrc` 清理、其他保留；共存包冒烟；`.lrc` 曾被 DocumentsUI `enabled=false` 挡住（MIME 问题）与 SnackBar 被面板遮挡（已修）。
+- 第二轮实机（lyrics2 包，16:14–16:34）：`install -r` 成功旧数据 14 首保留；`PickActivity acceptMimes=[text/plain, application/lrc, application/octet-stream]`，`lyrics_demo_track.lrc`/`long_lyrics_track.lrc`/`empty_lyrics.lrc`/`oversize_lyrics.lrc` 均 `enabled=true` 可选（音频仍 disabled）；导入 `lyrics_demo_track.lrc` 面板刷新 8 行 + 内联反馈「歌词已导入」可见并 ~4s 消失、`files/music/lyrics/<id>.lrc` 349 B UTF-8 正确；空 `.lrc` → 内联「导入歌词失败：暂无歌词」，594 KB `.lrc` → 原生 `LYRICS_TOO_LARGE` + 内联「导入歌词失败：歌词文件过大」（均无新文件写入）；40 行长歌词自动滚动（2s 高亮第02行/视口 01–18；25s 第17行/08–26，第01行已滚出；50s 第34行/23–40）且 dump `selected="true"` 随播放移动（第04→第19→第36行）；删除长歌词曲目后对应音频与 `.lrc` 删除、其余 4 个 `.lrc` 保留；共存包 lyrics2 安装启动/音乐页空态正常/两包并存/普通包仍正常（本轮未触发冷启动超时）；logcat 无 FATAL/ANR/E flutter/overflow，app.log 无 `[E]`/Exception；普通包 TOTAL PSS 731,582 KB、Native Heap 25,635 KB。证据：`D:/flutter-install/verify/{shots,dumps}/lyrics_*` 与 `lyrics2_*`。
+
+### 遗留 / 注意
+
+- 计划 §2 外的后续功能仍未开始：歌单/收藏（§3）、EQ/频谱（§4）。
+- 桌面/iOS 同目录 `.lrc` 自动外挂仅有 widget 测试，真实桌面/iOS 设备未跑；歌词 picker 无独立取消/超时 API（异常 provider 长时间阻塞的极端情况未处理）。
+- 共存包同时运行时后端 18921 端口占用回退 18922 + 首次冷启动 15s 超时偶发（点重试恢复），属既有共存环境问题，后续可评估端口探测/超时余量。
+- 模拟器当前仍在运行（普通包前台本地音乐，15 首/4 个 `.lrc`；共存包已安装 stopped；测试资产在 `/sdcard/Download/music-test/`）；需要时 `adb emu kill`。
+
+---
+
 ## 2026-12-22 P0 导入链路加固 + 手尾功能落地 + 模拟器全流程验证
 
 ### 结论 / 决策

@@ -169,6 +169,18 @@ class AppLocalizations {
       _formatMessage('musicLibraryImportReadFailed', {'name': name});
   String musicLibraryImportTooLarge(String name) =>
       _formatMessage('musicLibraryImportTooLarge', {'name': name});
+  String get musicLyricsTitle => lookup('musicLyricsTitle');
+  String get musicLyricsClose => lookup('musicLyricsClose');
+  String get musicLyricsEmpty => lookup('musicLyricsEmpty');
+  String get musicLyricsLoading => lookup('musicLyricsLoading');
+  String get musicLyricsImport => lookup('musicLyricsImport');
+  String musicLyricsImportFailed(String error) =>
+      _formatMessage('musicLyricsImportFailed', {'error': error});
+  String get musicLyricsPickTrack => lookup('musicLyricsPickTrack');
+  String get musicLyricsImported => lookup('musicLyricsImported');
+  String get musicLyricsTooLarge => lookup('musicLyricsTooLarge');
+  String get musicLyricsLibraryEmpty => lookup('musicLyricsLibraryEmpty');
+  String get musicLyricsTrackMissing => lookup('musicLyricsTrackMissing');
 
   static const Map<String, String> _zhMessages = <String, String>{
     'appTitle': '什锦铺',
@@ -238,6 +250,17 @@ class AppLocalizations {
     'musicLibraryImportStorageFull': '存储空间不足或文件过大',
     'musicLibraryImportReadFailed': '无法读取「{name}」',
     'musicLibraryImportTooLarge': '「{name}」过大，已跳过',
+    'musicLyricsTitle': '歌词',
+    'musicLyricsClose': '关闭',
+    'musicLyricsEmpty': '暂无歌词',
+    'musicLyricsLoading': '加载中…',
+    'musicLyricsImport': '导入歌词',
+    'musicLyricsImportFailed': '导入歌词失败：{error}',
+    'musicLyricsPickTrack': '选择歌曲',
+    'musicLyricsImported': '歌词已导入',
+    'musicLyricsTooLarge': '歌词文件过大',
+    'musicLyricsLibraryEmpty': '曲库为空，请先导入音乐',
+    'musicLyricsTrackMissing': '曲目已不存在',
   };
 
   static const Map<String, String> _zhHantMessages = <String, String>{
@@ -308,6 +331,17 @@ class AppLocalizations {
     'musicLibraryImportStorageFull': '儲存空間不足或檔案過大',
     'musicLibraryImportReadFailed': '無法讀取「{name}」',
     'musicLibraryImportTooLarge': '「{name}」過大，已略過',
+    'musicLyricsTitle': '歌詞',
+    'musicLyricsClose': '關閉',
+    'musicLyricsEmpty': '暫無歌詞',
+    'musicLyricsLoading': '載入中…',
+    'musicLyricsImport': '匯入歌詞',
+    'musicLyricsImportFailed': '匯入歌詞失敗：{error}',
+    'musicLyricsPickTrack': '選擇歌曲',
+    'musicLyricsImported': '歌詞已匯入',
+    'musicLyricsTooLarge': '歌詞檔案過大',
+    'musicLyricsLibraryEmpty': '曲庫為空，請先匯入音樂',
+    'musicLyricsTrackMissing': '曲目已不存在',
   };
 
   static const Map<String, String> _enMessages = <String, String>{
@@ -383,6 +417,17 @@ class AppLocalizations {
     'musicLibraryImportStorageFull': 'Not enough storage or file too large',
     'musicLibraryImportReadFailed': 'Could not read "{name}"',
     'musicLibraryImportTooLarge': '"{name}" is too large and was skipped',
+    'musicLyricsTitle': 'Lyrics',
+    'musicLyricsClose': 'Close',
+    'musicLyricsEmpty': 'No lyrics',
+    'musicLyricsLoading': 'Loading…',
+    'musicLyricsImport': 'Import lyrics',
+    'musicLyricsImportFailed': 'Failed to import lyrics: {error}',
+    'musicLyricsPickTrack': 'Choose a song',
+    'musicLyricsImported': 'Lyrics imported',
+    'musicLyricsTooLarge': 'Lyrics file is too large',
+    'musicLyricsLibraryEmpty': 'Library is empty; import music first',
+    'musicLyricsTrackMissing': 'Track no longer exists',
   };
 }
 

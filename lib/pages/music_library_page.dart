@@ -4,14 +4,17 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
 
 import '../l10n/app_localizations.dart';
 import '../services/desktop_platform.dart';
 import '../services/music_library_store.dart';
+import '../services/music_lyrics_store.dart';
 import '../services/music_picker.dart';
 import '../services/music_player.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/tablet_layout.dart';
+import 'music_lyrics_sheet.dart';
 
 class MusicLibraryPage extends StatefulWidget {
   const MusicLibraryPage({
@@ -20,6 +23,7 @@ class MusicLibraryPage extends StatefulWidget {
     this.picker,
     this.player,
     this.store,
+    this.lyricsStore,
   });
 
   /// 作为根壳层底部导航 tab 内嵌时，为浮动 dock 预留底部间距并隐藏返回按钮。
@@ -29,6 +33,7 @@ class MusicLibraryPage extends StatefulWidget {
   final MusicPicker? picker;
   final MusicPlayer? player;
   final MusicLibraryStore? store;
+  final MusicLyricsStore? lyricsStore;
 
   @override
   State<MusicLibraryPage> createState() => _MusicLibraryPageState();
@@ -38,6 +43,8 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
   late final MusicLibraryStore _store;
   late final MusicPlayer _player;
   late final MusicPicker _picker;
+  late final MusicLyricsStore _lyricsStore;
+  late final bool _ownsLyricsStore;
 
   List<MusicTrack> _tracks = const <MusicTrack>[];
   bool _loading = true;
@@ -53,6 +60,8 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
     _store = widget.store ?? MusicLibraryStore.instance;
     _player = widget.player ?? MusicPlayer.instance;
     _picker = widget.picker ?? MusicPicker.forPlatform();
+    _ownsLyricsStore = widget.lyricsStore == null;
+    _lyricsStore = widget.lyricsStore ?? MusicLyricsStore(library: _store);
     _store.changes.addListener(_reload);
     _player.addListener(_onPlayerChanged);
     unawaited(_player.restore());
@@ -64,6 +73,7 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
     _cancelProgressSubscription();
     _store.changes.removeListener(_reload);
     _player.removeListener(_onPlayerChanged);
+    if (_ownsLyricsStore) _lyricsStore.dispose();
     super.dispose();
   }
 
@@ -163,6 +173,9 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
       MusicImportResult? result;
       var failedToImport = false;
       if (files.isNotEmpty) {
+        final beforeIds = <String>{
+          for (final track in _store.tracks()) track.id,
+        };
         setState(() {
           _storeProgress = MusicImportProgress(
             total: files.length,
@@ -204,6 +217,9 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
         } catch (error) {
           failedToImport = true;
           if (mounted) _showMessage(l10n.musicLibraryImportFailed('$error'));
+        }
+        if (result != null && result.imported > 0) {
+          await _attachSidecarLyrics(beforeIds, files);
         }
       }
       if (!mounted || failedToImport) return;
@@ -360,6 +376,57 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
     ).showSnackBar(SnackBar(content: Text(message)));
   }
 
+  /// 桌面 / iOS 导入音频后，自动匹配源文件同目录同名的 `.lrc` 外挂歌词。
+  ///
+  /// 只处理本次新增且尚无歌词的曲目；失败或空文件忽略，不阻断导入。
+  /// Android 的 `stagedPath` 位于应用缓存暂存目录，无同目录 `.lrc`，不会触发。
+  Future<void> _attachSidecarLyrics(
+    Set<String> beforeIds,
+    List<MusicPickedFile> pickedFiles,
+  ) async {
+    final byName = <String, MusicPickedFile>{};
+    for (final file in pickedFiles) {
+      if (file.stagedPath.trim().isEmpty || file.name.isEmpty) continue;
+      byName.putIfAbsent(file.name, () => file);
+    }
+    if (byName.isEmpty) return;
+    final List<MusicTrack> tracks;
+    try {
+      tracks = _store.tracks();
+    } catch (_) {
+      return;
+    }
+    for (final track in tracks) {
+      if (beforeIds.contains(track.id) || track.lyricsPath.isNotEmpty) continue;
+      final staged = byName[track.sourceName];
+      if (staged == null) continue;
+      final sidecarPath = p.setExtension(staged.stagedPath, '.lrc');
+      try {
+        if (!await File(sidecarPath).exists()) continue;
+        await _lyricsStore.importSidecar(track, sidecarPath);
+      } catch (_) {
+        // 同名 .lrc 只是便捷匹配，失败不影响音频导入结果。
+      }
+    }
+  }
+
+  Future<void> _openLyrics() {
+    return showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: false,
+      backgroundColor: Colors.transparent,
+      elevation: 0,
+      builder: (sheetContext) => MusicLyricsSheet(
+        player: _player,
+        store: _store,
+        lyricsStore: _lyricsStore,
+        picker: _picker,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
@@ -401,7 +468,11 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
             if (_importing) LinearProgressIndicator(value: _progressFraction),
             Expanded(child: _buildBody(palette, l10n)),
             if (_player.current != null)
-              _MusicPlayerBar(player: _player, palette: palette),
+              _MusicPlayerBar(
+                player: _player,
+                palette: palette,
+                onOpenLyrics: _openLyrics,
+              ),
             if (embedded)
               SizedBox(
                 key: const ValueKey('music-dock-clearance'),
@@ -528,10 +599,15 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
 }
 
 class _MusicPlayerBar extends StatelessWidget {
-  const _MusicPlayerBar({required this.player, required this.palette});
+  const _MusicPlayerBar({
+    required this.player,
+    required this.palette,
+    required this.onOpenLyrics,
+  });
 
   final MusicPlayer player;
   final HomePalette palette;
+  final VoidCallback onOpenLyrics;
 
   @override
   Widget build(BuildContext context) {
@@ -557,42 +633,70 @@ class _MusicPlayerBar extends StatelessWidget {
             children: [
               Row(
                 children: [
-                  if (track.coverPath.isNotEmpty) ...[
-                    _CoverThumb(
-                      coverPath: track.coverPath,
-                      size: 40,
-                      cacheWidth: 88,
-                      fallback: Icon(
-                        LucideIcons.audio_lines,
-                        size: 18,
-                        color: palette.muted,
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                  ],
                   Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          track.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 14.5,
-                            fontWeight: FontWeight.w600,
-                            color: palette.ink,
+                    child: Tooltip(
+                      message: l10n.musicLyricsTitle,
+                      child: Semantics(
+                        button: true,
+                        label: l10n.musicLyricsTitle,
+                        child: InkWell(
+                          key: const ValueKey('music-open-lyrics'),
+                          onTap: onOpenLyrics,
+                          borderRadius: BorderRadius.circular(8),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 2,
+                              vertical: 4,
+                            ),
+                            child: Row(
+                              children: [
+                                if (track.coverPath.isNotEmpty) ...[
+                                  _CoverThumb(
+                                    coverPath: track.coverPath,
+                                    size: 40,
+                                    cacheWidth: 88,
+                                    fallback: Icon(
+                                      LucideIcons.audio_lines,
+                                      size: 18,
+                                      color: palette.muted,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 12),
+                                ],
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        track.title,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 14.5,
+                                          fontWeight: FontWeight.w600,
+                                          color: palette.ink,
+                                        ),
+                                      ),
+                                      Text(
+                                        track.subtitle.isEmpty
+                                            ? l10n.settingsMusicTitle
+                                            : track.subtitle,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          color: palette.muted,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
-                        Text(
-                          track.subtitle.isEmpty
-                              ? l10n.settingsMusicTitle
-                              : track.subtitle,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 12, color: palette.muted),
-                        ),
-                      ],
+                      ),
                     ),
                   ),
                   IconButton(

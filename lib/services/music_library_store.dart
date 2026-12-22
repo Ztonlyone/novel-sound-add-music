@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
@@ -25,6 +26,7 @@ class MusicTrack {
     required this.addedAt,
     this.durationMs = 0,
     this.coverPath = '',
+    this.lyricsPath = '',
   });
 
   final String id;
@@ -40,10 +42,17 @@ class MusicTrack {
   /// 封面图片在应用音乐目录 `covers/` 下的绝对路径；无封面时为 `''`。
   final String coverPath;
 
+  /// 歌词文件在应用音乐目录 `lyrics/<id>.lrc` 的绝对路径；无歌词时为 `''`。
+  final String lyricsPath;
+
   String get subtitle =>
       [artist, album].where((v) => v.trim().isNotEmpty).join(' · ');
 
-  MusicTrack copyWith({int? durationMs, String? coverPath}) => MusicTrack(
+  MusicTrack copyWith({
+    int? durationMs,
+    String? coverPath,
+    String? lyricsPath,
+  }) => MusicTrack(
     id: id,
     title: title,
     artist: artist,
@@ -54,6 +63,7 @@ class MusicTrack {
     addedAt: addedAt,
     durationMs: durationMs ?? this.durationMs,
     coverPath: coverPath ?? this.coverPath,
+    lyricsPath: lyricsPath ?? this.lyricsPath,
   );
 
   Map<String, dynamic> toMap() => {
@@ -67,6 +77,7 @@ class MusicTrack {
     'addedAt': addedAt,
     'durationMs': durationMs,
     'coverPath': coverPath,
+    'lyricsPath': lyricsPath,
   };
 
   static MusicTrack? fromMap(Object? raw) {
@@ -74,6 +85,7 @@ class MusicTrack {
     final id = raw['id']?.toString() ?? '';
     final filePath = raw['filePath']?.toString() ?? '';
     if (id.isEmpty || filePath.isEmpty) return null;
+    final rawLyricsPath = raw['lyricsPath'];
     return MusicTrack(
       id: id,
       title: raw['title']?.toString() ?? p.basenameWithoutExtension(filePath),
@@ -85,6 +97,7 @@ class MusicTrack {
       addedAt: _asInt(raw['addedAt']),
       durationMs: _asInt(raw['durationMs']),
       coverPath: raw['coverPath']?.toString() ?? '',
+      lyricsPath: rawLyricsPath is String ? rawLyricsPath : '',
     );
   }
 }
@@ -164,16 +177,20 @@ class MusicLibraryStore {
   static const _stateKey = 'state:playback';
   static const _directoryName = 'music';
   static const _coversDirectoryName = 'covers';
+  static const _lyricsDirectoryName = 'lyrics';
 
   /// 内嵌封面超过 5 MB 通常说明把整张扫描图或其他大图塞进了标签；
   /// 跳过保存以免应用私有目录被少量曲目迅速撑爆（正常专辑封面远小于此）。
   static const _maxCoverBytes = 5 * 1024 * 1024;
 
+  /// 歌词文本 UTF-8 字节上限，与 `LrcParser.maxFileBytes` 一致。
+  static const _maxLyricsBytes = 512 * 1024;
+
   final HiveInterface _hive;
   final Future<Directory> Function()? _dirResolver;
   Box<dynamic>? _box;
   Future<Directory>? _directoryFuture;
-  Future<void> _importTail = Future<void>.value();
+  Future<void> _operationTail = Future<void>.value();
   final Random _random = Random();
 
   /// Bumped after every mutation so pages can rebuild without polling.
@@ -260,17 +277,26 @@ class MusicLibraryStore {
     void Function(int done, int total)? onProgress,
     void Function(String name, int copiedBytes, int totalBytes)? onFileProgress,
   }) {
-    final previous = _importTail;
+    return _serialize(
+      () => _importSourcesSerial(
+        sources,
+        onProgress: onProgress,
+        onFileProgress: onFileProgress,
+      ),
+    );
+  }
+
+  /// 串行执行会改动库/文件的异步操作，避免 import / attach / remove /
+  /// updateDuration 交错导致幽灵记录、丢字段或孤儿歌词。异常只传给本次
+  /// 调用方，不影响队列后续操作（`finally` 总会推进）。
+  Future<T> _serialize<T>(Future<T> Function() action) {
+    final previous = _operationTail;
     final release = Completer<void>();
-    _importTail = release.future;
+    _operationTail = release.future;
     return () async {
       await previous;
       try {
-        return await _importSourcesSerial(
-          sources,
-          onProgress: onProgress,
-          onFileProgress: onFileProgress,
-        );
+        return await action();
       } finally {
         release.complete();
       }
@@ -295,6 +321,7 @@ class MusicLibraryStore {
       final source = sources[i];
       File? target;
       var coverPath = '';
+      var lyricsPath = '';
       try {
         if (!isSupportedAudioName(source.name)) {
           failures.add(
@@ -343,6 +370,11 @@ class MusicLibraryStore {
               coverPath = tags != null && tags.hasPicture
                   ? await _writeCover(id, tags, directory)
                   : '';
+              final embeddedLyrics = tags?.lyrics;
+              lyricsPath =
+                  embeddedLyrics != null && embeddedLyrics.trim().isNotEmpty
+                  ? await _writeLyrics(id, embeddedLyrics, directory)
+                  : '';
               final track = MusicTrack(
                 id: id,
                 title: title,
@@ -353,6 +385,7 @@ class MusicLibraryStore {
                 sizeBytes: sizeBytes,
                 addedAt: DateTime.now().millisecondsSinceEpoch,
                 coverPath: coverPath,
+                lyricsPath: lyricsPath,
               );
               await box.put('$_keyPrefix$id', track.toMap());
               imported++;
@@ -363,7 +396,7 @@ class MusicLibraryStore {
         AppLog.w('music', '导入失败 ${source.name}: $error');
         // 任一步失败都清理本次已落盘的音频与封面，不留半截/孤儿文件；
         // 只删本次新建的 target，不碰旧记录的文件。
-        await _cleanupImportArtifacts(target, coverPath);
+        await _cleanupImportArtifacts(target, coverPath, lyricsPath);
         failures.add(
           MusicImportFailure(
             name: source.name,
@@ -455,7 +488,11 @@ class MusicLibraryStore {
     }
   }
 
-  Future<void> _cleanupImportArtifacts(File? target, String coverPath) async {
+  Future<void> _cleanupImportArtifacts(
+    File? target,
+    String coverPath,
+    String lyricsPath,
+  ) async {
     if (target != null) {
       try {
         if (await target.exists()) await target.delete();
@@ -469,6 +506,14 @@ class MusicLibraryStore {
         if (await cover.exists()) await cover.delete();
       } catch (error) {
         AppLog.w('music', '清理导入封面失败 $coverPath: $error');
+      }
+    }
+    if (lyricsPath.isNotEmpty) {
+      try {
+        final lyrics = File(lyricsPath);
+        if (await lyrics.exists()) await lyrics.delete();
+      } catch (error) {
+        AppLog.w('music', '清理导入歌词失败 $lyricsPath: $error');
       }
     }
   }
@@ -499,6 +544,40 @@ class MusicLibraryStore {
       if (cover != null) {
         try {
           if (await cover.exists()) await cover.delete();
+        } catch (_) {
+          // 清理半成品失败不影响导入结果。
+        }
+      }
+      return '';
+    }
+  }
+
+  /// 把内嵌歌词以 UTF-8 写到 `<music>/lyrics/<id>.lrc`；超过上限或任何失败
+  /// 只记日志并清理半成品，返回 `''`，绝不阻断导入。
+  Future<String> _writeLyrics(
+    String id,
+    String lyrics,
+    Directory musicDirectory,
+  ) async {
+    File? file;
+    try {
+      final bytes = utf8.encode(lyrics);
+      if (bytes.length > _maxLyricsBytes) {
+        AppLog.w('music', '歌词过大（${bytes.length} 字节），跳过: $id');
+        return '';
+      }
+      final lyricsDir = Directory(
+        p.join(musicDirectory.path, _lyricsDirectoryName),
+      );
+      if (!await lyricsDir.exists()) await lyricsDir.create(recursive: true);
+      file = File(p.join(lyricsDir.path, '$id.lrc'));
+      await file.writeAsBytes(bytes, flush: true);
+      return file.path;
+    } catch (error) {
+      AppLog.w('music', '写入歌词失败 $id: $error');
+      if (file != null) {
+        try {
+          if (await file.exists()) await file.delete();
         } catch (_) {
           // 清理半成品失败不影响导入结果。
         }
@@ -556,11 +635,18 @@ class MusicLibraryStore {
     return null;
   }
 
-  Future<void> remove(MusicTrack track) async {
+  Future<void> remove(MusicTrack track) {
+    return _serialize(() => _removeSerial(track));
+  }
+
+  Future<void> _removeSerial(MusicTrack track) async {
     final box = await _ready();
     if (box == null) throw StateError('音乐库存储不可用');
+    // 队列内重新读取最新记录：若此前排队的 attach 已更新 lyricsPath，
+    // 或 updateDuration 改过字段，都以最新文件路径为准清理，避免孤儿歌词。
+    final latest = trackById(track.id) ?? track;
     final directory = await _musicDirectory();
-    final filePath = track.filePath;
+    final filePath = latest.filePath;
     if (!p.isAbsolute(filePath) ||
         !_isWithinDirectory(directory.path, filePath)) {
       // 与封面一样防越界：只记录与跳过，不删音乐目录之外的文件。
@@ -587,8 +673,9 @@ class MusicLibraryStore {
       }
     }
     // 先删文件再删记录：文件删除失败时记录仍保留。
-    await box.delete('$_keyPrefix${track.id}');
-    if (track.coverPath.isNotEmpty) await _deleteCover(track.coverPath);
+    await box.delete('$_keyPrefix${latest.id}');
+    if (latest.coverPath.isNotEmpty) await _deleteCover(latest.coverPath);
+    if (latest.lyricsPath.isNotEmpty) await _deleteLyrics(latest.lyricsPath);
     changes.value++;
   }
 
@@ -613,6 +700,127 @@ class MusicLibraryStore {
     }
   }
 
+  /// 只删除 `_musicDirectory()/lyrics` 之下的歌词文件，防止被篡改的
+  /// `lyricsPath` 借删除操作删掉应用外部的任意文件。
+  Future<void> _deleteLyrics(String lyricsPath) async {
+    try {
+      if (!p.isAbsolute(lyricsPath)) {
+        AppLog.w('music', '忽略非绝对路径的歌词 $lyricsPath');
+        return;
+      }
+      final directory = await _musicDirectory();
+      final lyricsRoot = p.join(directory.path, _lyricsDirectoryName);
+      if (!_isWithinDirectory(lyricsRoot, lyricsPath)) {
+        AppLog.w('music', '忽略越界的歌词路径 $lyricsPath');
+        return;
+      }
+      final file = File(lyricsPath);
+      if (await file.exists()) await file.delete();
+    } catch (error) {
+      AppLog.w('music', '删除歌词失败 $lyricsPath: $error');
+    }
+  }
+
+  /// 把 UTF-8 [content] 写入 `music/lyrics/<trackId>.lrc` 并把记录里的
+  /// `lyricsPath` 更新为该路径；返回更新后的曲目。曲目不存在返回 null。
+  /// 库不可用抛 StateError；content 为空白或 UTF-8 字节 > 512 KiB 抛
+  /// ArgumentError；写入失败重新抛出 FileSystemException（不留下半截文件）。
+  ///
+  /// 与其他写操作串行。覆盖已有歌词时先写同目录临时文件，再把旧目标改名为
+  /// 备份、提交新文件；`box.put` 失败会恢复旧备份并清理新文件再 rethrow，
+  /// 旧歌词不会因覆盖失败而丢失；成功后清理备份（失败仅记日志）。
+  Future<MusicTrack?> attachLyricsText(String trackId, String content) {
+    return _serialize(() async {
+      final box = await _ready();
+      if (box == null) throw StateError('音乐库存储不可用');
+      _validateTrackId(trackId);
+      if (content.trim().isEmpty) {
+        throw ArgumentError.value(content, 'content', '歌词内容不能为空');
+      }
+      final bytes = utf8.encode(content);
+      if (bytes.length > _maxLyricsBytes) {
+        throw ArgumentError.value(
+          bytes.length,
+          'content',
+          '歌词超过 $_maxLyricsBytes 字节上限',
+        );
+      }
+      final track = trackById(trackId);
+      if (track == null) return null;
+      final directory = await _musicDirectory();
+      final lyricsDir = Directory(p.join(directory.path, _lyricsDirectoryName));
+      final target = File(p.join(lyricsDir.path, '$trackId.lrc'));
+      final stamp =
+          '${DateTime.now().microsecondsSinceEpoch}_'
+          '${_random.nextInt(1 << 20).toRadixString(16)}';
+      final temp = File('${target.path}.tmp-$stamp');
+      final backup = File('${target.path}.bak-$stamp');
+      var hasTemp = false;
+      var hasBackup = false;
+      var targetIsNew = false;
+      try {
+        if (!await lyricsDir.exists()) await lyricsDir.create(recursive: true);
+        hasTemp = true;
+        await temp.writeAsBytes(bytes, flush: true);
+        if (await target.exists()) {
+          await target.rename(backup.path);
+          hasBackup = true;
+        }
+        await temp.rename(target.path);
+        hasTemp = false;
+        targetIsNew = true;
+        final updated = track.copyWith(lyricsPath: target.path);
+        await box.put('$_keyPrefix$trackId', updated.toMap());
+        if (hasBackup) {
+          hasBackup = false;
+          try {
+            if (await backup.exists()) await backup.delete();
+          } catch (error) {
+            AppLog.w('music', '删除歌词备份失败 ${backup.path}: $error');
+          }
+        }
+        changes.value++;
+        return updated;
+      } catch (_) {
+        if (targetIsNew) await _deletePartialLyricsFile(target);
+        if (hasBackup) {
+          try {
+            if (await backup.exists()) {
+              if (!await target.exists()) {
+                await backup.rename(target.path);
+              } else {
+                await _deletePartialLyricsFile(backup);
+              }
+            }
+            hasBackup = false;
+          } catch (error) {
+            AppLog.w('music', '恢复旧歌词失败 ${backup.path}: $error');
+          }
+        }
+        if (hasTemp) await _deletePartialLyricsFile(temp);
+        rethrow;
+      }
+    });
+  }
+
+  static void _validateTrackId(String trackId) {
+    if (trackId.isEmpty ||
+        trackId == '.' ||
+        trackId == '..' ||
+        trackId.contains('/') ||
+        trackId.contains('\\')) {
+      throw ArgumentError.value(trackId, 'trackId', '非法曲目 id');
+    }
+  }
+
+  Future<void> _deletePartialLyricsFile(File file) async {
+    try {
+      if (await file.exists()) await file.delete();
+    } catch (_) {
+      // 清理半成品失败不掩盖原始错误。
+    }
+  }
+
   /// `candidate` 是否位于 `root` 目录之内（相对路径不算）。
   /// Windows 下先统一小写，避免盘符/目录大小写差异导致误判。
   static bool _isWithinDirectory(String root, String candidate) {
@@ -627,7 +835,14 @@ class MusicLibraryStore {
   }
 
   /// Playback reports the real duration once the decoder knows it.
-  Future<void> updateDuration(String id, int durationMs) async {
+  ///
+  /// 在串行队列内重新读取最新记录再写回，避免与 attach/remove 交错时
+  /// 用旧快照覆盖掉刚写入的 lyricsPath 等字段。
+  Future<void> updateDuration(String id, int durationMs) {
+    return _serialize(() => _updateDurationSerial(id, durationMs));
+  }
+
+  Future<void> _updateDurationSerial(String id, int durationMs) async {
     final box = await _ready();
     if (box == null || durationMs <= 0) return;
     final track = trackById(id);
