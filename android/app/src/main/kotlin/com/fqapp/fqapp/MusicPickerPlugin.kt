@@ -10,6 +10,8 @@ import android.os.Looper
 import android.os.StatFs
 import android.os.SystemClock
 import android.provider.OpenableColumns
+import android.system.ErrnoException
+import android.system.OsConstants
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.embedding.engine.plugins.activity.ActivityAware
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
@@ -494,7 +496,7 @@ internal class MusicPickerPlugin :
             if (!partFile.renameTo(finalFile)) {
                 return CopyResult(
                     CopyStatus.REJECTED,
-                    reason = "read_failed",
+                    reason = "storage",
                     copiedBytes = copied,
                     totalBytes = total,
                 )
@@ -507,9 +509,9 @@ internal class MusicPickerPlugin :
                 totalBytes = total,
             )
         } catch (error: IOException) {
-            return copyFailureResult(current, copied, total)
+            return copyFailureResult(current, copied, total, failureReason(error))
         } catch (error: Exception) {
-            return copyFailureResult(current, copied, total)
+            return copyFailureResult(current, copied, total, failureReason(error))
         } finally {
             current.currentInput = null
             runCatching { output?.close() }
@@ -521,12 +523,48 @@ internal class MusicPickerPlugin :
         }
     }
 
-    private fun copyFailureResult(current: ActivePick, copied: Long, total: Long): CopyResult =
+    private fun copyFailureResult(
+        current: ActivePick,
+        copied: Long,
+        total: Long,
+        reason: String = "read_failed",
+    ): CopyResult =
         if (current.cancelled.get()) {
             CopyResult(CopyStatus.CANCELLED, copiedBytes = copied, totalBytes = total)
         } else {
-            CopyResult(CopyStatus.REJECTED, reason = "read_failed", copiedBytes = copied, totalBytes = total)
+            CopyResult(CopyStatus.REJECTED, reason = reason, copiedBytes = copied, totalBytes = total)
         }
+
+    private fun failureReason(error: Throwable): String =
+        if (isStorageFailure(error)) "storage" else "read_failed"
+
+    private fun isStorageFailure(error: Throwable): Boolean {
+        var cause: Throwable? = error
+        var depth = 0
+        while (cause != null && depth < 8) {
+            if (cause is ErrnoException) {
+                val errno = cause.errno
+                if (errno == OsConstants.ENOSPC ||
+                    errno == OsConstants.EDQUOT ||
+                    errno == OsConstants.EROFS ||
+                    errno == OsConstants.EFBIG
+                ) {
+                    return true
+                }
+            }
+            val message = cause.message?.lowercase().orEmpty()
+            if (message.contains("enospc") ||
+                message.contains("no space") ||
+                message.contains("disk full") ||
+                message.contains("quota")
+            ) {
+                return true
+            }
+            cause = cause.cause
+            depth++
+        }
+        return false
+    }
 
     private fun queryUriMeta(resolver: ContentResolver, uri: Uri, seq: Int): UriMeta {
         var displayName: String? = null
@@ -563,7 +601,15 @@ internal class MusicPickerPlugin :
         if (raw == null) return null
         val cleaned = raw.filterNot { it.isISOControl() }.trim()
         if (cleaned.isEmpty()) return null
-        return if (cleaned.length > MAX_NAME_LENGTH) cleaned.take(MAX_NAME_LENGTH) else cleaned
+        if (cleaned.length <= MAX_NAME_LENGTH) return cleaned
+        val dot = cleaned.lastIndexOf('.')
+        if (dot <= 0 || dot >= cleaned.length - 1) return cleaned.take(MAX_NAME_LENGTH)
+        val extension = cleaned.substring(dot)
+        // Preserve the extension when truncating so a long display name still
+        // passes the supported-format check and keeps its suffix in the library.
+        if (extension.length >= MAX_NAME_LENGTH) return cleaned.take(MAX_NAME_LENGTH)
+        val stem = cleaned.substring(0, dot).take(MAX_NAME_LENGTH - extension.length).trimEnd()
+        return if (stem.isEmpty()) cleaned.take(MAX_NAME_LENGTH) else stem + extension
     }
 
     private fun extensionOf(name: String): String =

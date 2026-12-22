@@ -60,8 +60,9 @@ class MusicTags {
   /// 封面 MIME 类型，例如 `image/jpeg`。
   final String? pictureMime;
 
-  /// 内嵌歌词原文（ID3 `USLT`/`ULT`、FLAC `LYRICS`/`UNSYNCEDLYRICS`、
-  /// M4A `©lyr`）。保留原始文本与换行，只去掉末尾 NUL；没有时为 `null`。
+  /// 内嵌歌词原文（ID3 `USLT`/`ULT`、FLAC `LYRICS`/`UNSYNCEDLYRICS`/
+  /// `UNSYNCED_LYRICS`、M4A `©lyr`）。保留原始文本与换行，去掉末尾 NUL 与
+  /// 前缀 BOM；空白内容视为没有歌词（`null`）。
   final String? lyrics;
 
   /// 是否带有非空封面。
@@ -1482,6 +1483,7 @@ class _TagAccumulator {
       case 'LYRICS':
       case 'UNSYNCEDLYRICS':
       case 'UNSYNCED LYRICS':
+      case 'UNSYNCED_LYRICS':
         addLyrics(value);
       default:
         break;

@@ -11,10 +11,11 @@
 
 - 按 `../后续功能详细计划-2026-12-22.md` 的 P0 主线完成：Android 导入从 `file_selector_android`（整文件入内存、singleTask 丢回调风险）迁到 `DocumentPickerBridge` + 原生 `MusicPickerPlugin` 流式暂存（64 KiB 缓冲、字节级进度、可取消、格式白名单、失败回滚）；iOS/桌面保留 `file_selector` 并共用格式白名单与 store 校验。
 - 手尾 §5.1/§5.2 同步完成：音乐通知大图支持应用私有目录 `file://` 封面，音乐通知动作文案改为「上一首/下一首」（听书「上一章/下一章」不变），本地封面同时写入 `METADATA_KEY_ALBUM_ART`。
-- §5.4 补曲目行 `Semantics(selected:)` 与高亮语义测试；歌词 groundwork 完成：纯 Dart `music_lyrics.dart` LRC 解析器 + `MusicTags.lyrics` 内嵌歌词解析（ID3 USLT/ULT、FLAC LYRICS、MP4 ©lyr），尚未接入 UI/store。
+- §5.4 补曲目行 `Semantics(selected:)` 与高亮语义测试；歌词 groundwork 完成：纯 Dart `music_lyrics.dart` LRC 解析器 + `MusicTags.lyrics` 内嵌歌词解析（ID3 USLT/ULT、FLAC LYRICS/UNSYNCEDLYRICS、MP4 ©lyr），尚未接入 UI/store。
 - 第 5 个底部 tab 内嵌页实测发现底部留白过大（dock 预留重复计算），已改为 `MediaQuery.removePadding(removeBottom: embedded)` + `music-dock-clearance`（`padding.bottom + 8`）并在模拟器复验通过。
 - 独立对抗审查发现 6 类问题（大文件写入失败可能挂起、Windows 磁盘满错误归因、文件选择器过滤丢失 oga、多文件复制进度回退、并发 token 边界、取消按钮在非原生阶段无效、Semantics 标题重复、SnackBar 名称过长），已逐一修复并补测试（主要问题聚焦 92/92 通过），全量 22 文件 **304 项全过**。
-- 最终 APK（含全部 P0 + 审查修复）：普通包 `D:/flutter-install/apk/novel-sound-music-debug-arm64-1.0.207-p0final-20261222.apk`（108,681,505 B，sha1 `00b42158681ab6635122844aa01370f1ef101f89`）；共存包 `novel-sound-music-coexist-debug-arm64-1.0.207-p0final-20261222.apk`（108,681,509 B，sha1 `505d378a76adc91e8ad9378c223fd41b5250b97e`）。
+- 收尾复审（4 个并行子代理：原生审查、歌词/测试审查、格式矩阵实测、RUNBOOK/计划文档）结论均已完成并修复：歌词 `parseFile` 截断落在 UTF-8 多字节字符中间时不误走 GBK 回退、补 `UNSYNCED_LYRICS`；原生 `sanitizeName` 超长时保留扩展名、写侧 ENOSPC/EDQUOT/EROFS/EFBIG 与 rename 失败归因为 `storage`；CI 测试清单补入 `native_player_test.dart`。格式矩阵 6 种（aac/opus/m4b/mp4/ogg/wav）实测全部 PASS。
+- 最终 APK（含全部 P0 + 两轮审查修复，版本 `p0review`）：普通包 `D:/flutter-install/apk/novel-sound-music-debug-arm64-1.0.207-p0review-20261222.apk`（108,682,521 B，sha1 `ba3f40dc6b94d6ace5d16f33dc6426b7f60a581a`）；共存包 `D:/flutter-install/apk/novel-sound-music-coexist-debug-arm64-1.0.207-p0review-20261222.apk`（108,682,529 B，sha1 `4dbb96db38de82e65b0a1f5c8778628f7f590d81`）。`p0final` 为原始提交验证包，`p0review` 为收尾复审修复后的重打包。
 
 ### 完成
 
@@ -25,21 +26,27 @@
 2. **Dart 导入链路**
    - 新 `lib/services/music_formats.dart`：白名单 mp3/flac/m4a/mp4/m4b/aac/ogg/oga/opus/wav，`canonicalAudioExtension`（oga→ogg）、`isSupportedAudioName`、`displayExtension`。
    - 新 `lib/services/music_picker.dart`：`MusicPicker` 抽象 + `AndroidMusicPicker`（客户端 token、cancelImport、discardStaged、EventChannel 进度映射）+ `FileSelectorMusicPicker`（非 Android）+ `mergeImportProgress`（原生复制 0–60% + store 0–40% 合并，多文件按 done/total 不回退）。
-   - `lib/services/music_library_store.dart`：`MusicImportResult{imported, skipped, failures}`、`onFileProgress`（>1 MiB 走 32KiB 分块复制并上报字节，失败 close 不挂起）、白名单校验 + 规范扩展名、磁盘空间/读取失败归因、`_importTail` 并发互斥保持。
-   - `lib/pages/music_library_page.dart`：可注入 `picker/player/store`；新 `_import` 接原生 outcome、失败/不支持/取消汇总 SnackBar、进度条、取消按钮（仅原生复制阶段）、`finally` 清理暂存；内嵌 dock 间距修复；行 `Semantics(selected:)` 且避免重复 label；拒绝名单最多 3 个名称。
+   - `lib/services/music_library_store.dart`：`MusicImportResult{imported, skipped, failures}`、`onFileProgress`（>1 MiB 走 dart:io 分块复制，默认约 64 KiB 块，每 256 KiB/100ms 上报字节，失败 close 不挂起）、白名单校验 + 规范扩展名、磁盘空间/读取失败归因、`_importTail` 并发互斥保持。
+   - `lib/pages/music_library_page.dart`：可注入 `picker/player/store`；新 `_import` 接原生 outcome、失败/不支持/取消汇总 SnackBar、进度条、取消按钮（原生选择/复制阶段显示，store 阶段隐藏）、`finally` 清理暂存；内嵌 dock 间距修复；行 `Semantics(selected:)` 且避免重复 label；拒绝名单最多 3 个名称。
    - l10n 新增 7 个 key（三语 ARB + 手写 `app_localizations.dart`）。
 3. **通知栏与歌词 groundwork**
    - `lib/services/music_player.dart` `_syncForeground()` 传 `coverUrl: Uri.file(coverPath).toString()` + `music: true`；`NativePlayer.startListenForeground` 新增 `music` 参数（默认 false，听书不变）；`NativePlayerPlugin` 写 `EXTRA_MUSIC`。
    - `ListenKeepAliveService.kt`：`decodeCover` 分流本地 `file://`（限定 `filesDir`、canonical 路径校验、inSampleSize=2）与 http(s)；`ensureCover` 先于通知构建清理旧封面；`isMusic` 选择 `listen_prev_track/listen_next_track`（上一首/下一首），strings.xml 新增两条、旧字符串不变。
-   - `lib/services/music_lyrics.dart`：LRC 解析（多时间戳、offset、UTF-8/UTF-16/GBK 编码探测、二分查找当前行、永不抛异常）+ 9 个 fixtures + 32 项单测。`lib/services/music_metadata.dart`：`MusicTags.lyrics` + ID3 USLT/ULT、FLAC LYRICS/UNSYNCEDLYRICS、MP4 ©lyr 解析（64 KiB 上限、永不抛异常）+ 15 项新单测。尚未接 UI/store。
-4. **测试与 CI**：新增 `music_formats_test`（17）、`music_picker_test`（41）、`music_lyrics_test`（32）；改写 `music_library_store_test`（35）、`music_library_page_test`（16），metadata +15、player +1、tab-nav 内嵌断言；`.github/workflows/music-verify.yml` 测试清单 14→17 文件。
+   - `lib/services/music_lyrics.dart`：LRC 解析（多时间戳、offset、UTF-8/UTF-16/GBK 编码探测、二分查找当前行、永不抛异常、512 KiB 截断时裁掉不完整 UTF-8 尾序列避免误走 GBK 回退）+ 9 个 fixtures + 33 项单测。`lib/services/music_metadata.dart`：`MusicTags.lyrics` + ID3 USLT/ULT、FLAC LYRICS/UNSYNCEDLYRICS/UNSYNCED LYRICS/UNSYNCED_LYRICS、MP4 ©lyr 解析（64 KiB 上限、永不抛异常；BOM/空白语义见文档注释）+ 15 项新单测。尚未接 UI/store。
+4. **测试与 CI**：新增 `music_formats_test`（17）、`music_picker_test`（41）、`music_lyrics_test`（33）；改写 `music_library_store_test`（35）、`music_library_page_test`（16），metadata +15、player +1、tab-nav 内嵌断言；`.github/workflows/music-verify.yml` 测试清单 14→18 文件（含 `native_player_test.dart`）。
 5. **对抗审查修复**：`_copyWithProgress` 去掉 `flush()` 避免异步写失败死锁；Windows ENOSPC 39/112；`FileSelectorMusicPicker` filter 保留 oga；多文件复制进度按 `done/total`；取消按钮仅在 `copying/picking` 阶段显示；Semantics 不重复标题；SnackBar 名称截断。
+6. **收尾复审修复**（`review-native` / `review-lyrics-tests`）：
+   - `MusicPickerPlugin.sanitizeName` 超长（>240 字符）截断时保留扩展名（只截 stem，stem+ext ≤240），避免合法音频因扩展名被切掉而被判 `unsupported`。
+   - `MusicPickerPlugin` 复制失败归因：读取/打开失败仍为 `read_failed`；写入/同步/rename 的 `ErrnoException`（ENOSPC/EDQUOT/EROFS/EFBIG）或含 `no space`/`disk full`/`quota`/`enospc` 的异常与 rename 失败归为 `storage`，页面显示存储不足文案。
+   - `music_lyrics.parseFile` 截断尾部不完整 UTF-8 字节；`music_metadata` Vorbis 键补 `UNSYNCED_LYRICS`；workflow 测试清单补 `native_player_test.dart`。
+   - 说明：CI 工作流只跑 `flutter analyze`/`flutter test`，不编译 Android Kotlin；原生改动靠本地 `flutter build apk` 与模拟器验证兜底。
 
 ### 验证结果
 
-- `flutter analyze --no-pub`：No issues found；`git diff --check` 干净；`format_all.sh --check --since 2f4254af` 17 files 0 changed。
-- 全量 22 个测试文件 **304 passed**（1:03）；审查修复后聚焦 3 文件 92/92 通过。
-- 普通/共存 APK 均构建成功（Kotlin 编译通过），最终包见上。
+- `flutter analyze --no-pub`：No issues found；`git diff --check` 干净；`format_all.sh --check --since 2f4254af` 17 files 0 changed（改动 Dart 文件直接 `dart format --set-exit-if-changed` 0 changed）。
+- 全量 23 个测试文件 **339 passed**（含 `native_player_test.dart`，54s）；审查修复后聚焦 3 文件 92/92 通过，歌词/metadata/native_player 聚焦 116 passed。
+- 普通/共存 APK 均构建成功（Kotlin 编译通过），最终 `p0review` 包见上；格式矩阵 6 样本实测 PASS（`p0c_*` 证据）。
+- `p0review` 新包在模拟器快速冒烟：普通包覆盖安装、启动、切到「本地音乐」曲库 11 首完好；通过原生选择器导入未入库的 `id3v24_utf8.mp3` → SnackBar「已导入 1 首」，新文件落盘 `files/music/music_1797920179200025_cf7c6.mp3`（64,686 B），`cache/music_pick_stage/` 为空，logcat 无 FATAL/ANR；共存包安装启动进程存活，系统同时存在 `com.fqapp.fqapp` 与 `com.fqapp.fqapp.mod`。证据 `D:/flutter-install/verify/dumps/p0review_*`。
 - **模拟器端到端（`emulator-5554`，普通包）**：
   - 第 5 个 tab 内嵌留白：播放器白条底 y=2147、dock 胶囊顶 y=2169，间隙 21px≈8dp（修复前白条 1404–1919 + 灰区约 95dp）。
   - 原生多选导入 `flac_meta.flac` + `plain_tone.mp3`：SnackBar 计数正确、文件与封面落盘、`sourceName` 保留原名；前台 Activity 确认为 `com.fqapp.fqapp/.DocumentPickerActivity`。
@@ -48,16 +55,17 @@
   - 不支持格式：`sample.wma`/`sample.ape` 在 DocumentsUI 可见；选 `sample.wma` → SnackBar「不支持的格式：sample.wma」，无新文件入库（`dumps/manual_2e_selected.xml`、`shots/manual_2e_unsupported.png`）。
   - 通知：带封面曲目通知大图 `BITMAP 120x120`、动作「上一首/暂停/下一首/关闭」、媒体卡片显示封面；无封面曲目 `largeIcon=null`、无残留、动作仍为上一首/下一首（`p0b_2g_*`）。
   - `dispatch next/previous` 中途播放态：media_session 从 测试歌曲A → 测试歌曲C → 测试歌曲A，均 PLAYING 且 metadata 正确（`p0b_2h_*`）。
+  - 格式矩阵（`verify-format-matrix`，最终包）：`aac_tone.aac`、`m4b_tone.m4b`、`mp4_tone.mp4`、`ogg_meta.ogg`、`opus_tone.opus`、`wav_tone.wav` 全部导入成功且 PLAYING、metadata 正确，队列播完停在末曲；无 FATAL/ExoPlayer 错误（`dumps/p0c_*`）。
   - logcat 无 FATAL/ANR/E flutter（uiautomator 子进程除外）。
-- 证据：`D:/flutter-install/verify/shots/` 与 `dumps/` 下 `p0_*`、`p0b_*`、`manual_*` 前缀文件。
+- 证据：`D:/flutter-install/verify/shots/` 与 `dumps/` 下 `p0_*`、`p0b_*`、`p0c_*`、`manual_*` 前缀文件。
 
 ### 遗留 / 注意
 
 - 歌词解析与 LRC 解析器已就绪但**尚未接入 UI/store**（`MusicTrack` 无 lyricsPath、无歌词面板）；歌单/收藏、EQ/频谱未实施；按计划后续推进。
-- 格式矩阵中 aac/opus/m4b/mp4 的可播放性未逐项实测（wma/ape 已被拒绝提示覆盖）；`sample.ape` 内容是改名 MP3，只验证拒绝链路。
-- 模拟器保持运行（app 停在曲库页）；共存包未上机（上一版真机验证已通过，本版仅构建）。
-- 两个验证/审查代理因模型 429 限额中断，剩余项由 main 接手完成；审查 Workflow 5 维度中 2 个 finder 完成、3 个因限额失败，已对完成的 2 维度全部修复。
-- 下个工作日入口：`../后续功能详细计划-2026-12-22.md` 的歌词 UI/store 接入、歌单/收藏、EQ，以及格式矩阵实测回填。
+- 格式矩阵 6 种全部实测 PASS；`sample.ape` 内容是改名 MP3，只验证拒绝链路（wma/ape 均由拒绝提示覆盖）。
+- 模拟器保持运行（普通包停在曲库页，共存包已安装但已停止，均不冲突）；共存包未真机验证（上一版真机验证已通过；本版与普通包在同一构建环境产出，仅包名/标签不同）。
+- 收尾 4 个子代理（`review-native`、`review-lyrics-tests`、`verify-format-matrix`、`docs-runbook-plan`）均按时回报并完成；此前的 429 限额问题由模型切换解决。
+- 下个工作日入口：`../后续功能详细计划-2026-12-22.md` 的歌词 UI/store 接入、歌单/收藏、EQ。
 
 ---
 

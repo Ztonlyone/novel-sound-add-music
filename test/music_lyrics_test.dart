@@ -547,6 +547,30 @@ void main() {
       expect(bigDoc!.title, '大文件');
       expect(_lines(bigDoc), [(_ms(1000), '可见')]);
     });
+
+    test('512 KiB 截断落在 UTF-8 多字节字符中间时不误走 GBK 回退', () async {
+      final temp = await Directory.systemTemp.createTemp('music_lyrics_cut_');
+      addTearDown(() => deleteTempDir(temp));
+      final path = '${temp.path}/cut_utf8.lrc';
+      final header = utf8.encode('[ti:截断测试]\n[00:01.00]可见歌词\n');
+      // 让边界前的填充长度使 512 KiB 截断点落在 3 字节中文字符中间。
+      var padCount = 0;
+      while ((LrcParser.maxFileBytes - header.length - padCount) % 3 == 0) {
+        padCount++;
+      }
+      final bytes = <int>[
+        ...header,
+        ...List<int>.filled(padCount, 0x20),
+        ...utf8.encode('中' * ((LrcParser.maxFileBytes + 64) ~/ 3)),
+      ];
+      File(path).writeAsBytesSync(bytes);
+      expect(File(path).lengthSync(), greaterThan(LrcParser.maxFileBytes));
+
+      final doc = await LrcParser.parseFile(path);
+      expect(doc, isNotNull);
+      expect(doc!.title, '截断测试');
+      expect(_lines(doc), [(_ms(1000), '可见歌词')]);
+    });
   });
 
   group('fixture 文件', () {

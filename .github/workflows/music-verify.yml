@@ -76,6 +76,7 @@ jobs:
             test/music_metadata_test.dart
             test/music_metadata_fixtures_test.dart
             test/music_player_test.dart
+            test/native_player_test.dart
             test/music_page_theme_test.dart
             test/music_formats_test.dart
             test/music_picker_test.dart

@@ -263,7 +263,12 @@ abstract final class LrcParser {
       }
       final count = length > maxFileBytes ? maxFileBytes : length;
       final bytes = await handle.read(count);
-      return parseBytes(bytes);
+      // 截断位置可能落在 UTF-8 多字节字符中间：先裁掉尾部不完整序列，
+      // 否则严格 UTF-8 解码失败后会误走 GBK 回退，把整份歌词解成乱码。
+      final safeBytes = length > maxFileBytes
+          ? _trimIncompleteUtf8Tail(bytes)
+          : bytes;
+      return parseBytes(safeBytes);
     } catch (_) {
       return null;
     } finally {
@@ -498,6 +503,34 @@ String decodeLrcBytes(List<int> bytes) {
 
 String _stripLeadingBom(String text) =>
     text.startsWith('\uFEFF') ? text.substring(1) : text;
+
+/// 去掉末尾不完整的 UTF-8 多字节序列（文件按字节上限截断时可能出现）。
+Uint8List _trimIncompleteUtf8Tail(Uint8List data) {
+  if (data.isEmpty) return data;
+  var index = data.length - 1;
+  var continuation = 0;
+  while (index >= 0 && continuation < 3 && (data[index] & 0xC0) == 0x80) {
+    index--;
+    continuation++;
+  }
+  if (index < 0) return data;
+  final lead = data[index];
+  final int expected;
+  if (lead < 0x80) {
+    expected = 1;
+  } else if ((lead & 0xE0) == 0xC0) {
+    expected = 2;
+  } else if ((lead & 0xF0) == 0xE0) {
+    expected = 3;
+  } else if ((lead & 0xF8) == 0xF0) {
+    expected = 4;
+  } else {
+    return data;
+  }
+  if (data.length - index >= expected) return data;
+  // 末尾序列不完整：截到该序列起始字节之前。
+  return Uint8List.sublistView(data, 0, index);
+}
 
 String _decodeUtf16(Uint8List bytes, int start, {required bool littleEndian}) {
   final count = (bytes.length - start) ~/ 2;
