@@ -43,7 +43,7 @@
 
 - 计划 §4（EQ / 频谱）尚未开始。
 - 已知限制：详情页缺失文件仅进入/`store.changes` 时同步 `existsSync` 检查（大歌单在 UI 线程，后续可异步/回前台刷新）；`onReorder` deprecated 迁移注意；详情页四主题×亮暗矩阵未单独跑（颜色均取 `HomePalette`，已测 320/768/1280 宽度与墨水屏）；`embeddedInShell` 未用；英文计数用 `song(s)`。
-- 模拟器状态：本轮结束时仍在运行（playlist2 普通包，数据含我的收藏/Night/Work 等）；需要时 `adb emu kill`。
+- 模拟器已在收尾时关闭（`adb devices` 为空）；AVD 数据保留：playlist2 普通包（曲库 13 首、4 个 `.lrc`；歌单 我的收藏 0 / Night 1（测试歌曲A）/ Work 0）、共存包 `playlist2` 已安装 stopped。重启命令见交接文档 §4 / RUNBOOK。
 
 ---
 
