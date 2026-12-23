@@ -16,12 +16,14 @@ import '../services/music_library_store.dart';
 import '../services/music_lyrics.dart';
 import '../services/music_lyrics_store.dart';
 import '../services/music_picker.dart';
+import '../services/music_playback_settings.dart';
 import '../services/music_player.dart';
 import '../services/music_spectrum.dart';
 import '../services/music_spectrum_style.dart';
 import '../services/renderer_capabilities.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/spectrum_visualizer.dart';
+import 'music_playback_settings_sheet.dart';
 
 /// 封面模糊层的高斯模糊半径（逻辑像素）。
 const double _coverBlurSigma = 28.0;
@@ -642,6 +644,18 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage>
       elevation: 0,
       builder: (_) =>
           _BackgroundSheet(appearance: _appearance, imagePicker: _imagePicker),
+    );
+  }
+
+  Future<void> _openPlaybackSettings() {
+    return showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: false,
+      backgroundColor: Colors.transparent,
+      elevation: 0,
+      builder: (_) => MusicPlaybackSettingsSheet(player: widget.player),
     );
   }
 
@@ -1477,6 +1491,34 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage>
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               IconButton(
+                key: const ValueKey('music-now-playing-play-mode'),
+                tooltip: l10n.musicPlayModeCurrent(
+                  musicPlaybackModeLabel(
+                    l10n,
+                    widget.player.playbackSettings.mode,
+                  ),
+                ),
+                color:
+                    widget.player.playbackSettings.mode ==
+                        MusicPlaybackMode.list
+                    ? ink
+                    : accent,
+                disabledColor: ink.withValues(alpha: 0.32),
+                onPressed: track == null
+                    ? null
+                    : () => unawaited(
+                        widget.player.updatePlaybackSettings(
+                          widget.player.playbackSettings.copyWith(
+                            mode: widget.player.playbackSettings.mode.next,
+                          ),
+                        ),
+                      ),
+                icon: Icon(
+                  musicPlaybackModeIcon(widget.player.playbackSettings.mode),
+                  size: 22,
+                ),
+              ),
+              IconButton(
                 key: const ValueKey('music-now-playing-previous'),
                 tooltip: l10n.musicLibraryPrevious,
                 color: ink,
@@ -1508,6 +1550,14 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage>
                 disabledColor: ink.withValues(alpha: 0.32),
                 onPressed: widget.player.hasNext ? widget.player.next : null,
                 icon: const Icon(LucideIcons.skip_forward, size: 24),
+              ),
+              IconButton(
+                key: const ValueKey('music-now-playing-playback-settings'),
+                tooltip: l10n.musicPlaybackSettingsTitle,
+                color: ink,
+                disabledColor: ink.withValues(alpha: 0.32),
+                onPressed: _openPlaybackSettings,
+                icon: const Icon(LucideIcons.settings_2, size: 20),
               ),
             ],
           ),

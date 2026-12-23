@@ -12,6 +12,7 @@ import 'package:fqapp/pages/music_playlist_page.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/music_library_store.dart';
+import 'package:fqapp/services/music_playback_settings.dart';
 import 'package:fqapp/services/music_player.dart';
 import 'package:fqapp/widgets/home/home_design.dart';
 
@@ -30,6 +31,20 @@ final _pngBytes = base64Decode(
 
 /// 可驱动的 [MusicPlayer] 测试替身：记录 [playQueue] 调用并支持切换当前曲目。
 class _FakePlayer extends ChangeNotifier implements MusicPlayer {
+  MusicPlaybackSettings _playbackSettings = const MusicPlaybackSettings();
+  final List<MusicPlaybackSettings> playbackSettingsUpdates =
+      <MusicPlaybackSettings>[];
+
+  @override
+  MusicPlaybackSettings get playbackSettings => _playbackSettings;
+
+  @override
+  Future<void> updatePlaybackSettings(MusicPlaybackSettings settings) async {
+    playbackSettingsUpdates.add(settings);
+    _playbackSettings = settings;
+    notifyListeners();
+  }
+
   _FakePlayer({MusicTrack? current}) {
     _current = current;
   }

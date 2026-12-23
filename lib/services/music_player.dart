@@ -1,11 +1,15 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 
 import 'app_log.dart';
 import 'music_audio_fx.dart';
 import 'music_library_store.dart';
+import 'music_playback_settings.dart';
 import 'native_player.dart';
+
+enum _VolumeRampKind { songFadeIn, songFadeOut, volume }
 
 /// Local-music transport. Deliberately independent from the audiobook
 /// controller: `NativePlayer` accepts a plain `file://` URI with an empty key,
@@ -14,13 +18,27 @@ import 'native_player.dart';
 /// Music and audiobooks share one media session, so playback is mutually
 /// exclusive through the existing `NativePlayer.beforePlay` gate.
 class MusicPlayer extends ChangeNotifier {
-  MusicPlayer._();
+  MusicPlayer._({
+    MusicPlaybackSettings initialSettings = const MusicPlaybackSettings(),
+    math.Random? random,
+  }) : _settings = initialSettings,
+       _audibleVolume = initialSettings.volume,
+       _random = random ?? math.Random();
 
   static final MusicPlayer instance = MusicPlayer._();
 
   /// Creates an isolated player for tests; the app uses [instance].
+  ///
+  /// 默认关闭渐入渐出以保持非渐变用例的确定性；需要验证渐变时显式传入
+  /// `settings: const MusicPlaybackSettings()`（生产默认值）。
   @visibleForTesting
-  factory MusicPlayer.forTesting() => MusicPlayer._();
+  factory MusicPlayer.forTesting({
+    MusicPlaybackSettings settings = const MusicPlaybackSettings(
+      songFadeEnabled: false,
+      volumeFadeEnabled: false,
+    ),
+    math.Random? random,
+  }) => MusicPlayer._(initialSettings: settings, random: random);
 
   final String _owner = NativePlayer.allocateRemoteOwner();
 
@@ -37,6 +55,18 @@ class MusicPlayer extends ChangeNotifier {
   Timer? _stateTimer;
   Timer? _seekSaveTimer;
   Object? _error;
+
+  MusicPlaybackSettings _settings;
+  double _audibleVolume;
+  final math.Random _random;
+  final List<int> _shuffleBag = <int>[];
+  final List<int> _shuffleHistory = <int>[];
+  int _actionEpoch = 0;
+  int _rampEpoch = 0;
+  Timer? _rampTimer;
+  Completer<void>? _rampCompleter;
+  _VolumeRampKind? _rampKind;
+  Future<void>? _navigationFuture;
 
   /// 高频位置通知（每个原生 position 事件，约 200ms）；不触发
   /// [notifyListeners]。
@@ -58,11 +88,25 @@ class MusicPlayer extends ChangeNotifier {
       _index >= 0 && _index < _queue.length ? _queue[_index] : null;
   Object? get error => _error;
 
+  /// 当前播放设置（模式、渐入渐出开关、应用内音量）。
+  MusicPlaybackSettings get playbackSettings => _settings;
+
   /// Playback intent follows `playWhenReady` so the UI, [toggle] and the media
   /// notification agree even while the player is buffering.
   bool get playing => _player?.playWhenReady ?? false;
-  bool get hasPrevious => _index > 0;
-  bool get hasNext => _index >= 0 && _index + 1 < _queue.length;
+  bool get hasPrevious {
+    if (_settings.mode == MusicPlaybackMode.shuffle) {
+      return _shuffleHistory.isNotEmpty;
+    }
+    return _index > 0;
+  }
+
+  bool get hasNext {
+    if (_index < 0 || _index >= _queue.length) return false;
+    if (_settings.mode == MusicPlaybackMode.shuffle) return _queue.length > 1;
+    return _index + 1 < _queue.length;
+  }
+
   Duration get position => _player?.position ?? _pendingPosition;
   Duration get duration {
     final known = _player?.duration ?? Duration.zero;
@@ -73,9 +117,76 @@ class MusicPlayer extends ChangeNotifier {
         : Duration(milliseconds: track.durationMs);
   }
 
+  Future<void> updatePlaybackSettings(MusicPlaybackSettings settings) async {
+    final previous = _settings;
+    if (settings == previous) return;
+    final modeChanged = settings.mode != previous.mode;
+    final volumeChanged = settings.volume != previous.volume;
+    final volumeFadeDisabled =
+        previous.volumeFadeEnabled && !settings.volumeFadeEnabled;
+    final songFadeDisabled =
+        previous.songFadeEnabled && !settings.songFadeEnabled;
+    _settings = settings;
+    if (modeChanged) _resetShuffleState();
+    final player = _player;
+    final songFadeOutActive =
+        _rampKind == _VolumeRampKind.songFadeOut && _rampTimer != null;
+    if (!songFadeOutActive) {
+      if (volumeChanged) {
+        if (player != null && player.playWhenReady) {
+          if (settings.volumeFadeEnabled) {
+            unawaited(
+              _rampVolumeTo(
+                player: player,
+                generation: _generation,
+                target: settings.volume,
+                duration: kMusicVolumeFadeDuration,
+                kind: _VolumeRampKind.volume,
+              ),
+            );
+          } else {
+            _cancelVolumeRamp();
+            _applyVolumeToPlayer(player, settings.volume);
+          }
+        } else if (player != null) {
+          _cancelVolumeRamp();
+          _applyVolumeToPlayer(player, settings.volume);
+        } else {
+          _audibleVolume = settings.volume;
+        }
+      } else if (volumeFadeDisabled &&
+          _rampKind == _VolumeRampKind.volume &&
+          _rampTimer != null) {
+        _cancelVolumeRamp();
+        if (player != null) _applyVolumeToPlayer(player, settings.volume);
+      } else if (songFadeDisabled &&
+          _rampKind == _VolumeRampKind.songFadeIn &&
+          _rampTimer != null) {
+        _cancelVolumeRamp();
+        if (player != null) _applyVolumeToPlayer(player, settings.volume);
+      }
+    }
+    notifyListeners();
+    if (modeChanged && player != null) {
+      unawaited(_syncForeground());
+    }
+    await _persistSettings();
+  }
+
+  Future<void> _persistSettings() async {
+    try {
+      await MusicLibraryStore.instance.savePlaybackSettingsConfig(
+        _settings.toMap(),
+      );
+    } catch (_) {
+      // 持久化失败不影响当前会话。
+    }
+  }
+
   Future<void> playQueue(List<MusicTrack> tracks, int index) async {
     if (tracks.isEmpty) return;
     _queue = List<MusicTrack>.unmodifiable(tracks);
+    _resetShuffleState();
     await _load(index.clamp(0, _queue.length - 1));
   }
 
@@ -85,7 +196,25 @@ class MusicPlayer extends ChangeNotifier {
     if (_restored || _player != null) return;
     _restored = true;
     final state = await MusicLibraryStore.instance.playbackState();
-    if (state == null || state.queueIds.isEmpty) return;
+    var settingsChanged = false;
+    try {
+      final stored = MusicLibraryStore.instance.playbackSettingsConfig();
+      if (stored != null) {
+        final loaded = MusicPlaybackSettings.fromMap(stored);
+        if (loaded != _settings) {
+          _settings = loaded;
+          _audibleVolume = loaded.volume;
+          settingsChanged = true;
+        }
+      }
+    } catch (_) {
+      // 读取配置失败保持当前设置。
+    }
+    if (state == null || state.queueIds.isEmpty) {
+      if (settingsChanged) notifyListeners();
+      return;
+    }
+    _resetShuffleState();
     final byId = <String, MusicTrack>{
       for (final track in MusicLibraryStore.instance.tracks()) track.id: track,
     };
@@ -132,6 +261,8 @@ class MusicPlayer extends ChangeNotifier {
     final player = _player;
     if (player == null) return;
     final generation = _generation;
+    final actionEpoch = ++_actionEpoch;
+    _cancelVolumeRamp();
     try {
       final knownDuration = duration;
       final atEnd =
@@ -141,20 +272,22 @@ class MusicPlayer extends ChangeNotifier {
               position >= knownDuration - const Duration(milliseconds: 500));
       if (atEnd) {
         await player.seek(Duration.zero);
-        if (generation != _generation) return;
+        if (generation != _generation || actionEpoch != _actionEpoch) return;
         _pendingPosition = Duration.zero;
         _setPositionTick(Duration.zero);
         _lastPositionSecond = -1;
       }
       _completedHandled = false;
+      _preparePlaybackVolume(player);
       await player.play();
-      if (generation != _generation) return;
+      if (generation != _generation || actionEpoch != _actionEpoch) return;
       _error = null;
       _installRemoteHandler();
       _startStateTimer();
+      _startSongFadeIn(player, generation);
       await _syncForeground();
     } catch (error) {
-      if (generation != _generation) return;
+      if (generation != _generation || actionEpoch != _actionEpoch) return;
       _error = error;
       AppLog.w('music', '继续播放失败: $error');
       if (player.position > Duration.zero) {
@@ -162,32 +295,93 @@ class MusicPlayer extends ChangeNotifier {
       }
       await _releasePlayer();
     }
-    if (generation != _generation) return;
+    if (generation != _generation || actionEpoch != _actionEpoch) return;
     notifyListeners();
   }
 
   Future<void> pause() async {
     final player = _player;
+    final generation = _generation;
+    final actionEpoch = ++_actionEpoch;
     if (player != null) {
+      if (_settings.songFadeEnabled &&
+          player.playWhenReady &&
+          _audibleVolume > 0.001) {
+        await _rampVolumeTo(
+          player: player,
+          generation: generation,
+          target: 0.0,
+          duration: kMusicSongFadeOutDuration,
+          kind: _VolumeRampKind.songFadeOut,
+        );
+        if (actionEpoch != _actionEpoch ||
+            generation != _generation ||
+            !identical(_player, player)) {
+          return;
+        }
+      } else {
+        _cancelVolumeRamp();
+        if (!identical(_player, player)) return;
+      }
       try {
         await player.pause();
       } catch (error) {
         _error = error;
         AppLog.w('music', '暂停失败: $error');
       }
+      if (actionEpoch != _actionEpoch ||
+          generation != _generation ||
+          !identical(_player, player)) {
+        return;
+      }
     }
+    _cancelVolumeRamp();
     await _saveState();
     await _syncForeground();
     notifyListeners();
   }
 
-  Future<void> next() async {
+  Future<void> next() => _runNavigation(_next);
+
+  Future<void> previous() => _runNavigation(_previous);
+
+  Future<void> _runNavigation(Future<void> Function() action) async {
+    final pending = _navigationFuture;
+    if (pending != null) {
+      try {
+        await pending;
+      } catch (_) {
+        // 前一次切歌已自行吞错；继续执行本次导航。
+      }
+    }
+    final future = action();
+    _navigationFuture = future;
+    try {
+      await future;
+    } finally {
+      if (identical(_navigationFuture, future)) _navigationFuture = null;
+    }
+  }
+
+  Future<void> _next() async {
     if (!hasNext) return;
+    if (_settings.mode == MusicPlaybackMode.shuffle) {
+      final target = _nextShuffleIndex();
+      if (target == null) return;
+      _pushShuffleHistory(_index);
+      await _load(target);
+      return;
+    }
     await _load(_index + 1);
   }
 
-  Future<void> previous() async {
+  Future<void> _previous() async {
     if (!hasPrevious) return;
+    if (_settings.mode == MusicPlaybackMode.shuffle) {
+      final target = _shuffleHistory.removeLast();
+      await _load(target);
+      return;
+    }
     await _load(_index - 1);
   }
 
@@ -219,7 +413,9 @@ class MusicPlayer extends ChangeNotifier {
   }
 
   Future<void> stop() async {
-    await _haltPlayer();
+    final actionEpoch = ++_actionEpoch;
+    final halted = await _haltPlayer(fadeOut: true, actionEpoch: actionEpoch);
+    if (!halted) return;
     await _saveState();
     notifyListeners();
   }
@@ -229,12 +425,36 @@ class MusicPlayer extends ChangeNotifier {
     final index = _queue.indexWhere((track) => track.id == id);
     if (index < 0) return;
     if (current?.id == id) {
-      await _haltPlayer();
+      final generation = _generation;
+      final actionEpoch = ++_actionEpoch;
+      final halted = await _haltPlayer(fadeOut: true, actionEpoch: actionEpoch);
+      if (generation != _generation) {
+        // 切歌/重新加载已接管：仍必须把删除曲目从队列移除并修正索引。
+        final removedIndex = _queue.indexWhere((track) => track.id == id);
+        if (removedIndex >= 0) {
+          _queue = List<MusicTrack>.unmodifiable([
+            for (final track in _queue)
+              if (track.id != id) track,
+          ]);
+          if (_index > removedIndex) _index -= 1;
+          if (_index >= _queue.length) _index = _queue.length - 1;
+          _resetShuffleState();
+          notifyListeners();
+          await _saveState();
+        }
+        return;
+      }
+      if (!halted) {
+        // 渐出期间被暂停/恢复等操作抢占 actionEpoch：当前播放器仍是被删
+        // 曲目，直接完成暂停/回到起点/释放，避免留下幽灵会话。
+        await _haltPlayer(fadeOut: false);
+      }
       _queue = List<MusicTrack>.unmodifiable([
         for (final track in _queue)
           if (track.id != id) track,
       ]);
       _index = -1;
+      _resetShuffleState();
       _pendingPosition = Duration.zero;
       _setPositionTick(Duration.zero);
       _completedHandled = false;
@@ -248,14 +468,41 @@ class MusicPlayer extends ChangeNotifier {
     ]);
     if (_index > index) _index -= 1;
     if (_index >= _queue.length) _index = _queue.length - 1;
+    _resetShuffleState();
     notifyListeners();
     await _saveState();
   }
 
+  void _resetShuffleState() {
+    _shuffleBag.clear();
+    _shuffleHistory.clear();
+  }
+
+  int? _nextShuffleIndex() {
+    final count = _queue.length;
+    if (count <= 1) return null;
+    _shuffleBag.removeWhere((i) => i < 0 || i >= count || i == _index);
+    if (_shuffleBag.isEmpty) {
+      final candidates = <int>[
+        for (var i = 0; i < count; i++)
+          if (i != _index) i,
+      ]..shuffle(_random);
+      _shuffleBag.addAll(candidates);
+    }
+    if (_shuffleBag.isEmpty) return null;
+    return _shuffleBag.removeAt(0);
+  }
+
+  void _pushShuffleHistory(int index) {
+    if (index < 0 || index >= _queue.length) return;
+    _shuffleHistory.add(index);
+    if (_shuffleHistory.length > 100) {
+      _shuffleHistory.removeAt(0);
+    }
+  }
+
   Future<void> _load(int index, {int startMs = 0}) async {
     if (index < 0 || index >= _queue.length) return;
-    if (_player != null) await _saveState();
-    final generation = ++_generation;
     final track = _queue[index];
     if (startMs <= 0) {
       startMs = 0;
@@ -264,6 +511,36 @@ class MusicPlayer extends ChangeNotifier {
       // track already completed and never play.
       startMs = 0;
     }
+    final previousPlayer = _player;
+    final previousFinished =
+        previousPlayer == null ||
+        _completedHandled ||
+        previousPlayer.completed ||
+        !previousPlayer.playWhenReady;
+    final actionEpoch = ++_actionEpoch;
+    final generation = ++_generation;
+    if (previousPlayer != null) {
+      await _saveState();
+      if (generation != _generation || actionEpoch != _actionEpoch) return;
+    }
+    if (previousPlayer != null &&
+        !previousFinished &&
+        _settings.songFadeEnabled &&
+        _audibleVolume > 0.001) {
+      await _rampVolumeTo(
+        player: previousPlayer,
+        generation: generation,
+        target: 0.0,
+        duration: kMusicSongFadeOutDuration,
+        kind: _VolumeRampKind.songFadeOut,
+      );
+      if (generation != _generation || actionEpoch != _actionEpoch) return;
+    } else {
+      _cancelVolumeRamp();
+      if (generation != _generation || actionEpoch != _actionEpoch) return;
+    }
+
+    // 旧曲渐出完成（且未被暂停/停止等后续操作打断）后才提交新曲目状态。
     _index = index;
     _error = null;
     _completedHandled = false;
@@ -275,7 +552,7 @@ class MusicPlayer extends ChangeNotifier {
     notifyListeners();
 
     await _releasePlayer();
-    if (generation != _generation) return;
+    if (generation != _generation || actionEpoch != _actionEpoch) return;
 
     final player = NativePlayer(audioOnly: true, musicFx: true);
     _player = player;
@@ -286,23 +563,31 @@ class MusicPlayer extends ChangeNotifier {
         '',
         startMs: startMs > 0 ? startMs : null,
       );
-      if (generation != _generation) return;
+      if (generation != _generation || actionEpoch != _actionEpoch) return;
+      _preparePlaybackVolume(player);
       unawaited(MusicAudioFx.instance.attachSession());
       await player.play();
-      if (generation != _generation) return;
+      if (generation != _generation || actionEpoch != _actionEpoch) return;
+      _startSongFadeIn(player, generation);
       _error = null;
       _installRemoteHandler();
       _startStateTimer();
       await _saveState();
-      if (generation != _generation) return;
+      if (generation != _generation || actionEpoch != _actionEpoch) return;
       await _syncForeground();
+      if (generation != _generation || actionEpoch != _actionEpoch) return;
     } catch (error) {
       if (generation != _generation) return;
+      if (actionEpoch != _actionEpoch) {
+        // 暂停/停止等后续操作已接管本次加载；若仍持有未就绪播放器则清理。
+        if (identical(_player, player)) await _releasePlayer();
+        return;
+      }
       _error = error;
       AppLog.w('music', '播放失败 ${track.title}: $error');
       await _releasePlayer();
     }
-    if (generation != _generation) return;
+    if (generation != _generation || actionEpoch != _actionEpoch) return;
     notifyListeners();
   }
 
@@ -333,8 +618,11 @@ class MusicPlayer extends ChangeNotifier {
         }
       } else if (_playingSynced) {
         _playingSynced = false;
+        if (!player.playWhenReady) _cancelVolumeRamp();
         unawaited(_saveState());
         unawaited(_syncForeground());
+      } else if (!player.playWhenReady) {
+        _cancelVolumeRamp();
       }
       notifyListeners();
     });
@@ -370,12 +658,17 @@ class MusicPlayer extends ChangeNotifier {
 
   Future<void> _handleCompleted(int generation) async {
     if (generation != _generation) return;
+    if (_settings.mode == MusicPlaybackMode.repeatOne) {
+      await resume();
+      return;
+    }
     if (hasNext) {
       await next();
       return;
     }
     final player = _player;
     if (player == null) return;
+    _cancelVolumeRamp();
     try {
       await player.pause();
     } catch (error) {
@@ -406,13 +699,39 @@ class MusicPlayer extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _haltPlayer() async {
+  Future<bool> _haltPlayer({bool fadeOut = false, int? actionEpoch}) async {
     final player = _player;
+    final generation = _generation;
     if (player != null) {
+      if (fadeOut &&
+          _settings.songFadeEnabled &&
+          player.playWhenReady &&
+          _audibleVolume > 0.001) {
+        await _rampVolumeTo(
+          player: player,
+          generation: generation,
+          target: 0.0,
+          duration: kMusicSongFadeOutDuration,
+          kind: _VolumeRampKind.songFadeOut,
+        );
+        if ((actionEpoch != null && actionEpoch != _actionEpoch) ||
+            generation != _generation ||
+            !identical(_player, player)) {
+          return false;
+        }
+      } else {
+        _cancelVolumeRamp();
+        if (!identical(_player, player)) return false;
+      }
       try {
         await player.pause();
       } catch (error) {
         AppLog.w('music', '暂停失败: $error');
+      }
+      if ((actionEpoch != null && actionEpoch != _actionEpoch) ||
+          generation != _generation ||
+          !identical(_player, player)) {
+        return false;
       }
       try {
         await player.seek(Duration.zero);
@@ -420,6 +739,11 @@ class MusicPlayer extends ChangeNotifier {
         AppLog.w('music', '回到起点失败: $error');
       }
     }
+    if ((actionEpoch != null && actionEpoch != _actionEpoch) ||
+        generation != _generation) {
+      return false;
+    }
+    _cancelVolumeRamp();
     _pendingPosition = Duration.zero;
     _setPositionTick(Duration.zero);
     _lastPositionSecond = -1;
@@ -431,6 +755,101 @@ class MusicPlayer extends ChangeNotifier {
       await NativePlayer.stopListenForeground(owner: _owner);
       NativePlayer.clearRemoteCommandHandler(owner: _owner);
     }
+    return true;
+  }
+
+  void _cancelVolumeRamp() {
+    _rampEpoch++;
+    _rampTimer?.cancel();
+    _rampTimer = null;
+    _rampKind = null;
+    final completer = _rampCompleter;
+    _rampCompleter = null;
+    if (completer != null && !completer.isCompleted) completer.complete();
+  }
+
+  void _applyVolumeToPlayer(NativePlayer player, double volume) {
+    final next = volume.clamp(0.0, 1.0).toDouble();
+    _audibleVolume = next;
+    unawaited(player.setVolume(next).catchError((Object _) {}));
+  }
+
+  Future<void> _rampVolumeTo({
+    required NativePlayer player,
+    required int generation,
+    required double target,
+    required Duration duration,
+    required _VolumeRampKind kind,
+  }) {
+    _cancelVolumeRamp();
+    final to = target.clamp(0.0, 1.0).toDouble();
+    final from = _audibleVolume;
+    if (!identical(_player, player) || generation != _generation) {
+      return Future<void>.value();
+    }
+    if (duration <= Duration.zero || (from - to).abs() < 0.001) {
+      _applyVolumeToPlayer(player, to);
+      return Future<void>.value();
+    }
+    final epoch = _rampEpoch;
+    final completer = Completer<void>();
+    _rampCompleter = completer;
+    _rampKind = kind;
+    final startedAt = DateTime.now();
+    final totalMs = duration.inMilliseconds;
+    _rampTimer = Timer.periodic(kMusicVolumeFadeStep, (timer) {
+      if (epoch != _rampEpoch) {
+        timer.cancel();
+        return;
+      }
+      if (generation != _generation || !identical(_player, player)) {
+        _cancelVolumeRamp();
+        return;
+      }
+      final elapsedMs = DateTime.now().difference(startedAt).inMilliseconds;
+      final t = totalMs <= 0
+          ? 1.0
+          : (elapsedMs / totalMs).clamp(0.0, 1.0).toDouble();
+      _applyVolumeToPlayer(player, from + (to - from) * t);
+      if (t >= 1.0) {
+        timer.cancel();
+        if (identical(_rampTimer, timer)) _rampTimer = null;
+        final pending = _rampCompleter;
+        if (identical(pending, completer)) {
+          _rampCompleter = null;
+          _rampKind = null;
+        }
+        if (!completer.isCompleted) completer.complete();
+      }
+    });
+    return completer.future;
+  }
+
+  /// 在 `player.play()` 前先把物理音量放到起点：启用歌曲渐入时从 0 开始，
+  /// 否则直接使用当前目标音量，避免起播瞬间以默认满音量漏出一帧。
+  void _preparePlaybackVolume(NativePlayer player) {
+    _cancelVolumeRamp();
+    _applyVolumeToPlayer(
+      player,
+      _settings.songFadeEnabled ? 0.0 : _settings.volume,
+    );
+  }
+
+  void _startSongFadeIn(NativePlayer player, int generation) {
+    if (!_settings.songFadeEnabled ||
+        kMusicSongFadeInDuration <= Duration.zero) {
+      _applyVolumeToPlayer(player, _settings.volume);
+      return;
+    }
+    unawaited(
+      _rampVolumeTo(
+        player: player,
+        generation: generation,
+        target: _settings.volume,
+        duration: kMusicSongFadeInDuration,
+        kind: _VolumeRampKind.songFadeIn,
+      ),
+    );
   }
 
   Future<void> _saveState() async {
@@ -529,6 +948,8 @@ class MusicPlayer extends ChangeNotifier {
   }
 
   Future<void> _releasePlayer() async {
+    _cancelVolumeRamp();
+    _audibleVolume = _settings.volume;
     _stopStateTimer();
     _seekSaveTimer?.cancel();
     _seekSaveTimer = null;

@@ -156,6 +156,18 @@ class AppLocalizations {
   String get musicLibraryPlay => lookup('musicLibraryPlay');
   String get musicLibraryPause => lookup('musicLibraryPause');
   String get musicLibraryNext => lookup('musicLibraryNext');
+  String get musicPlayModeList => lookup('musicPlayModeList');
+  String get musicPlayModeRepeatOne => lookup('musicPlayModeRepeatOne');
+  String get musicPlayModeShuffle => lookup('musicPlayModeShuffle');
+  String musicPlayModeCurrent(String mode) =>
+      _formatMessage('musicPlayModeCurrent', {'mode': mode});
+  String get musicPlaybackSettingsTitle => lookup('musicPlaybackSettingsTitle');
+  String get musicPlaybackModeSection => lookup('musicPlaybackModeSection');
+  String get musicSongFadeTitle => lookup('musicSongFadeTitle');
+  String get musicSongFadeHint => lookup('musicSongFadeHint');
+  String get musicVolumeFadeTitle => lookup('musicVolumeFadeTitle');
+  String get musicVolumeFadeHint => lookup('musicVolumeFadeHint');
+  String get musicVolumeLabel => lookup('musicVolumeLabel');
   String get musicLibraryImportCancel => lookup('musicLibraryImportCancel');
   String musicLibraryImportCancelled(int count) =>
       _formatMessage('musicLibraryImportCancelled', {'count': '$count'});
@@ -394,6 +406,17 @@ class AppLocalizations {
     'musicLibraryPlay': '播放',
     'musicLibraryPause': '暂停',
     'musicLibraryNext': '下一首',
+    'musicPlayModeList': '列表播放',
+    'musicPlayModeRepeatOne': '单曲循环',
+    'musicPlayModeShuffle': '随机播放',
+    'musicPlayModeCurrent': '播放模式：{mode}',
+    'musicPlaybackSettingsTitle': '播放设置',
+    'musicPlaybackModeSection': '播放模式',
+    'musicSongFadeTitle': '歌曲渐入渐出',
+    'musicSongFadeHint': '播放、暂停、停止与切歌时平滑升降音量',
+    'musicVolumeFadeTitle': '音量渐入渐出',
+    'musicVolumeFadeHint': '调节音量时平滑过渡，避免音量突变',
+    'musicVolumeLabel': '音量',
     'musicLibraryImportCancel': '取消导入',
     'musicLibraryImportCancelled': '已取消，已导入 {count} 首',
     'musicLibraryImportUnsupported': '{count} 个文件格式不支持',
@@ -582,6 +605,17 @@ class AppLocalizations {
     'musicLibraryPlay': '播放',
     'musicLibraryPause': '暫停',
     'musicLibraryNext': '下一首',
+    'musicPlayModeList': '列表播放',
+    'musicPlayModeRepeatOne': '單曲循環',
+    'musicPlayModeShuffle': '隨機播放',
+    'musicPlayModeCurrent': '播放模式：{mode}',
+    'musicPlaybackSettingsTitle': '播放設定',
+    'musicPlaybackModeSection': '播放模式',
+    'musicSongFadeTitle': '歌曲漸入漸出',
+    'musicSongFadeHint': '播放、暫停、停止與切歌時平滑升降音量',
+    'musicVolumeFadeTitle': '音量漸入漸出',
+    'musicVolumeFadeHint': '調節音量時平滑過渡，避免音量突變',
+    'musicVolumeLabel': '音量',
     'musicLibraryImportCancel': '取消匯入',
     'musicLibraryImportCancelled': '已取消，已匯入 {count} 首',
     'musicLibraryImportUnsupported': '{count} 個檔案格式不支援',
@@ -775,6 +809,19 @@ class AppLocalizations {
     'musicLibraryPlay': 'Play',
     'musicLibraryPause': 'Pause',
     'musicLibraryNext': 'Next track',
+    'musicPlayModeList': 'Play in order',
+    'musicPlayModeRepeatOne': 'Repeat one',
+    'musicPlayModeShuffle': 'Shuffle',
+    'musicPlayModeCurrent': 'Play mode: {mode}',
+    'musicPlaybackSettingsTitle': 'Playback settings',
+    'musicPlaybackModeSection': 'Play mode',
+    'musicSongFadeTitle': 'Song fade in/out',
+    'musicSongFadeHint':
+        'Smoothly raises and lowers volume on play, pause, stop and track changes',
+    'musicVolumeFadeTitle': 'Volume fade',
+    'musicVolumeFadeHint':
+        'Smoothly transitions volume changes instead of jumping',
+    'musicVolumeLabel': 'Volume',
     'musicLibraryImportCancel': 'Cancel import',
     'musicLibraryImportCancelled': 'Cancelled; imported {count}',
     'musicLibraryImportUnsupported': '{count} unsupported file(s)',

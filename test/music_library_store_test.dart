@@ -603,6 +603,38 @@ void main() {
     expect(state.positionMs, 0);
   });
 
+  test(
+    'state:playback_settings round-trips without bumping changes or schema',
+    () async {
+      final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+      final changesBefore = store.changes.value;
+      final schemaBefore = box.get('meta:schemaVersion');
+      final config = <String, dynamic>{
+        'mode': 'shuffle',
+        'songFadeEnabled': false,
+        'volumeFadeEnabled': true,
+        'volume': 0.4,
+      };
+      expect(store.playbackSettingsConfig(), isNull);
+
+      await store.savePlaybackSettingsConfig(config);
+
+      expect(box.get('state:playback_settings'), config);
+      expect(store.changes.value, changesBefore);
+      expect(box.get('meta:schemaVersion'), schemaBefore);
+      final read = store.playbackSettingsConfig()!;
+      expect(read, config);
+      read['mode'] = 'corrupt';
+      expect(store.playbackSettingsConfig(), config);
+
+      // Malformed stored values read as null (callers fall back to defaults).
+      await box.put('state:playback_settings', 'corrupt');
+      expect(store.playbackSettingsConfig(), isNull);
+      await box.put('state:playback_settings', <dynamic, dynamic>{1: 'bad'});
+      expect(store.playbackSettingsConfig(), isNull);
+    },
+  );
+
   test('tracks skips malformed records and fromMap applies defaults', () async {
     final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
     await box.putAll({

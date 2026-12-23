@@ -16,6 +16,7 @@ import '../services/music_desktop_lyrics.dart';
 import '../services/music_library_store.dart';
 import '../services/music_lyrics_store.dart';
 import '../services/music_picker.dart';
+import '../services/music_playback_settings.dart';
 import '../services/music_player.dart';
 import '../services/music_spectrum.dart';
 import '../services/music_spectrum_style.dart';
@@ -25,6 +26,7 @@ import '../widgets/spectrum_visualizer.dart';
 import '../widgets/tablet_layout.dart';
 import 'music_equalizer_sheet.dart';
 import 'music_now_playing_page.dart';
+import 'music_playback_settings_sheet.dart';
 import 'music_playlist_page.dart';
 
 class MusicLibraryPage extends StatefulWidget {
@@ -707,6 +709,18 @@ class _MusicLibraryPageState extends State<MusicLibraryPage>
     );
   }
 
+  Future<void> _openPlaybackSettings() {
+    return showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: false,
+      backgroundColor: Colors.transparent,
+      elevation: 0,
+      builder: (_) => MusicPlaybackSettingsSheet(player: _player),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
@@ -736,6 +750,12 @@ class _MusicLibraryPageState extends State<MusicLibraryPage>
             tooltip: l10n.musicEqualizerTitle,
             onPressed: _openEqualizer,
             icon: const Icon(LucideIcons.sliders_horizontal),
+          ),
+          IconButton(
+            key: const ValueKey('music-playback-settings'),
+            tooltip: l10n.musicPlaybackSettingsTitle,
+            onPressed: _openPlaybackSettings,
+            icon: const Icon(LucideIcons.settings_2),
           ),
           if (_importing && _storeProgress == null)
             IconButton(
@@ -1447,6 +1467,31 @@ class _MusicPlayerBar extends StatelessWidget {
                               ),
                             ),
                           ),
+                        ),
+                      ),
+                      IconButton(
+                        key: const ValueKey('music-play-mode'),
+                        tooltip: l10n.musicPlayModeCurrent(
+                          musicPlaybackModeLabel(
+                            l10n,
+                            player.playbackSettings.mode,
+                          ),
+                        ),
+                        onPressed: () => unawaited(
+                          player.updatePlaybackSettings(
+                            player.playbackSettings.copyWith(
+                              mode: player.playbackSettings.mode.next,
+                            ),
+                          ),
+                        ),
+                        icon: Icon(
+                          musicPlaybackModeIcon(player.playbackSettings.mode),
+                          size: 20,
+                          color:
+                              player.playbackSettings.mode ==
+                                  MusicPlaybackMode.list
+                              ? palette.muted
+                              : palette.accentFill,
                         ),
                       ),
                       IconButton(

@@ -10,6 +10,7 @@ import 'package:fqapp/services/music_desktop_lyrics.dart';
 import 'package:fqapp/services/music_library_store.dart';
 import 'package:fqapp/services/music_lyrics.dart';
 import 'package:fqapp/services/music_lyrics_store.dart';
+import 'package:fqapp/services/music_playback_settings.dart';
 import 'package:fqapp/services/music_player.dart';
 import 'package:fqapp/services/platform_channel.dart';
 
@@ -150,6 +151,20 @@ class _FakeEvents extends AppEventChannel {
 }
 
 class _FakePlayer extends ChangeNotifier implements MusicPlayer {
+  MusicPlaybackSettings _playbackSettings = const MusicPlaybackSettings();
+  final List<MusicPlaybackSettings> playbackSettingsUpdates =
+      <MusicPlaybackSettings>[];
+
+  @override
+  MusicPlaybackSettings get playbackSettings => _playbackSettings;
+
+  @override
+  Future<void> updatePlaybackSettings(MusicPlaybackSettings settings) async {
+    playbackSettingsUpdates.add(settings);
+    _playbackSettings = settings;
+    notifyListeners();
+  }
+
   MusicTrack? _current;
   Duration _position = Duration.zero;
   Duration _duration = Duration.zero;

@@ -22,6 +22,7 @@ import 'package:fqapp/services/music_library_store.dart';
 import 'package:fqapp/services/music_lyrics.dart';
 import 'package:fqapp/services/music_lyrics_store.dart';
 import 'package:fqapp/services/music_picker.dart';
+import 'package:fqapp/services/music_playback_settings.dart';
 import 'package:fqapp/services/music_player.dart';
 import 'package:fqapp/services/music_spectrum.dart';
 import 'package:fqapp/services/music_spectrum_style.dart';
@@ -36,6 +37,20 @@ final Uint8List _testPng = base64Decode(
 
 /// 可驱动的 [MusicPlayer] 测试替身：位置 / 状态 / 队列能力手动设置。
 class _FakePlayer extends ChangeNotifier implements MusicPlayer {
+  MusicPlaybackSettings _playbackSettings = const MusicPlaybackSettings();
+  final List<MusicPlaybackSettings> playbackSettingsUpdates =
+      <MusicPlaybackSettings>[];
+
+  @override
+  MusicPlaybackSettings get playbackSettings => _playbackSettings;
+
+  @override
+  Future<void> updatePlaybackSettings(MusicPlaybackSettings settings) async {
+    playbackSettingsUpdates.add(settings);
+    _playbackSettings = settings;
+    notifyListeners();
+  }
+
   _FakePlayer({
     MusicTrack? current,
     Duration position = Duration.zero,
@@ -5610,6 +5625,111 @@ void main() {
       findsNothing,
     );
     expect(find.byType(CustomPaint), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('全屏播放页：模式按钮循环切换，设置按钮打开播放设置面板', (tester) async {
+    final document = LrcParser.parse(_syncedLines(2));
+    final track = _track('t1');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+    );
+
+    final modeButton = find.byKey(
+      const ValueKey('music-now-playing-play-mode'),
+    );
+    expect(modeButton, findsOneWidget);
+    expect(player.playbackSettings.mode, MusicPlaybackMode.list);
+    expect(find.byTooltip('播放模式：列表播放'), findsOneWidget);
+    final playBefore = tester.getCenter(
+      find.byKey(const ValueKey('music-now-playing-play-toggle')),
+    );
+
+    await tester.tap(modeButton);
+    await tester.pump();
+    expect(player.playbackSettings.mode, MusicPlaybackMode.repeatOne);
+    expect(find.byTooltip('播放模式：单曲循环'), findsOneWidget);
+    expect(
+      tester
+          .getCenter(
+            find.byKey(const ValueKey('music-now-playing-play-toggle')),
+          )
+          .dx,
+      closeTo(playBefore.dx, 0.01),
+    );
+
+    await tester.tap(modeButton);
+    await tester.pump();
+    expect(player.playbackSettings.mode, MusicPlaybackMode.shuffle);
+    expect(find.byTooltip('播放模式：随机播放'), findsOneWidget);
+
+    await tester.tap(
+      find.byKey(const ValueKey('music-now-playing-playback-settings')),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('music-playback-settings-sheet')),
+      findsOneWidget,
+    );
+    expect(find.text('播放设置'), findsOneWidget);
+    expect(
+      tester
+          .widget<ChoiceChip>(find.byKey(const ValueKey('music-mode-shuffle')))
+          .selected,
+      isTrue,
+    );
+    await tester.tap(find.byKey(const ValueKey('music-mode-list')));
+    await tester.pump();
+    expect(player.playbackSettings.mode, MusicPlaybackMode.list);
+    await tester.tap(
+      find.byKey(const ValueKey('music-playback-settings-close')),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('music-playback-settings-sheet')),
+      findsNothing,
+    );
+    expect(find.byTooltip('播放模式：列表播放'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('无当前曲目时全屏页播放设置按钮仍可用', (tester) async {
+    final player = _FakePlayer();
+    final store = _FakeLibraryStore();
+    final lyricsStore = _FakeLyricsStore();
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+    );
+    final button = find.byKey(
+      const ValueKey('music-now-playing-playback-settings'),
+    );
+    expect(button, findsOneWidget);
+    final widget = tester.widget<IconButton>(button);
+    expect(widget.onPressed, isNotNull);
+    expect(widget.disabledColor, Colors.white.withValues(alpha: 0.32));
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('music-playback-settings-sheet')),
+      findsOneWidget,
+    );
+    await tester.tap(
+      find.byKey(const ValueKey('music-playback-settings-close')),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('music-playback-settings-sheet')),
+      findsNothing,
+    );
     expect(tester.takeException(), isNull);
   });
 }

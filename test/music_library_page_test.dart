@@ -23,6 +23,7 @@ import 'package:fqapp/services/music_library_store.dart';
 import 'package:fqapp/services/music_lyrics.dart';
 import 'package:fqapp/services/music_lyrics_store.dart';
 import 'package:fqapp/services/music_picker.dart';
+import 'package:fqapp/services/music_playback_settings.dart';
 import 'package:fqapp/services/music_player.dart';
 import 'package:fqapp/services/music_spectrum.dart';
 import 'package:fqapp/services/music_spectrum_style.dart';
@@ -79,11 +80,18 @@ class _NativeHost {
   }
 }
 
-Widget _app(Widget home, {bool disableAnimations = true}) => MaterialApp(
+Widget _app(
+  Widget home, {
+  bool disableAnimations = true,
+  double textScale = 1.0,
+}) => MaterialApp(
   theme: AppTheme.createTheme(Brightness.light, style: AppThemeStyle.classic),
   themeAnimationDuration: Duration.zero,
   builder: (context, child) => MediaQuery(
-    data: MediaQuery.of(context).copyWith(disableAnimations: disableAnimations),
+    data: MediaQuery.of(context).copyWith(
+      disableAnimations: disableAnimations,
+      textScaler: TextScaler.linear(textScale),
+    ),
     child: child!,
   ),
   home: home,
@@ -878,6 +886,20 @@ class _FakeSpectrum implements MusicSpectrum {
 /// In-memory [MusicPlayer] double with a current track; avoids Hive playback
 /// state writes so tests stay isolated from the shared box's write queue.
 class _FakePlayer extends ChangeNotifier implements MusicPlayer {
+  MusicPlaybackSettings _playbackSettings = const MusicPlaybackSettings();
+  final List<MusicPlaybackSettings> playbackSettingsUpdates =
+      <MusicPlaybackSettings>[];
+
+  @override
+  MusicPlaybackSettings get playbackSettings => _playbackSettings;
+
+  @override
+  Future<void> updatePlaybackSettings(MusicPlaybackSettings settings) async {
+    playbackSettingsUpdates.add(settings);
+    _playbackSettings = settings;
+    notifyListeners();
+  }
+
   _FakePlayer(List<MusicTrack> tracks, {int index = 0})
     : _queue = List<MusicTrack>.of(tracks),
       _index = tracks.isEmpty ? -1 : index.clamp(0, tracks.length - 1);
@@ -1095,16 +1117,7 @@ void main() {
       desktopLyrics: desktopLyrics ?? _FakeDesktopLyrics(),
       dockHidden: dockHidden,
     );
-    Widget home = textScale == 1.0
-        ? page
-        : Builder(
-            builder: (context) => MediaQuery(
-              data: MediaQuery.of(
-                context,
-              ).copyWith(textScaler: TextScaler.linear(textScale)),
-              child: page,
-            ),
-          );
+    Widget home = page;
     if (mediaPadding != null || mediaViewPadding != null) {
       final inner = home;
       home = Builder(
@@ -1117,7 +1130,7 @@ void main() {
       );
     }
     addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
-    await tester.pumpWidget(_app(home));
+    await tester.pumpWidget(_app(home, textScale: textScale));
     await tester.pumpAndSettle();
   }
 
@@ -4252,5 +4265,281 @@ void main() {
         appearance.dispose();
       }
     });
+  });
+
+  testWidgets('迷你播放条播放模式按钮循环切换并更新提示', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final file = audioFile('mode.mp3');
+    final track = trackFromMap(
+      trackMap(
+        id: 'mode1',
+        title: '模式曲',
+        filePath: file.path,
+        addedAt: 1,
+        durationMs: 60000,
+      ),
+    );
+    store = _FakeStore(tracks: [track]);
+    final player = _FakePlayer([track]);
+    await mountPage(tester, player: player);
+    await tester.pumpAndSettle();
+
+    final modeButton = find.byKey(const ValueKey('music-play-mode'));
+    expect(modeButton, findsOneWidget);
+    expect(player.playbackSettings.mode, MusicPlaybackMode.list);
+    expect(find.byTooltip('播放模式：列表播放'), findsOneWidget);
+    IconData icon() => tester
+        .widget<Icon>(
+          find.descendant(of: modeButton, matching: find.byType(Icon)),
+        )
+        .icon!;
+    expect(icon(), LucideIcons.list_music);
+
+    await tester.tap(modeButton);
+    await tester.pump();
+    expect(player.playbackSettings.mode, MusicPlaybackMode.repeatOne);
+    expect(
+      player.playbackSettingsUpdates.last.mode,
+      MusicPlaybackMode.repeatOne,
+    );
+    expect(find.byTooltip('播放模式：单曲循环'), findsOneWidget);
+    expect(icon(), LucideIcons.repeat_1);
+
+    await tester.tap(modeButton);
+    await tester.pump();
+    expect(player.playbackSettings.mode, MusicPlaybackMode.shuffle);
+    expect(find.byTooltip('播放模式：随机播放'), findsOneWidget);
+    expect(icon(), LucideIcons.shuffle);
+
+    await tester.tap(modeButton);
+    await tester.pump();
+    expect(player.playbackSettings.mode, MusicPlaybackMode.list);
+    expect(find.byTooltip('播放模式：列表播放'), findsOneWidget);
+    expect(icon(), LucideIcons.list_music);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('播放设置面板：模式、歌曲/音量渐入渐出开关与音量滑杆', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final file = audioFile('settings.mp3');
+    final track = trackFromMap(
+      trackMap(
+        id: 'set1',
+        title: '设置曲',
+        filePath: file.path,
+        addedAt: 1,
+        durationMs: 60000,
+      ),
+    );
+    store = _FakeStore(tracks: [track]);
+    final player = _FakePlayer([track]);
+    await mountPage(tester, player: player);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('music-playback-settings')));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('music-playback-settings-sheet')),
+      findsOneWidget,
+    );
+    expect(find.text('播放设置'), findsOneWidget);
+    expect(find.text('播放模式'), findsOneWidget);
+    expect(find.text('列表播放'), findsOneWidget);
+    expect(find.text('单曲循环'), findsOneWidget);
+    expect(find.text('随机播放'), findsOneWidget);
+    expect(find.text('歌曲渐入渐出'), findsOneWidget);
+    expect(find.text('音量渐入渐出'), findsOneWidget);
+    expect(
+      tester
+          .widget<ChoiceChip>(find.byKey(const ValueKey('music-mode-list')))
+          .selected,
+      isTrue,
+    );
+    expect(
+      tester
+          .widget<SwitchListTile>(
+            find.byKey(const ValueKey('music-song-fade-toggle')),
+          )
+          .value,
+      isTrue,
+    );
+    expect(
+      tester
+          .widget<SwitchListTile>(
+            find.byKey(const ValueKey('music-volume-fade-toggle')),
+          )
+          .value,
+      isTrue,
+    );
+    expect(
+      tester
+          .widget<Slider>(find.byKey(const ValueKey('music-volume-slider')))
+          .value,
+      1.0,
+    );
+    expect(find.text('100%'), findsOneWidget);
+
+    final updatesBefore = player.playbackSettingsUpdates.length;
+    await tester.tap(find.byKey(const ValueKey('music-mode-shuffle')));
+    await tester.pump();
+    expect(player.playbackSettings.mode, MusicPlaybackMode.shuffle);
+    expect(player.playbackSettingsUpdates.length, updatesBefore + 1);
+    expect(
+      tester
+          .widget<ChoiceChip>(find.byKey(const ValueKey('music-mode-shuffle')))
+          .selected,
+      isTrue,
+    );
+    // 重复点选已生效模式不再提交更新。
+    await tester.tap(find.byKey(const ValueKey('music-mode-shuffle')));
+    await tester.pump();
+    expect(player.playbackSettingsUpdates.length, updatesBefore + 1);
+
+    await tester.tap(find.byKey(const ValueKey('music-song-fade-toggle')));
+    await tester.pump();
+    expect(player.playbackSettings.songFadeEnabled, isFalse);
+    expect(
+      tester
+          .widget<SwitchListTile>(
+            find.byKey(const ValueKey('music-song-fade-toggle')),
+          )
+          .value,
+      isFalse,
+    );
+    await tester.tap(find.byKey(const ValueKey('music-volume-fade-toggle')));
+    await tester.pump();
+    expect(player.playbackSettings.volumeFadeEnabled, isFalse);
+
+    final sliderFinder = find.byKey(const ValueKey('music-volume-slider'));
+    tester.widget<Slider>(sliderFinder).onChanged!(0.5);
+    await tester.pump();
+    expect(player.playbackSettings.volume, 0.5);
+    expect(player.playbackSettingsUpdates.last.volume, 0.5);
+    expect(find.text('50%'), findsOneWidget);
+    expect(
+      tester.widget<Slider>(sliderFinder).semanticFormatterCallback!(0.75),
+      '75%',
+    );
+
+    await tester.tap(
+      find.byKey(const ValueKey('music-playback-settings-close')),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('music-playback-settings-sheet')),
+      findsNothing,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('播放设置面板在 320dp 与 2.0 字号缩放下可滚动且不溢出', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(320, 360));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final file = audioFile('small-settings.mp3');
+    final track = trackFromMap(
+      trackMap(
+        id: 'small1',
+        title: '窄屏曲',
+        filePath: file.path,
+        addedAt: 1,
+        durationMs: 60000,
+      ),
+    );
+    store = _FakeStore(tracks: [track]);
+    final player = _FakePlayer([track]);
+    await mountPage(tester, player: player, textScale: 2.0);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(find.byKey(const ValueKey('music-playback-settings')));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('music-playback-settings-sheet')),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+    final slider = find.byKey(const ValueKey('music-volume-slider'));
+    await tester.ensureVisible(slider);
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .getRect(find.byKey(const ValueKey('music-playback-settings-sheet')))
+          .width,
+      lessThanOrEqualTo(320.5),
+    );
+    expect(tester.takeException(), isNull);
+    await tester.tap(
+      find.byKey(const ValueKey('music-playback-settings-close')),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('music-playback-settings-sheet')),
+      findsNothing,
+    );
+  });
+
+  testWidgets('播放设置面板在墨水屏使用高对比黑轨/白滑块与反色选中芯片', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    einkModeNotifier.value = true;
+    addTearDown(() => einkModeNotifier.value = false);
+    final file = audioFile('eink-settings.mp3');
+    final track = trackFromMap(
+      trackMap(
+        id: 'eink-set1',
+        title: '墨水屏设置曲',
+        filePath: file.path,
+        addedAt: 1,
+        durationMs: 60000,
+      ),
+    );
+    store = _FakeStore(tracks: [track]);
+    final player = _FakePlayer([track]);
+    await mountPage(tester, player: player);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('music-playback-settings')));
+    await tester.pumpAndSettle();
+    final palette = HomePalette.of(
+      tester.element(
+        find.byKey(const ValueKey('music-playback-settings-sheet')),
+      ),
+    );
+    expect(palette.eink, isTrue);
+
+    final selectedChip = tester.widget<ChoiceChip>(
+      find.byKey(const ValueKey('music-mode-list')),
+    );
+    expect(selectedChip.selectedColor, palette.accentFill);
+    expect(selectedChip.labelStyle?.color, palette.onAccent);
+    expect(selectedChip.backgroundColor, palette.surface);
+    expect(selectedChip.showCheckmark, isFalse);
+    final unselectedChip = tester.widget<ChoiceChip>(
+      find.byKey(const ValueKey('music-mode-shuffle')),
+    );
+    expect(unselectedChip.labelStyle?.color, palette.ink);
+
+    for (final key in const [
+      'music-song-fade-toggle',
+      'music-volume-fade-toggle',
+    ]) {
+      final tile = tester.widget<SwitchListTile>(find.byKey(ValueKey(key)));
+      expect(tile.activeThumbColor, palette.onAccent, reason: key);
+      expect(tile.activeTrackColor, palette.accentFill, reason: key);
+      expect(tile.inactiveThumbColor, palette.ink, reason: key);
+      expect(tile.inactiveTrackColor, palette.surface, reason: key);
+    }
+    final slider = tester.widget<Slider>(
+      find.byKey(const ValueKey('music-volume-slider')),
+    );
+    expect(slider.activeColor, palette.accentFill);
+    expect(slider.inactiveColor, const Color(0xFFBDBDBD));
+    expect(slider.thumbColor, palette.accentFill);
+    await tester.tap(
+      find.byKey(const ValueKey('music-playback-settings-close')),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
   });
 }

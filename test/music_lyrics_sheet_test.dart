@@ -19,6 +19,7 @@ import 'package:fqapp/services/music_library_store.dart';
 import 'package:fqapp/services/music_lyrics.dart';
 import 'package:fqapp/services/music_lyrics_store.dart';
 import 'package:fqapp/services/music_picker.dart';
+import 'package:fqapp/services/music_playback_settings.dart';
 import 'package:fqapp/services/music_player.dart';
 import 'package:fqapp/widgets/home/home_design.dart';
 
@@ -26,6 +27,20 @@ import 'support/temp_dir.dart';
 
 /// 可驱动的 [MusicPlayer] 测试替身：位置 / 当前曲目手动推进，记录 seek。
 class _FakePlayer extends ChangeNotifier implements MusicPlayer {
+  MusicPlaybackSettings _playbackSettings = const MusicPlaybackSettings();
+  final List<MusicPlaybackSettings> playbackSettingsUpdates =
+      <MusicPlaybackSettings>[];
+
+  @override
+  MusicPlaybackSettings get playbackSettings => _playbackSettings;
+
+  @override
+  Future<void> updatePlaybackSettings(MusicPlaybackSettings settings) async {
+    playbackSettingsUpdates.add(settings);
+    _playbackSettings = settings;
+    notifyListeners();
+  }
+
   _FakePlayer({MusicTrack? current, Duration position = Duration.zero}) {
     _current = current;
     _position = position;

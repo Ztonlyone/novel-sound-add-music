@@ -5,6 +5,57 @@
 
 ---
 
+## 2026-12-23（下午·再续）播放模式（列表/单曲循环/随机）+ 歌曲/音量渐入渐出（计划 §15，用户确认）
+
+### 结论 / 决策
+
+- 用户要求新增 **单曲循环、随机播放、列表播放** 三种播放模式，以及 **歌曲渐入渐出**、**音量渐入渐出** 功能。新增 `lib/services/music_playback_settings.dart`（`MusicPlaybackMode{list, repeatOne, shuffle}`、`MusicPlaybackSettings{mode, songFadeEnabled, volumeFadeEnabled, volume}`，默认 `list / 渐入渐出开 / 渐入渐出开 / 1.0`；`mode.next` 循环 `list→repeatOne→shuffle→list`；容错 `fromMap`、`toMap`、`copyWith`、`==`；`normalizeMusicVolume` clamp 0..1/NaN→1.0）；常量渐变时长 `kMusicSongFadeInDuration=280ms`、`kMusicSongFadeOutDuration=220ms`、`kMusicVolumeFadeDuration=180ms`、`kMusicVolumeFadeStep=30ms`。持久化新增同箱 `state:playback_settings`（`MusicLibraryStore.playbackSettingsConfig/savePlaybackSettingsConfig`，复用配置 map 读写、不 bump changes/不改 schema）；无旧数据兼容问题（缺省即默认设置）。
+- **播放模式**：
+  - `list`（列表播放）：保持原有行为，按队列顺序自动/手动 next、previous，播完末曲停在末曲并回到 0（不循环列表）。
+  - `repeatOne`（单曲循环）：自然播完后 `resume()` 从 0 重播当前曲（seek 0 + play + 渐入）；手动上一首/下一首仍按列表边界，末曲手动 next 禁用。
+  - `shuffle`（随机播放）：`_shuffleBag` 随机袋保证除当前曲外所有曲目在重复前各播放一次，袋空后重新洗牌（排除当前避免连播同曲）；`_shuffleHistory`（上限 100）支持上一首沿历史回退；单曲队列无 next/prev；随机切换在 `next`/`previous` 串行队列 `_navigationFuture` 中执行，避免双击 next 重复入历史/丢袋项；切歌/重排/删除/恢复/切模式时重置洗牌状态。
+  - 模式切换 / 上一首 / 下一首状态变化会 `_syncForeground()` 刷新通知栏/媒体会话 `hasPrev/hasNext`。
+- **歌曲渐入渐出**：`MusicPlayer` 维护目标 `_settings.volume` 与实际发送给原生 `NativePlayer.setVolume` 的 `_audibleVolume`，用单 ramp 定时器（约 30ms 节拍、真实流逝时间归一化）驱动音量包络；`play()` 前 `_preparePlaybackVolume` 先置起点（歌曲渐变开→0，关→目标），`play()` 后渐入到目标；`pause()`/`stop()`/`stopIfTrack(当前曲)`/切歌 `_load` 在真正 pause/释放/创建新曲前先渐出到 0（旧曲自然播完不重复渐出；暂停/停止请求等待渐出完成，动作令牌 `_actionEpoch`/`_generation` 防止被后续操作接管）；停止/释放时取消 ramp。
+- **音量渐入渐出**：新增应用内音量目标（0..1，设置面板 0–100%、20 档 5% 步进，与系统媒体音量相乘）；播放中修改音量时，`volumeFadeEnabled=true` 从当前实际音量平滑 ramp 到新目标（180ms），关闭时立即 `setVolume(new)`；暂停中修改则直接更新物理音量，恢复播放按歌曲渐入规则从 0 渐入到新目标；音量滑杆本身带实时百分比（tabular figures、单行、`ExcludeSemantics`、`Slider.label` 音量 + `showValueIndicator: never` 单一语义节点）。
+- **并发/竞态加固（独立审查后）**：`_load` 改为**先等旧曲渐出/保存状态完成，再提交新 `_index` 与状态**，所有 `await` 边界同时校验 `_generation` 与 `_actionEpoch`，暂停/恢复/停止在切歌渐出窗口内抢占时不会把旧播放器绑定到新索引或丢加载；`stopIfTrack` 即使在渐出中被暂停等操作抢占也仍从队列移除被删曲目并修正索引/清理幽灵会话；暂停/停止/切歌渐出期间用户改音量不再取消渐出（保持 ramp 到 0，完成后再用新目标）；原生 `playing=false` 事件仅在 `playWhenReady=false` 时取消 ramp，避免缓冲抖动截断渐入/音量渐变；切模式刷新媒体通知能力位；`next/previous` 串行。
+- **UI**：
+  - 新 `lib/pages/music_playback_settings_sheet.dart`：底部面板「播放设置」，三枚模式 ChoiceChip（`music-mode-{list,repeatOne,shuffle}`，带列表/单曲/随机图标，选中强调色反色+无勾选、e-ink 高对比）、两个 `SwitchListTile`（`music-song-fade-toggle` 歌曲渐入渐出、`music-volume-fade-toggle` 音量渐入渐出，墨水屏黑轨白滑块/白轨黑描边黑滑块，普通主题强调色）、音量行（图标随静音切换 `volume_x/volume_2`、标题、百分比读数 `music-volume-value`、`Slider` `music-volume-slider`，墨水屏 inactive `#BDBDBD`）；`_apply` 相同设置 no-op。
+  - `MusicLibraryPage` AppBar 新按钮 `music-playback-settings`（`settings_2`，tooltip 播放设置）→ 打开设置面板；迷你播放条新增模式按钮 `music-play-mode`（标准 48dp 触控目标，图标 `list_music/repeat_1/shuffle`，tooltip/语义 `播放模式：{当前模式}`，点击循环切换）。
+  - 全屏播放页底部控制行新增左侧模式按钮 `music-now-playing-play-mode` 与右侧设置按钮 `music-now-playing-playback-settings`（对称布局保持播放按钮居中；设置按钮无曲目时仍可用，disabledColor 与兄弟按钮一致）。
+  - **l10n**：新增 11 个三语 key（`musicPlayModeList/RepeatOne/Shuffle`、`musicPlayModeCurrent({mode})`、`musicPlaybackSettingsTitle`、`musicPlaybackModeSection`、`musicSongFadeTitle/Hint`、`musicVolumeFadeTitle/Hint`、`musicVolumeLabel`），英文列表模式用 "Play in order"；三份 ARB 各 **193 message keys**（`app_localizations.dart` 同步 getter/`_formatMessage`/三语 map）。
+- **测试**：新 `test/music_playback_settings_test.dart`（7）；`test/music_player_test.dart` 19→**34**（模式切换/持久化/恢复、单曲循环完成重播、随机袋无重复/历史上一首/单曲、随机完成、歌曲渐入 setVolume 0→1 单调、暂停/恢复渐出渐入、停止渐出、切歌旧渐出→新渐入、暂停抢占切歌、双击 shuffle next、渐出中改音量、缓冲 playing=false 不截断、stopIfTrack 抢占、模式切换刷新通知）；`test/music_library_store_test.dart` 101→**102**；`test/music_library_page_test.dart` 48→**52**（模式按钮、设置面板交互/no-op、窄屏+textScale 2.0、墨水屏高对比配色）；`test/music_now_playing_page_test.dart` 95→**97**（全屏模式/设置按钮、无曲目设置按钮可用）；假播放器补 `playbackSettings/updatePlaybackSettings` 桩；`music_lyrics_store_test` 桩补 store 设置方法；CI 28→**29**；合计 **29 文件 1036 项全过**。
+
+### 完成
+
+1. 服务：新 `lib/services/music_playback_settings.dart`；`lib/services/music_player.dart`（模式/随机袋/历史、渐入渐出 ramp、设置持久化/恢复、并发守卫）；`lib/services/music_library_store.dart`（`state:playback_settings`）。
+2. UI：新 `lib/pages/music_playback_settings_sheet.dart`；`lib/pages/music_library_page.dart`（AppBar 入口、迷你条模式按钮）；`lib/pages/music_now_playing_page.dart`（全屏模式/设置按钮与面板入口）。
+3. l10n：三份 ARB + `lib/l10n/app_localizations.dart`（+11 key，共 193）。
+4. 测试：新 `test/music_playback_settings_test.dart`；扩展 `music_player_test`、`music_library_store_test`、`music_library_page_test`、`music_now_playing_page_test`；更新 4 个测试假播放器与歌词库测试桩；CI 增第 29 文件。
+5. 文档：`../后续功能详细计划-2026-12-22.md` §15 与状态表/交付；新 `../交接文档-2026-12-23-播放模式与渐入渐出.md`；新 `../新增功能记录.md`；`D:/flutter-install/verify/RUNBOOK.md` §21；契约 `D:/flutter-install/verify/playback-modes-fades-contract.md`。
+
+### 验证结果
+
+- `flutter analyze --no-pub`：**No issues found**；改动 Dart 文件 format 0 changed；`git diff --check` 干净；全量 **29 文件 1036 项全过**。
+- APK（`D:/flutter-install/apk/`）：
+  - 普通包 `novel-sound-music-debug-arm64-1.0.207-playmode-20261223.apk`（109,357,611 B，sha1 `de0bc5379ea3fa262a1271d8a71c29fd799feeb1`，`com.fqapp.fqapp` / 什锦铺）。
+  - 共存包 `novel-sound-music-coexist-debug-arm64-1.0.207-playmode-20261223.apk`（109,357,611 B，sha1 `247caf0ae6292bed6f2796f1f4cfb097a8c7bede`，`com.fqapp.fqapp.mod` / 什锦铺·改，`FQAPP_COEXIST=true`）。
+- 模拟器 `music_verify2`（最终包证据 `{shots,dumps}/ly_80..105_*`）：
+  - 安装保留 13 曲/4 lrc/1 背景；音乐页 AppBar 出现「播放设置」按钮（均衡器/播放设置/导入），迷你条模式按钮 48dp + 提示 `播放模式：列表播放`；设置面板三模式芯片 + 两个渐入渐出开关 + 音量 100% 滑杆（语义 `100%, 音量`）均正常，选中芯片强调色反色显示。
+  - 单曲循环：模式按钮/设置面板切至单曲循环，播放 8s `测试歌曲A`，9.5s 后仍为 `测试歌曲A` 且播放中（位置 45%，第二轮），未自动切歌。
+  - 随机播放：限制性单命令测试 `large 60m`→next 随机到 `lyrics demo track`→暂停→previous 回到 `large 60m`；模式按钮提示 `播放模式：随机播放`。
+  - 设置持久化：设置面板关闭歌曲/音量渐入渐出并调音量 50%，`force-stop` 冷启后 迷你条模式仍 `随机播放`、当前曲 `large 60m` 恢复、设置面板音量 `50%, 音量`、两个开关原始 XML `checked=false`；重新打开开关并设 100% + 列表模式后恢复默认；全屏页 5 按钮（模式/上一首/播放/下一首/设置）可打开播放设置，播放按钮保持居中（widget 几何断言）。
+  - 共存/日志：最终共存包安装 mod 首页/音乐空库正常；标准包 13 曲/4 lrc/1 bg 完好；最终 logcat 7,196 行 0 FATAL/ANR/E flutter/RenderFlex overflow/Unhandled；app.log 3,472 行 `[E]` 0。
+- 独立只读审查（2 个代理）修复：`_load` 渐出窗口并发（先渐出再提交索引 + 全 await 校验 generation/actionEpoch）、stopIfTrack 被抢占仍删队列、渐出中改音量不截断渐出、`playing=false` 仅在 `playWhenReady=false` 取消 ramp、切模式刷新通知栏 hasPrev/hasNext、shuffle 双击 next 串行；设置面板 e-ink 高对比配色、迷你条模式按钮恢复 48dp 触控目标、全屏设置按钮无曲目仍可用、测试 `textScale 2.0` 真正作用于弹层、英文文案 "Play in order"；补 6 项竞态回归测试/e-ink 配色测试/无曲目设置测试。
+
+### 遗留 / 注意
+
+- 列表播放保持原行为：顺序播完停止在末曲（不循环列表）；单曲循环仅自然播完重播当前曲，手动 next/prev 仍按列表边界；随机播放自然播完/手动 next 随机（随机袋不重复直到全部体验一次），上一首沿随机历史；单曲队列随机/列表无 next。
+- 歌曲渐入渐出为**顺序淡出→淡入**（切歌时旧曲先 220ms 淡出，再创建新播放器 280ms 淡入），不是重叠 crossfade；自然播完旧曲不重复淡出；暂停/停止/切歌渐出完成后再 pause/释放/加载；重复点按下一首在渐出窗口内现在保持旧曲状态一致（先前的竞态已修）。
+- 音量是**应用内播放器音量**（0–100%，与系统媒体音量相乘），非修改系统媒体流；音量滑杆 20 档（5% 步进）；`volumeFadeEnabled` 控制调节时平滑过渡，歌曲渐入渐出控制播放/暂停/停止/切歌的音量包络；两者独立开关，默认开启，持久化 `state:playback_settings`。
+- 随机袋/历史不持久化，冷启后保留队列/当前索引与模式，随机历史清空（上一首初始禁用）；真机实际听感/低端机 30ms ramp 性能待验证（模拟器无音频输出，渐变由原生 setVolume 调用序列测试验证）；桌面歌词/迷你条频谱/歌词面板样式不受影响。
+
+---
+
 ## 2026-12-23（下午·续）歌词面板背景直通专辑封面模糊（计划 §14，用户反馈）
 
 ### 结论 / 决策

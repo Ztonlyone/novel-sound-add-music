@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -9,6 +10,7 @@ import 'package:path/path.dart' as p;
 
 import 'package:fqapp/services/music_audio_fx.dart';
 import 'package:fqapp/services/music_library_store.dart';
+import 'package:fqapp/services/music_playback_settings.dart';
 import 'package:fqapp/services/music_player.dart';
 import 'package:fqapp/services/native_player.dart';
 import 'package:fqapp/services/platform_channel.dart';
@@ -841,6 +843,623 @@ void main() {
       await player.stop();
       await _settle();
       expect(player.positionTick.value, Duration.zero);
+    },
+  );
+  test(
+    'playback settings cycle, persist and restore from state:playback_settings',
+    () async {
+      const base = MusicPlaybackSettings(
+        songFadeEnabled: false,
+        volumeFadeEnabled: false,
+      );
+      final player = MusicPlayer.forTesting(settings: base);
+      expect(player.playbackSettings, base);
+
+      await player.updatePlaybackSettings(
+        player.playbackSettings.copyWith(mode: base.mode.next),
+      );
+      expect(player.playbackSettings.mode, MusicPlaybackMode.repeatOne);
+      await player.updatePlaybackSettings(
+        player.playbackSettings.copyWith(
+          mode: player.playbackSettings.mode.next,
+        ),
+      );
+      expect(player.playbackSettings.mode, MusicPlaybackMode.shuffle);
+      await player.updatePlaybackSettings(
+        player.playbackSettings.copyWith(mode: MusicPlaybackMode.list),
+      );
+      expect(player.playbackSettings.mode, MusicPlaybackMode.list);
+
+      const saved = MusicPlaybackSettings(
+        mode: MusicPlaybackMode.shuffle,
+        songFadeEnabled: false,
+        volumeFadeEnabled: true,
+        volume: 0.35,
+      );
+      await player.updatePlaybackSettings(saved);
+      expect(
+        MusicLibraryStore.instance.playbackSettingsConfig(),
+        saved.toMap(),
+      );
+
+      final restored = MusicPlayer.forTesting(
+        settings: const MusicPlaybackSettings(
+          songFadeEnabled: false,
+          volumeFadeEnabled: false,
+        ),
+      );
+      await restored.restore();
+      await _settle();
+      expect(restored.playbackSettings, saved);
+      expect(restored.current, isNull);
+      expect(host.calls, isEmpty);
+    },
+  );
+
+  test(
+    'repeat one replays the same track on completion while manual next advances',
+    () async {
+      final player = MusicPlayer.forTesting(
+        settings: const MusicPlaybackSettings(
+          mode: MusicPlaybackMode.repeatOne,
+          songFadeEnabled: false,
+          volumeFadeEnabled: false,
+        ),
+      );
+      final t0 = _track(temp, 'r0', durationMs: 30000, addedAt: 1);
+      final t1 = _track(temp, 'r1', durationMs: 30000, addedAt: 2);
+      await player.playQueue([t0, t1], 0);
+      await _settle();
+      expect(player.current?.id, t0.id);
+
+      host.calls.clear();
+      await host.emit('completed', true);
+      await _wait();
+      expect(player.current?.id, t0.id);
+      expect(player.playing, isTrue);
+      expect(host.callsOf('seek'), isNotEmpty);
+      expect(host.callsOf('play'), isNotEmpty);
+      expect((host.callsOf('seek').last.arguments as Map)['positionMs'], 0);
+
+      // 第二次自然播完仍重播当前曲目。
+      host.calls.clear();
+      await host.emit('completed', true);
+      await _wait();
+      expect(player.current?.id, t0.id);
+      expect(player.playing, isTrue);
+
+      // 手动下一首仍按列表前进。
+      await player.next();
+      await _settle();
+      expect(player.current?.id, t1.id);
+      expect(player.hasNext, isFalse);
+      await player.stop();
+      await _settle();
+    },
+  );
+
+  test(
+    'shuffle visits every queued track before repeating and supports previous history',
+    () async {
+      final tracks = [
+        for (var i = 0; i < 4; i++)
+          _track(temp, 's$i', durationMs: 30000, addedAt: i + 1),
+      ];
+      final player = MusicPlayer.forTesting(
+        settings: const MusicPlaybackSettings(
+          mode: MusicPlaybackMode.shuffle,
+          songFadeEnabled: false,
+          volumeFadeEnabled: false,
+        ),
+        random: math.Random(7),
+      );
+      await player.playQueue(tracks, 0);
+      await _settle();
+      expect(player.hasPrevious, isFalse);
+      expect(player.hasNext, isTrue);
+
+      final visited = <String>[player.current!.id];
+      for (var i = 0; i < tracks.length - 1; i++) {
+        await player.next();
+        await _settle();
+        visited.add(player.current!.id);
+      }
+      // 随机袋：除当前曲目外的全部曲目在重复前各出现一次。
+      expect(visited.toSet(), tracks.map((track) => track.id).toSet());
+      expect(visited, hasLength(tracks.length));
+      expect(player.hasPrevious, isTrue);
+
+      // 上一首沿随机历史回退。
+      final expectedPrevious = visited[visited.length - 2];
+      await player.previous();
+      await _settle();
+      expect(player.current?.id, expectedPrevious);
+
+      // 再次下一首不会原地重复。
+      await player.next();
+      await _settle();
+      expect(player.current?.id, isNot(expectedPrevious));
+
+      // 单曲队列随机模式没有下一首/上一首。
+      final single = MusicPlayer.forTesting(
+        settings: const MusicPlaybackSettings(
+          mode: MusicPlaybackMode.shuffle,
+          songFadeEnabled: false,
+          volumeFadeEnabled: false,
+        ),
+      );
+      await single.playQueue([tracks.first], 0);
+      await _settle();
+      expect(single.hasNext, isFalse);
+      expect(single.hasPrevious, isFalse);
+      await single.next();
+      await _settle();
+      expect(single.current?.id, tracks.first.id);
+
+      await player.stop();
+      await single.stop();
+      await _settle();
+    },
+  );
+
+  test(
+    'shuffle completion picks a random next track and repeat stops after single track',
+    () async {
+      final tracks = [
+        for (var i = 0; i < 3; i++)
+          _track(temp, 'c$i', durationMs: 30000, addedAt: i + 1),
+      ];
+      final player = MusicPlayer.forTesting(
+        settings: const MusicPlaybackSettings(
+          mode: MusicPlaybackMode.shuffle,
+          songFadeEnabled: false,
+          volumeFadeEnabled: false,
+        ),
+        random: math.Random(3),
+      );
+      await player.playQueue(tracks, 0);
+      await _settle();
+      final first = player.current!.id;
+      await host.emit('completed', true);
+      await _wait();
+      expect(player.current?.id, isNot(first));
+      expect(tracks.map((t) => t.id), contains(player.current?.id));
+      await player.stop();
+      await _settle();
+
+      final single = MusicPlayer.forTesting(
+        settings: const MusicPlaybackSettings(
+          mode: MusicPlaybackMode.repeatOne,
+          songFadeEnabled: false,
+          volumeFadeEnabled: false,
+        ),
+      );
+      await single.playQueue([tracks.first], 0);
+      await _settle();
+      await host.emit('completed', true);
+      await _wait();
+      expect(single.current?.id, tracks.first.id);
+      expect(single.playing, isTrue);
+      await single.stop();
+      await _settle();
+    },
+  );
+
+  test(
+    'song fade-in ramps volume from zero before play and reaches target',
+    () async {
+      final player = MusicPlayer.forTesting(
+        settings: const MusicPlaybackSettings(),
+      );
+      final track = _track(temp, 'fadein', durationMs: 30000);
+      await player.playQueue([track], 0);
+      await _settle();
+
+      final initialCalls = host.calls.toList();
+      final firstVolumeIndex = initialCalls.indexWhere(
+        (call) => call.method == 'setVolume',
+      );
+      final playIndex = initialCalls.indexWhere(
+        (call) => call.method == 'play',
+      );
+      expect(firstVolumeIndex, greaterThanOrEqualTo(0));
+      expect(firstVolumeIndex, lessThan(playIndex));
+      expect((initialCalls[firstVolumeIndex].arguments as Map)['volume'], 0.0);
+
+      await _wait(kMusicSongFadeInDuration.inMilliseconds + 100);
+      final volumes = [
+        for (final call in host.callsOf('setVolume'))
+          (call.arguments as Map)['volume'] as double,
+      ];
+      expect(volumes.first, 0.0);
+      expect(volumes.last, 1.0);
+      expect(volumes.any((value) => value > 0 && value < 1), isTrue);
+      for (var i = 1; i < volumes.length; i++) {
+        expect(volumes[i], greaterThanOrEqualTo(volumes[i - 1] - 1e-9));
+      }
+
+      // stop 同样先渐出到 0，再 pause/dispose。
+      host.calls.clear();
+      await player.stop();
+      await _settle();
+      final stopVolumes = [
+        for (final call in host.callsOf('setVolume'))
+          (call.arguments as Map)['volume'] as double,
+      ];
+      expect(stopVolumes, isNotEmpty);
+      expect(stopVolumes.last, 0.0);
+      final stopMethods = [for (final call in host.calls) call.method];
+      expect(
+        stopMethods.lastIndexOf('setVolume'),
+        lessThan(stopMethods.indexOf('pause')),
+      );
+      expect(player.playing, isFalse);
+    },
+  );
+
+  test(
+    'pause fades out before pausing and resume fades in again from zero',
+    () async {
+      final player = MusicPlayer.forTesting(
+        settings: const MusicPlaybackSettings(),
+      );
+      final track = _track(temp, 'fadepause', durationMs: 30000);
+      await player.playQueue([track], 0);
+      await _wait(kMusicSongFadeInDuration.inMilliseconds + 100);
+      expect(player.playing, isTrue);
+
+      host.calls.clear();
+      await player.pause();
+      await _settle();
+      expect(player.playing, isFalse);
+      final pauseVolumes = [
+        for (final call in host.callsOf('setVolume'))
+          (call.arguments as Map)['volume'] as double,
+      ];
+      expect(pauseVolumes.length, greaterThan(1));
+      expect(pauseVolumes.last, 0.0);
+      for (var i = 1; i < pauseVolumes.length; i++) {
+        expect(pauseVolumes[i], lessThanOrEqualTo(pauseVolumes[i - 1] + 1e-9));
+      }
+      final pauseMethods = [for (final call in host.calls) call.method];
+      expect(
+        pauseMethods.lastIndexOf('setVolume'),
+        lessThan(pauseMethods.indexOf('pause')),
+      );
+
+      host.calls.clear();
+      await player.resume();
+      await _wait(120);
+      final resumeVolumes = [
+        for (final call in host.callsOf('setVolume'))
+          (call.arguments as Map)['volume'] as double,
+      ];
+      expect(resumeVolumes.first, 0.0);
+      expect(resumeVolumes.any((value) => value > 0 && value < 1), isTrue);
+      expect(
+        host.calls.indexWhere((call) => call.method == 'setVolume'),
+        lessThan(host.calls.indexWhere((call) => call.method == 'play')),
+      );
+      await _wait(kMusicSongFadeInDuration.inMilliseconds + 100);
+      final finalVolumes = [
+        for (final call in host.callsOf('setVolume'))
+          (call.arguments as Map)['volume'] as double,
+      ];
+      expect(finalVolumes.last, 1.0);
+      await player.stop();
+      await _settle();
+    },
+  );
+
+  test(
+    'volume changes fade smoothly when enabled and jump when disabled',
+    () async {
+      final player = MusicPlayer.forTesting(
+        settings: const MusicPlaybackSettings(
+          songFadeEnabled: false,
+          volumeFadeEnabled: true,
+        ),
+      );
+      final track = _track(temp, 'vol', durationMs: 30000);
+      await player.playQueue([track], 0);
+      await _settle();
+      expect(player.playbackSettings.volume, 1.0);
+
+      host.calls.clear();
+      await player.updatePlaybackSettings(
+        player.playbackSettings.copyWith(volume: 0.4),
+      );
+      await _wait(kMusicVolumeFadeDuration.inMilliseconds + 120);
+      final fadeVolumes = [
+        for (final call in host.callsOf('setVolume'))
+          (call.arguments as Map)['volume'] as double,
+      ];
+      expect(fadeVolumes.length, greaterThan(1));
+      expect(fadeVolumes.last, 0.4);
+      expect(fadeVolumes.any((value) => value > 0.4 && value < 1.0), isTrue);
+      for (var i = 1; i < fadeVolumes.length; i++) {
+        expect(fadeVolumes[i], lessThanOrEqualTo(fadeVolumes[i - 1] + 1e-9));
+      }
+      expect(player.playbackSettings.volume, 0.4);
+      expect(
+        MusicLibraryStore.instance.playbackSettingsConfig()?['volume'],
+        0.4,
+      );
+
+      await player.updatePlaybackSettings(
+        player.playbackSettings.copyWith(volumeFadeEnabled: false),
+      );
+      host.calls.clear();
+      await player.updatePlaybackSettings(
+        player.playbackSettings.copyWith(volume: 0.7),
+      );
+      final jumpVolumes = [
+        for (final call in host.callsOf('setVolume'))
+          (call.arguments as Map)['volume'] as double,
+      ];
+      expect(jumpVolumes, [0.7]);
+      await player.stop();
+      await _settle();
+    },
+  );
+
+  test(
+    'disabling fades jumps back to target volume and fades off stays instant',
+    () async {
+      final player = MusicPlayer.forTesting(
+        settings: const MusicPlaybackSettings(),
+      );
+      final track = _track(temp, 'toggle-fade', durationMs: 30000);
+      await player.playQueue([track], 0);
+      // 歌曲渐入途中关闭 → 立即补到目标音量。
+      await _wait(60);
+      await player.updatePlaybackSettings(
+        player.playbackSettings.copyWith(songFadeEnabled: false),
+      );
+      await _settle();
+      final volumes = [
+        for (final call in host.callsOf('setVolume'))
+          (call.arguments as Map)['volume'] as double,
+      ];
+      expect(volumes.last, 1.0);
+
+      host.calls.clear();
+      await player.pause();
+      await _settle();
+      expect(player.playing, isFalse);
+      expect(host.callsOf('setVolume'), isEmpty);
+      await player.stop();
+      await _settle();
+    },
+  );
+  test(
+    'track switch fades out the old track before creating and fading in the new one',
+    () async {
+      final player = MusicPlayer.forTesting(
+        settings: const MusicPlaybackSettings(),
+      );
+      final t0 = _track(temp, 'sw0', durationMs: 30000, addedAt: 1);
+      final t1 = _track(temp, 'sw1', durationMs: 30000, addedAt: 2);
+      await player.playQueue([t0, t1], 0);
+      await _wait(kMusicSongFadeInDuration.inMilliseconds + 100);
+      expect(player.current?.id, t0.id);
+
+      host.calls.clear();
+      final switching = player.next();
+      await _wait(80);
+      // 旧曲渐出期间尚未创建新播放器。
+      expect(host.callsOf('create'), isEmpty);
+      await switching;
+      expect(player.current?.id, t1.id);
+
+      final createIndex = host.calls.indexWhere(
+        (call) => call.method == 'create',
+      );
+      expect(createIndex, greaterThan(0));
+      final beforeCreate = host.calls.sublist(0, createIndex);
+      expect(beforeCreate.any((call) => call.method == 'dispose'), isTrue);
+      final outVolumes = [
+        for (final call in beforeCreate.where((c) => c.method == 'setVolume'))
+          (call.arguments as Map)['volume'] as double,
+      ];
+      expect(outVolumes.length, greaterThan(1));
+      expect(outVolumes.last, 0.0);
+      for (var i = 1; i < outVolumes.length; i++) {
+        expect(outVolumes[i], lessThanOrEqualTo(outVolumes[i - 1] + 1e-9));
+      }
+
+      await _wait(kMusicSongFadeInDuration.inMilliseconds + 120);
+      final afterCreate = host.calls.sublist(createIndex);
+      final inVolumes = [
+        for (final call in afterCreate.where((c) => c.method == 'setVolume'))
+          (call.arguments as Map)['volume'] as double,
+      ];
+      expect(inVolumes.first, 0.0);
+      expect(inVolumes.last, 1.0);
+      expect(inVolumes.any((value) => value > 0 && value < 1), isTrue);
+      await player.stop();
+      await _settle();
+    },
+  );
+  test(
+    'pause during track-switch fade-out aborts switch and keeps old index/player consistent',
+    () async {
+      final player = MusicPlayer.forTesting(
+        settings: const MusicPlaybackSettings(),
+      );
+      final t0 = _track(temp, 'pa0', durationMs: 30000, addedAt: 1);
+      final t1 = _track(temp, 'pa1', durationMs: 30000, addedAt: 2);
+      await player.playQueue([t0, t1], 0);
+      await _wait(kMusicSongFadeInDuration.inMilliseconds + 100);
+      host.calls.clear();
+
+      final switching = player.next();
+      await _wait(70);
+      await player.pause();
+      await switching;
+      await _settle();
+      expect(player.current?.id, t0.id);
+      expect(player.queue.map((track) => track.id), [t0.id, t1.id]);
+      expect(player.playing, isFalse);
+      expect(host.callsOf('create'), isEmpty);
+
+      await player.resume();
+      await _wait(60);
+      expect(player.current?.id, t0.id);
+      expect(player.playing, isTrue);
+      expect(host.callsOf('create'), isEmpty);
+      await player.stop();
+      await _settle();
+    },
+  );
+
+  test(
+    'double next in shuffle serializes transitions without duplicate history or skipped bag entries',
+    () async {
+      final tracks = [
+        for (var i = 0; i < 4; i++)
+          _track(temp, 'dn$i', durationMs: 30000, addedAt: i + 1),
+      ];
+      final player = MusicPlayer.forTesting(
+        settings: const MusicPlaybackSettings(
+          mode: MusicPlaybackMode.shuffle,
+          songFadeEnabled: false,
+          volumeFadeEnabled: false,
+        ),
+        random: math.Random(11),
+      );
+      await player.playQueue(tracks, 0);
+      await _settle();
+      final first = player.next();
+      final second = player.next();
+      await Future.wait([first, second]);
+      await _settle();
+
+      final afterTwo = player.current!.id;
+      expect(afterTwo, isNot(tracks.first.id));
+      expect(player.hasPrevious, isTrue);
+      await player.previous();
+      await _settle();
+      final middle = player.current!.id;
+      expect(middle, isNot(tracks.first.id));
+      expect(middle, isNot(afterTwo));
+      await player.previous();
+      await _settle();
+      expect(player.current?.id, tracks.first.id);
+      await player.stop();
+      await _settle();
+    },
+  );
+
+  test(
+    'volume change during pause fade-out keeps the fade to zero and updates target',
+    () async {
+      final player = MusicPlayer.forTesting(
+        settings: const MusicPlaybackSettings(),
+      );
+      final track = _track(temp, 'volpause', durationMs: 30000);
+      await player.playQueue([track], 0);
+      await _wait(kMusicSongFadeInDuration.inMilliseconds + 100);
+      host.calls.clear();
+
+      final pausing = player.pause();
+      await _wait(70);
+      await player.updatePlaybackSettings(
+        player.playbackSettings.copyWith(volume: 0.4),
+      );
+      await pausing;
+      await _settle();
+      expect(player.playing, isFalse);
+      final volumes = [
+        for (final call in host.callsOf('setVolume'))
+          (call.arguments as Map)['volume'] as double,
+      ];
+      expect(volumes.length, greaterThan(1));
+      expect(volumes.last, 0.0);
+      for (var i = 1; i < volumes.length; i++) {
+        expect(volumes[i], lessThanOrEqualTo(volumes[i - 1] + 1e-9));
+      }
+      expect(player.playbackSettings.volume, 0.4);
+      expect(
+        MusicLibraryStore.instance.playbackSettingsConfig()?['volume'],
+        0.4,
+      );
+      await player.stop();
+      await _settle();
+    },
+  );
+
+  test(
+    'transient playing=false while playWhenReady stays true does not cut fade-in ramp',
+    () async {
+      final player = MusicPlayer.forTesting(
+        settings: const MusicPlaybackSettings(),
+      );
+      final track = _track(temp, 'buffering', durationMs: 30000);
+      await player.playQueue([track], 0);
+      await _settle();
+      await _wait(70);
+      await host.emit('playing', false);
+      await _wait(kMusicSongFadeInDuration.inMilliseconds + 120);
+      final volumes = [
+        for (final call in host.callsOf('setVolume'))
+          (call.arguments as Map)['volume'] as double,
+      ];
+      expect(volumes.any((value) => value > 0 && value < 1), isTrue);
+      expect(volumes.last, 1.0);
+      await player.stop();
+      await _settle();
+    },
+  );
+
+  test(
+    'stopIfTrack superseded during fade still removes the deleted track from queue',
+    () async {
+      final player = MusicPlayer.forTesting(
+        settings: const MusicPlaybackSettings(),
+      );
+      final t0 = _track(temp, 'del0', durationMs: 30000, addedAt: 1);
+      final t1 = _track(temp, 'del1', durationMs: 30000, addedAt: 2);
+      await player.playQueue([t0, t1], 0);
+      await _wait(kMusicSongFadeInDuration.inMilliseconds + 100);
+      host.calls.clear();
+
+      final removal = player.stopIfTrack(t0.id);
+      await _wait(60);
+      await player.pause();
+      await removal;
+      await _settle();
+      expect(player.queue.map((track) => track.id), [t1.id]);
+      expect(player.current, isNull);
+      expect(player.playing, isFalse);
+    },
+  );
+
+  test(
+    'changing play mode refreshes foreground notification prev/next capability',
+    () async {
+      final player = MusicPlayer.forTesting(
+        settings: const MusicPlaybackSettings(
+          songFadeEnabled: false,
+          volumeFadeEnabled: false,
+        ),
+      );
+      final t0 = _track(temp, 'fg0', durationMs: 30000, addedAt: 1);
+      final t1 = _track(temp, 'fg1', durationMs: 30000, addedAt: 2);
+      await player.playQueue([t0, t1], 1);
+      await _settle();
+      host.calls.clear();
+      await player.updatePlaybackSettings(
+        player.playbackSettings.copyWith(mode: MusicPlaybackMode.shuffle),
+      );
+      await _settle();
+      final foreground = host.callsOf('startListenForeground');
+      expect(foreground, isNotEmpty);
+      final lastArgs = foreground.last.arguments as Map;
+      expect(lastArgs['hasNext'], isTrue);
+      expect(lastArgs['hasPrev'], isFalse);
+      await player.stop();
+      await _settle();
     },
   );
 }
