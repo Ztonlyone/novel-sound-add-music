@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:ui' show Shader, Tristate;
+import 'dart:ui' show ImageFilter, Shader, TileMode, Tristate;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/semantics.dart'
@@ -25,6 +25,7 @@ import 'package:fqapp/services/music_picker.dart';
 import 'package:fqapp/services/music_player.dart';
 import 'package:fqapp/services/music_spectrum.dart';
 import 'package:fqapp/services/music_spectrum_style.dart';
+import 'package:fqapp/services/renderer_capabilities.dart';
 import 'package:fqapp/widgets/home/home_design.dart';
 import 'package:fqapp/widgets/spectrum_visualizer.dart';
 
@@ -611,6 +612,11 @@ ScrollPosition _lyricsScroll(WidgetTester tester) {
 
 /// 页面背景层的 `Image.file`（底部封面缩略图会被 `ResizeImage` 包裹，
 /// 直接持有 `FileImage` 的只有背景层）。
+ImageProvider _rawImageProvider(Image image) {
+  final provider = image.image;
+  return provider is ResizeImage ? provider.imageProvider : provider;
+}
+
 Image? _backgroundFileImage(WidgetTester tester) {
   for (final widget in tester.widgetList<Image>(find.byType(Image))) {
     if (widget.image is FileImage) return widget;
@@ -683,11 +689,13 @@ void main() {
   setUp(() {
     einkModeNotifier.value = false;
     oledModeNotifier.value = false;
+    softwareGpuRenderingNotifier.value = false;
   });
 
   tearDown(() {
     einkModeNotifier.value = false;
     oledModeNotifier.value = false;
+    softwareGpuRenderingNotifier.value = false;
   });
 
   testWidgets('基础渲染：默认极光背景、scrim、顶栏、空态与底部控制', (tester) async {
@@ -2169,7 +2177,7 @@ void main() {
     expect(find.text('居中'), findsOneWidget);
     expect(find.text('右对齐'), findsOneWidget);
     expect(find.text('背景透明度'), findsOneWidget);
-    expect(find.text('调高后歌词背后的遮罩更透明，背景图更清晰'), findsOneWidget);
+    expect(find.text('调高后透出专辑封面模糊背景（无封面时模糊当前背景）'), findsOneWidget);
     for (final family in MusicLyricFontFamily.values) {
       expect(
         find.byKey(ValueKey('music-style-font-${family.name}')),
@@ -2430,6 +2438,14 @@ void main() {
     expect(colors[0].a, closeTo(0.14, 0.001));
     expect(colors[1].a, closeTo(0.15, 0.001));
     expect(colors[2].a, closeTo(0.39, 0.001));
+    expect(
+      tester
+          .widget<Opacity>(
+            find.byKey(const ValueKey('music-now-playing-cover-blur')),
+          )
+          .opacity,
+      0.5,
+    );
 
     tester.widget<Slider>(sliderFinder).onChanged!(1.0);
     await tester.pump();
@@ -2444,6 +2460,14 @@ void main() {
       '100%',
     );
     expect(find.byKey(const ValueKey('music-now-playing-scrim')), findsNothing);
+    expect(
+      tester
+          .widget<Opacity>(
+            find.byKey(const ValueKey('music-now-playing-cover-blur')),
+          )
+          .opacity,
+      1.0,
+    );
 
     tester.widget<Slider>(sliderFinder).onChanged!(0.0);
     await tester.pump();
@@ -2458,6 +2482,10 @@ void main() {
       Colors.black.withValues(alpha: 0.30),
       Colors.black.withValues(alpha: 0.78),
     ]);
+    expect(
+      find.byKey(const ValueKey('music-now-playing-cover-blur')),
+      findsNothing,
+    );
     await tester.tap(find.byKey(const ValueKey('music-style-close')));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
@@ -2673,6 +2701,305 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('背景透明度透出专辑封面模糊层，透明度与遮罩联动', (tester) async {
+    final dir = _tempDir('np-blur-cover-');
+    final cover = _tempPng(dir, 'cover.png');
+    final document = LrcParser.parse(_syncedLines(2));
+    final track = _track('t1', coverPath: cover.path);
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    final appearance = MusicAppearanceStore(
+      library: store,
+      initialStyle: const MusicLyricsStyle(backgroundTransparency: 0.5),
+    );
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: appearance,
+    );
+    final blurFinder = find.byKey(
+      const ValueKey('music-now-playing-cover-blur'),
+    );
+    expect(blurFinder, findsOneWidget);
+    expect(tester.widget<Opacity>(blurFinder).opacity, 0.5);
+    final filtered = find.descendant(
+      of: blurFinder,
+      matching: find.byType(ImageFiltered),
+    );
+    expect(filtered, findsOneWidget);
+    expect(
+      tester.widget<ImageFiltered>(filtered).imageFilter,
+      ImageFilter.blur(sigmaX: 28, sigmaY: 28, tileMode: TileMode.clamp),
+    );
+    final coverImage = tester.widget<Image>(
+      find.descendant(of: blurFinder, matching: find.byType(Image)),
+    );
+    final coverProvider = coverImage.image;
+    expect(coverProvider, isA<ResizeImage>());
+    expect((coverProvider as ResizeImage).width, 384);
+    expect((coverProvider.imageProvider as FileImage).file.path, cover.path);
+    expect(coverImage.excludeFromSemantics, isTrue);
+    expect(
+      find.byKey(const ValueKey('music-now-playing-scrim')),
+      findsOneWidget,
+    );
+
+    appearance.lyricsStyle.value = appearance.lyricsStyle.value.copyWith(
+      backgroundTransparency: 1.0,
+    );
+    await tester.pump();
+    expect(tester.widget<Opacity>(blurFinder).opacity, 1.0);
+    expect(find.byKey(const ValueKey('music-now-playing-scrim')), findsNothing);
+
+    appearance.lyricsStyle.value = appearance.lyricsStyle.value.copyWith(
+      backgroundTransparency: 0.0,
+    );
+    await tester.pump();
+    expect(blurFinder, findsNothing);
+    expect(
+      find.byKey(const ValueKey('music-now-playing-scrim')),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('无专辑封面或读取失败时模糊当前选中背景', (tester) async {
+    final dir = _tempDir('np-blur-fallback-');
+    final cover = _tempPng(dir, 'cover.png');
+    final custom = _tempPng(dir, 'custom.png');
+    final document = LrcParser.parse(_syncedLines(2));
+    final blurFinder = find.byKey(
+      const ValueKey('music-now-playing-cover-blur'),
+    );
+
+    // 无封面：模糊默认预设背景。
+    final track = _track('t1');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    final appearance = MusicAppearanceStore(
+      library: store,
+      initialStyle: const MusicLyricsStyle(backgroundTransparency: 0.75),
+    );
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: appearance,
+    );
+    expect(blurFinder, findsOneWidget);
+    expect(tester.widget<Opacity>(blurFinder).opacity, 0.75);
+    expect(
+      find.descendant(of: blurFinder, matching: find.byType(ImageFiltered)),
+      findsOneWidget,
+    );
+    final presetImage = tester.widget<Image>(
+      find.descendant(of: blurFinder, matching: find.byType(Image)),
+    );
+    expect(
+      (_rawImageProvider(presetImage) as AssetImage).assetName,
+      'assets/music/backgrounds/aurora.jpg',
+    );
+
+    // 有封面但解码失败：errorBuilder 回退到当前背景。
+    final failingTrack = _track('t2', coverPath: cover.path);
+    final failingPlayer = _FakePlayer(current: failingTrack);
+    final failingStore = _FakeLibraryStore(tracks: [failingTrack]);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _pumpPage(
+      tester,
+      player: failingPlayer,
+      store: failingStore,
+      lyricsStore: _FakeLyricsStore()..documents['t2'] = document,
+      appearance: MusicAppearanceStore(
+        library: failingStore,
+        initialBackground: const MusicBackground(
+          kind: MusicBackgroundKind.custom,
+          customPath: '/fake/custom.png',
+        ),
+        initialStyle: const MusicLyricsStyle(backgroundTransparency: 1.0),
+      ),
+    );
+    final failingCoverImage = tester.widget<Image>(
+      find.descendant(of: blurFinder, matching: find.byType(Image)),
+    );
+    final fallback = failingCoverImage.errorBuilder!(
+      tester.element(blurFinder),
+      Exception('decode failed'),
+      null,
+    );
+    final fallbackBox = fallback as SizedBox;
+    expect(
+      (_rawImageProvider(fallbackBox.child! as Image) as AssetImage).assetName,
+      'assets/music/backgrounds/aurora.jpg',
+    );
+
+    // 背景为「歌曲封面」且封面读取失败：直接回退到预设，不再重试同一路径。
+    await tester.pumpWidget(const SizedBox.shrink());
+    final coverFallbackTrack = _track('t3', coverPath: cover.path);
+    final coverFallbackStore = _FakeLibraryStore(tracks: [coverFallbackTrack]);
+    await _pumpPage(
+      tester,
+      player: _FakePlayer(current: coverFallbackTrack),
+      store: coverFallbackStore,
+      lyricsStore: _FakeLyricsStore()..documents['t3'] = document,
+      appearance: MusicAppearanceStore(
+        library: coverFallbackStore,
+        initialBackground: const MusicBackground(
+          kind: MusicBackgroundKind.cover,
+          presetId: 'ocean',
+        ),
+        initialStyle: const MusicLyricsStyle(backgroundTransparency: 1.0),
+      ),
+    );
+    final coverFallbackImage = tester.widget<Image>(
+      find.descendant(of: blurFinder, matching: find.byType(Image)),
+    );
+    final coverFallback = coverFallbackImage.errorBuilder!(
+      tester.element(blurFinder),
+      Exception('decode failed'),
+      null,
+    );
+    expect(
+      (_rawImageProvider((coverFallback as SizedBox).child! as Image)
+              as AssetImage)
+          .assetName,
+      'assets/music/backgrounds/ocean.jpg',
+    );
+
+    // 自定义背景（文件存在）+ 无封面：模糊自定义背景。
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _pumpPage(
+      tester,
+      player: _FakePlayer(current: track),
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: MusicAppearanceStore(
+        library: store,
+        initialBackground: MusicBackground(
+          kind: MusicBackgroundKind.custom,
+          customPath: custom.path,
+        ),
+        initialStyle: const MusicLyricsStyle(backgroundTransparency: 1.0),
+      ),
+    );
+    final customImage = tester.widget<Image>(
+      find.descendant(of: blurFinder, matching: find.byType(Image)),
+    );
+    expect(
+      (_rawImageProvider(customImage) as FileImage).file.path,
+      custom.path,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('软件渲染下模糊层降级为低分辨率双线性放大，不使用 ImageFiltered', (tester) async {
+    softwareGpuRenderingNotifier.value = true;
+    addTearDown(() => softwareGpuRenderingNotifier.value = false);
+    final dir = _tempDir('np-blur-sw-');
+    final cover = _tempPng(dir, 'cover.png');
+    final document = LrcParser.parse(_syncedLines(2));
+    final track = _track('t1', coverPath: cover.path);
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    final appearance = MusicAppearanceStore(
+      library: store,
+      initialStyle: const MusicLyricsStyle(backgroundTransparency: 0.5),
+    );
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: appearance,
+    );
+    final blurFinder = find.byKey(
+      const ValueKey('music-now-playing-cover-blur'),
+    );
+    expect(blurFinder, findsOneWidget);
+    expect(
+      find.descendant(of: blurFinder, matching: find.byType(ImageFiltered)),
+      findsNothing,
+    );
+    final image = tester.widget<Image>(
+      find.descendant(of: blurFinder, matching: find.byType(Image)),
+    );
+    final provider = image.image;
+    expect(provider, isA<ResizeImage>());
+    expect((provider as ResizeImage).width, 48);
+    expect((provider.imageProvider as FileImage).file.path, cover.path);
+    expect(image.filterQuality, FilterQuality.low);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('装饰背景与模糊层不进入语义树', (tester) async {
+    final handle = tester.ensureSemantics();
+    try {
+      final document = LrcParser.parse(_syncedLines(2));
+      final track = _track('t1');
+      final player = _FakePlayer(current: track);
+      final store = _FakeLibraryStore(tracks: [track]);
+      final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+      final appearance = MusicAppearanceStore(
+        library: store,
+        initialStyle: const MusicLyricsStyle(backgroundTransparency: 1.0),
+      );
+      await _pumpPage(
+        tester,
+        player: player,
+        store: store,
+        lyricsStore: lyricsStore,
+        appearance: appearance,
+      );
+      final root = tester.getSemantics(find.byType(Scaffold));
+      var imageNodes = 0;
+      bool visit(SemanticsNode node) {
+        if (node.flagsCollection.isImage) imageNodes++;
+        node.visitChildren(visit);
+        return true;
+      }
+
+      visit(root);
+      expect(imageNodes, 0);
+      expect(tester.takeException(), isNull);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  testWidgets('背景面板在背景透明度 > 0 时提示封面模糊层覆盖所选背景', (tester) async {
+    final track = _track('t1');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore();
+    final appearance = MusicAppearanceStore(
+      library: store,
+      initialStyle: const MusicLyricsStyle(backgroundTransparency: 0.5),
+    );
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: appearance,
+    );
+    await _openBackgroundSheet(tester);
+    final note = find.byKey(const ValueKey('music-background-blur-note'));
+    expect(note, findsOneWidget);
+    expect(
+      find.text('歌词样式背景透明度 > 0：正在叠加专辑封面模糊层，所选背景在 0% 时完全显示'),
+      findsOneWidget,
+    );
+    await tester.tap(find.byKey(const ValueKey('music-background-close')));
+    await tester.pumpAndSettle();
+    expect(note, findsNothing);
+  });
+
   testWidgets('从存储加载字体/对齐/背景透明度并生效', (tester) async {
     final document = LrcParser.parse(_syncedLines(2));
     final track = _track('t1');
@@ -2707,6 +3034,14 @@ void main() {
         ((scrim.decoration as BoxDecoration).gradient! as LinearGradient)
             .colors;
     expect(colors[0].a, closeTo(0.14, 0.001));
+    expect(
+      tester
+          .widget<Opacity>(
+            find.byKey(const ValueKey('music-now-playing-cover-blur')),
+          )
+          .opacity,
+      0.5,
+    );
     await _openStyleSheet(tester);
     expect(
       tester
@@ -2760,6 +3095,10 @@ void main() {
       eink: true,
     );
     expect(find.byKey(const ValueKey('music-now-playing-scrim')), findsNothing);
+    expect(
+      find.byKey(const ValueKey('music-now-playing-cover-blur')),
+      findsNothing,
+    );
     expect(_lineText(tester, 0).style?.fontFamily, 'Home Mono');
     expect(_lineText(tester, 0).textAlign, TextAlign.left);
     expect(_lineText(tester, 1).style?.fontFamily, 'Home Mono');
@@ -2879,6 +3218,10 @@ void main() {
     expect(find.text('海洋'), findsOneWidget);
     expect(find.text('歌曲封面'), findsOneWidget);
     expect(find.text('从相册选择…'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('music-background-blur-note')),
+      findsNothing,
+    );
     expect(
       find.byKey(const ValueKey('music-background-preset-aurora')),
       findsOneWidget,

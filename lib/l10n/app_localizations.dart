@@ -256,6 +256,8 @@ class AppLocalizations {
       lookup('musicNowPlayingBackgroundPickFailed');
   String get musicNowPlayingBackgroundTooLarge =>
       lookup('musicNowPlayingBackgroundTooLarge');
+  String get musicNowPlayingBackgroundBlurNote =>
+      lookup('musicNowPlayingBackgroundBlurNote');
   String get musicNowPlayingStyleTitle => lookup('musicNowPlayingStyleTitle');
   String get musicNowPlayingStyleFont => lookup('musicNowPlayingStyleFont');
   String get musicNowPlayingStyleFontSystem =>
@@ -465,6 +467,8 @@ class AppLocalizations {
     'musicNowPlayingBackgroundCustom': '从相册选择…',
     'musicNowPlayingBackgroundPickFailed': '无法读取所选图片',
     'musicNowPlayingBackgroundTooLarge': '图片过大（上限 8 MB）',
+    'musicNowPlayingBackgroundBlurNote':
+        '歌词样式背景透明度 > 0：正在叠加专辑封面模糊层，所选背景在 0% 时完全显示',
     'musicNowPlayingStyleTitle': '歌词样式',
     'musicNowPlayingStyleFont': '字体',
     'musicNowPlayingStyleFontSystem': '跟随系统',
@@ -483,7 +487,7 @@ class AppLocalizations {
     'musicNowPlayingStyleKaraoke': '逐字渐变',
     'musicNowPlayingStyleKaraokeHint': '当前歌词从左到右渐变填充',
     'musicNowPlayingStyleBackground': '背景透明度',
-    'musicNowPlayingStyleBackgroundHint': '调高后歌词背后的遮罩更透明，背景图更清晰',
+    'musicNowPlayingStyleBackgroundHint': '调高后透出专辑封面模糊背景（无封面时模糊当前背景）',
     'musicNowPlayingStyleReset': '恢复默认',
     'musicNowPlayingNoLyricsHint': '这首歌还没有歌词，导入 .lrc 后即可在此全屏显示',
     'musicNowPlayingColorAuto': '跟随主题',
@@ -651,6 +655,8 @@ class AppLocalizations {
     'musicNowPlayingBackgroundCustom': '從相簿選擇…',
     'musicNowPlayingBackgroundPickFailed': '無法讀取所選圖片',
     'musicNowPlayingBackgroundTooLarge': '圖片過大（上限 8 MB）',
+    'musicNowPlayingBackgroundBlurNote':
+        '歌詞樣式背景透明度 > 0：正在疊加專輯封面模糊層，所選背景在 0% 時完全顯示',
     'musicNowPlayingStyleTitle': '歌詞樣式',
     'musicNowPlayingStyleFont': '字體',
     'musicNowPlayingStyleFontSystem': '跟隨系統',
@@ -669,7 +675,7 @@ class AppLocalizations {
     'musicNowPlayingStyleKaraoke': '逐字漸變',
     'musicNowPlayingStyleKaraokeHint': '目前歌詞由左至右漸變填色',
     'musicNowPlayingStyleBackground': '背景透明度',
-    'musicNowPlayingStyleBackgroundHint': '調高後歌詞背後的遮罩更透明，背景圖更清晰',
+    'musicNowPlayingStyleBackgroundHint': '調高後透出專輯封面模糊背景（無封面時模糊目前背景）',
     'musicNowPlayingStyleReset': '恢復預設',
     'musicNowPlayingNoLyricsHint': '這首歌還沒有歌詞，匯入 .lrc 後即可在此全螢幕顯示',
     'musicNowPlayingColorAuto': '跟隨主題',
@@ -846,6 +852,8 @@ class AppLocalizations {
     'musicNowPlayingBackgroundCustom': 'Choose image…',
     'musicNowPlayingBackgroundPickFailed': 'Could not read the selected image',
     'musicNowPlayingBackgroundTooLarge': 'Image is too large (8 MB max)',
+    'musicNowPlayingBackgroundBlurNote':
+        'Lyrics background transparency > 0: a blurred album cover layer is overlaid; the selected background shows fully at 0%',
     'musicNowPlayingStyleTitle': 'Lyrics style',
     'musicNowPlayingStyleFont': 'Font',
     'musicNowPlayingStyleFontSystem': 'System',
@@ -866,7 +874,7 @@ class AppLocalizations {
         'Fills the current line from left to right',
     'musicNowPlayingStyleBackground': 'Background transparency',
     'musicNowPlayingStyleBackgroundHint':
-        'Higher values make the backdrop behind lyrics more transparent',
+        'Higher values reveal a blurred album cover backdrop (or the current background when there is no cover)',
     'musicNowPlayingStyleReset': 'Reset',
     'musicNowPlayingNoLyricsHint':
         'No lyrics yet. Import an .lrc file to show them here in full screen.',

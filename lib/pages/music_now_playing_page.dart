@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:ui' show ImageFilter, TileMode;
 
 import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
@@ -18,8 +19,18 @@ import '../services/music_picker.dart';
 import '../services/music_player.dart';
 import '../services/music_spectrum.dart';
 import '../services/music_spectrum_style.dart';
+import '../services/renderer_capabilities.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/spectrum_visualizer.dart';
+
+/// 封面模糊层的高斯模糊半径（逻辑像素）。
+const double _coverBlurSigma = 28.0;
+
+/// 软件光栅化降级时的低分辨率解码宽度：放大后近似模糊，避免实时 Filter。
+const int _coverBlurSoftwareCacheWidth = 48;
+
+/// 硬件渲染下模糊层解码宽度上限，兼顾清晰度与内存。
+const int _coverBlurMaxCacheWidth = 384;
 
 /// 全屏播放页：背景图、全屏同步/纯文本歌词与底部播放控制。
 ///
@@ -639,10 +650,16 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage>
   // ---------------------------------------------------------------------------
 
   Widget _buildBackground(MusicBackground background) {
-    return Positioned.fill(child: _backgroundImage(background));
+    return Positioned.fill(
+      child: ExcludeSemantics(child: _backgroundImage(background)),
+    );
   }
 
-  Widget _backgroundImage(MusicBackground background) {
+  Widget _backgroundImage(
+    MusicBackground background, {
+    int? cacheWidth,
+    FilterQuality? filterQuality,
+  }) {
     switch (background.kind) {
       case MusicBackgroundKind.cover:
         final coverPath = widget.player.current?.coverPath ?? '';
@@ -651,10 +668,21 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage>
             File(coverPath),
             fit: BoxFit.cover,
             gaplessPlayback: true,
-            errorBuilder: (_, _, _) => _presetImage(background.presetId),
+            excludeFromSemantics: true,
+            cacheWidth: cacheWidth,
+            filterQuality: filterQuality ?? FilterQuality.medium,
+            errorBuilder: (_, _, _) => _presetImage(
+              background.presetId,
+              cacheWidth: cacheWidth,
+              filterQuality: filterQuality,
+            ),
           );
         }
-        return _presetImage(background.presetId);
+        return _presetImage(
+          background.presetId,
+          cacheWidth: cacheWidth,
+          filterQuality: filterQuality,
+        );
       case MusicBackgroundKind.custom:
         final customPath = background.customPath;
         if (customPath.isNotEmpty && File(customPath).existsSync()) {
@@ -662,16 +690,35 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage>
             File(customPath),
             fit: BoxFit.cover,
             gaplessPlayback: true,
-            errorBuilder: (_, _, _) => _presetImage(background.presetId),
+            excludeFromSemantics: true,
+            cacheWidth: cacheWidth,
+            filterQuality: filterQuality ?? FilterQuality.medium,
+            errorBuilder: (_, _, _) => _presetImage(
+              background.presetId,
+              cacheWidth: cacheWidth,
+              filterQuality: filterQuality,
+            ),
           );
         }
-        return _presetImage(background.presetId);
+        return _presetImage(
+          background.presetId,
+          cacheWidth: cacheWidth,
+          filterQuality: filterQuality,
+        );
       case MusicBackgroundKind.preset:
-        return _presetImage(background.presetId);
+        return _presetImage(
+          background.presetId,
+          cacheWidth: cacheWidth,
+          filterQuality: filterQuality,
+        );
     }
   }
 
-  Widget _presetImage(String presetId) {
+  Widget _presetImage(
+    String presetId, {
+    int? cacheWidth,
+    FilterQuality? filterQuality,
+  }) {
     final id = MusicBackground.presetIds.contains(presetId)
         ? presetId
         : MusicBackground.defaultPresetId;
@@ -679,7 +726,79 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage>
       'assets/music/backgrounds/$id.jpg',
       fit: BoxFit.cover,
       gaplessPlayback: true,
+      excludeFromSemantics: true,
+      cacheWidth: cacheWidth,
+      filterQuality: filterQuality ?? FilterQuality.medium,
       errorBuilder: (_, _, _) => const ColoredBox(color: Color(0xFF101116)),
+    );
+  }
+
+  /// 「直通专辑封面模糊」层：优先模糊当前曲目封面；封面缺失/读取失败时
+  /// 模糊当前选中的背景（预设/自定义/封面回退），保证无封面曲目也有效果。
+  ///
+  /// 软件光栅化（[usesSoftwareGpuRendering]）下跳过高斯滤镜，使用低分辨率
+  /// 解码 + 双线性放大近似，避免 SwiftShader/低端设备实时模糊卡顿。
+  Widget _buildBlurredCoverLayer(
+    BuildContext context,
+    MusicBackground background,
+  ) {
+    final software = usesSoftwareGpuRendering;
+    final cacheWidth = software
+        ? _coverBlurSoftwareCacheWidth
+        : (MediaQuery.sizeOf(context).width *
+                  MediaQuery.devicePixelRatioOf(context))
+              .ceil()
+              .clamp(1, _coverBlurMaxCacheWidth)
+              .toInt();
+    final filterQuality = software ? FilterQuality.low : null;
+    final coverPath = widget.player.current?.coverPath ?? '';
+    Widget fallback() {
+      // 背景为「歌曲封面」时封面即模糊源；读取失败直接回退预设，避免对
+      // 同一个损坏/缺失路径再发起一轮解码。
+      if (background.kind == MusicBackgroundKind.cover) {
+        return SizedBox.expand(
+          child: _presetImage(
+            background.presetId,
+            cacheWidth: cacheWidth,
+            filterQuality: filterQuality,
+          ),
+        );
+      }
+      return SizedBox.expand(
+        child: _backgroundImage(
+          background,
+          cacheWidth: cacheWidth,
+          filterQuality: filterQuality,
+        ),
+      );
+    }
+
+    final Widget source = coverPath.isNotEmpty
+        ? Image.file(
+            File(coverPath),
+            fit: BoxFit.cover,
+            width: double.infinity,
+            height: double.infinity,
+            cacheWidth: cacheWidth,
+            filterQuality: filterQuality ?? FilterQuality.medium,
+            gaplessPlayback: true,
+            excludeFromSemantics: true,
+            errorBuilder: (_, _, _) => fallback(),
+          )
+        : fallback();
+    final Widget clipped = ClipRect(child: source);
+    if (software) {
+      return RepaintBoundary(child: clipped);
+    }
+    return RepaintBoundary(
+      child: ImageFiltered(
+        imageFilter: ImageFilter.blur(
+          sigmaX: _coverBlurSigma,
+          sigmaY: _coverBlurSigma,
+          tileMode: TileMode.clamp,
+        ),
+        child: clipped,
+      ),
     );
   }
 
@@ -1404,9 +1523,10 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage>
     final eink = palette.eink;
     final background = _appearance.background.value;
     final style = _appearance.lyricsStyle.value;
-    final scrimOpacity =
-        1.0 -
-        normalizeMusicLyricBackgroundTransparency(style.backgroundTransparency);
+    final transparency = normalizeMusicLyricBackgroundTransparency(
+      style.backgroundTransparency,
+    );
+    final scrimOpacity = 1.0 - transparency;
     return Scaffold(
       key: const ValueKey('music-now-playing-page'),
       backgroundColor: eink ? Colors.white : Colors.black,
@@ -1415,6 +1535,18 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage>
         children: [
           if (!eink) ...[
             _buildBackground(background),
+            if (transparency > 0.0)
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: ExcludeSemantics(
+                    child: Opacity(
+                      key: const ValueKey('music-now-playing-cover-blur'),
+                      opacity: transparency,
+                      child: _buildBlurredCoverLayer(context, background),
+                    ),
+                  ),
+                ),
+              ),
             if (scrimOpacity > 0.001)
               Positioned.fill(
                 child: IgnorePointer(
@@ -2457,6 +2589,26 @@ class _BackgroundSheetState extends State<_BackgroundSheet> {
                     children: [
                       _buildHeader(context, palette, l10n),
                       if (_message != null) _buildMessage(palette, _message!),
+                      if (normalizeMusicLyricBackgroundTransparency(
+                            widget
+                                .appearance
+                                .lyricsStyle
+                                .value
+                                .backgroundTransparency,
+                          ) >
+                          0.0)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+                          child: Text(
+                            l10n.musicNowPlayingBackgroundBlurNote,
+                            key: const ValueKey('music-background-blur-note'),
+                            style: TextStyle(
+                              fontSize: 12,
+                              height: 1.35,
+                              color: palette.muted,
+                            ),
+                          ),
+                        ),
                       Divider(height: 0.8, thickness: 0.8, color: palette.line),
                       Flexible(
                         child: SingleChildScrollView(

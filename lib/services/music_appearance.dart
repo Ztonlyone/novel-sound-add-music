@@ -123,7 +123,9 @@ class MusicLyricsStyle {
   final MusicLyricFontSize fontSize;
   final MusicLyricAlignment alignment;
 
-  /// 歌词背后深色遮罩的透明度：0 = 默认遮罩，1 = 完全透明（背景图无压暗）。
+  /// 歌词页背景透明度 0..1：0 = 当前背景 + 默认遮罩；数值越高越直接透出
+  /// 专辑封面模糊层（无封面时模糊当前背景）并同步减弱深色遮罩；1 = 完全
+  /// 显示模糊层且无遮罩。
   final double backgroundTransparency;
   final MusicLyricColor baseColor;
   final MusicLyricColor highlightColor;

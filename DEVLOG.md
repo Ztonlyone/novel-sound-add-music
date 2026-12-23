@@ -5,6 +5,47 @@
 
 ---
 
+## 2026-12-23（下午·续）歌词面板背景直通专辑封面模糊（计划 §14，用户反馈）
+
+### 结论 / 决策
+
+- 用户指出上一轮「背景透明度」实际只调深色遮罩，要求改成**直通专辑封面模糊效果**。已实现：`backgroundTransparency` 语义升级为「0% = 当前背景 + 默认遮罩（与旧版完全一致）；>0 时在基础背景之上按透明度叠加全屏**专辑封面高斯模糊层**（`music-now-playing-cover-blur`，Opacity = transparency），同时深色遮罩 alpha × `(1 - transparency)`；100% = 完全透出模糊封面且无遮罩」。此前 §13 条目中“仅遮罩”描述为上一版行为，现由本条取代。
+- **模糊源/回退**：优先当前曲目 `coverPath`；无封面或读取失败时模糊当前选中的 `MusicBackground`（预设/自定义/封面回退）；背景类型为 `cover` 且文件失败时直接回退 `_presetImage(presetId)`，不再对同一损坏路径二次解码。无封面时模糊层同样完整生效（专辑封面缺失曲目回退模糊当前背景）。
+- **模糊实现**：`ImageFiltered(ImageFilter.blur(sigmaX/Y: 28, tileMode: TileMode.clamp))` + `ClipRect` + `RepaintBoundary`（避免边缘透明羽化/溢出）；模糊源解码宽度上限 **384px**（初版 1440，审查后降内存且 100% 截图与 1440 版像素指标一致）；软件光栅化（`usesSoftwareGpuRendering`）跳过 `ImageFiltered`，改用 48px 低分辨率解码 + `FilterQuality.low` 双线性放大近似，避免 SwiftShader/低端设备实时模糊卡顿；墨水屏不渲染该层。
+- **可访问性/交互**：背景层与模糊层均 `IgnorePointer + ExcludeSemantics`（`_backgroundImage`/`_presetImage` 图片补 `excludeFromSemantics: true`，errorBuilder 回退也被外层 ExcludeSemantics 覆盖），装饰背景不再进入语义树；`Opacity` 直接跟手滑块；所有既有背景/遮罩/频谱层顺序保持（基础背景 → 模糊封面层 → 遮罩 → 环境频谱 → SafeArea 内容）。
+- **背景面板提示**：当选表格背景透明度 > 0 时，背景选择面板顶部显示说明「歌词样式背景透明度 > 0：正在叠加专辑封面模糊层，所选背景在 0% 时完全显示」（key `music-background-blur-note`），避免高透明度下切换预设/自定义背景看似无效；样式面板提示更新为「调高后透出专辑封面模糊背景（无封面时模糊当前背景）」。
+- **l10n**：更新 3 条背景透明度提示文案（zh / zh_TW / en），新增 1 个三语 key `musicNowPlayingBackgroundBlurNote`；三份 ARB 各 **182 message keys**（`app_localizations.dart` 同步 getter/三语 map）。
+
+### 完成
+
+1. 渲染：`lib/pages/music_now_playing_page.dart`（`_buildBlurredCoverLayer`、`_backgroundImage/_presetImage` 增加 `cacheWidth/filterQuality/excludeFromSemantics`、模糊层叠加与遮罩联动、`ExcludeSemantics`、软件渲染降级、背景面板提示）；`lib/services/music_appearance.dart` 更新 `backgroundTransparency` 文档语义；无新持久化字段/存储键（沿用 `state:lyrics_style`）。
+2. l10n：三份 ARB + `lib/l10n/app_localizations.dart`（+1 key，共 182；hint 更新）。
+3. 测试：`test/music_now_playing_page_test.dart` 90→**95**，合计 **28 文件 1007 项全过**（CI 仍 28）。新增/强化：0/50/100% 下模糊层 Opacity 与遮罩联动、`ImageFiltered` 精确匹配 `sigma=28 + TileMode.clamp`、模糊源 `ResizeImage.width=384`、无封面/自定义背景/自定义封面失败/`cover` 类型失败回退、软件渲染无 `ImageFiltered` 且 `ResizeImage.width=48 + FilterQuality.low`、装饰背景与模糊层语义树 0 个 image 节点、背景面板模糊说明提示与默认 0% 不显示、320dp/大字号此前保持。
+4. 文档：`../后续功能详细计划-2026-12-22.md` §14 与状态表/交付；新 `../交接文档-2026-12-23-背景封面模糊.md`；`RUNBOOK.md` §20；契约 `lyrics-cover-blur-contract.md`（并更新 `lyrics-style-contract.md` §5 说明）。
+
+### 验证结果
+
+- `flutter analyze --no-pub`：**No issues found**；改动 Dart 文件 format 0 changed；`git diff --check` 干净；全量 **28 文件 1007 项全过**。
+- APK（`D:/flutter-install/apk/`）：
+  - 普通包 `novel-sound-music-debug-arm64-1.0.207-coverblur-20261223.apk`（109,318,867 B，sha1 `a07da8ad78b5de33f89c18cd6517df59d5d48671`，`com.fqapp.fqapp` / 什锦铺）。
+  - 共存包 `novel-sound-music-coexist-debug-arm64-1.0.207-coverblur-20261223.apk`（109,318,867 B，sha1 `c54fe65695da40f475098305bb91e7d4d76a657a`，`com.fqapp.fqapp.mod` / 什锦铺·改，`FQAPP_COEXIST=true`）。
+- 模拟器 `music_verify2`（最终包证据 `{shots,dumps}/ly_45..70_*`）：
+  - 普通包 `install -r` 保留 13 曲/4 lrc/1 背景；`测试歌曲A`（有封面）暂停在 0:00，全屏页 0% 基线为极光+遮罩；设置 100% 后整屏透出封面模糊渐变（橙→蓝灰，光滑无条纹、无遮罩），背景带边缘能量 `4.02→0.96`，均值 RGB `[48.6,81.5,50.6]→[122.5,102.2,82.4]`；50% 为混合（边缘能量 2.96、均值 `[82.5,95.8,66.2]`，与 0% 像素差异 89.78%，0↔100% 100%，50↔100% 99.74%）；最终包 100% 截图指标与初版完全一致。
+  - 无封面曲 `lyrics demo track` 100% 回退模糊当前极光背景（边缘 1.60、均值 `[82.6,135.3,83.9]`）；`force-stop` 冷启（遇既有 backend startup timeout，点重试后）后页面像素与冷启前 0.00% 差异、样式面板滑杆仍 `100%, 背景透明度`，验证持久化。
+  - 最终包背景面板弹出时显示模糊叠加说明 `ly_64_final_bg_sheet.xml`；恢复默认后滑杆 `0%, 背景透明度`、页面背景带恢复 `4.02/[48.6,81.5,50.6]` 基线（`ly_68_final_*`）。
+  - 最终共存包安装启动正常（mod 首页/音乐空曲库）；标准包数据完整（测试歌曲A/large 60m/歌词 demo、4 lrc、1 bg）；最终 logcat 13,443 行 0 FATAL/ANR/E flutter/RenderFlex overflow/Unhandled；app.log 2,215 行 `[E]` 0，7 条 `[W] _ClientSocketException` 为本地后端冷启超时既有日志（非本功能）。
+- 独立只读审查（2 个代理）并修复：装饰背景/回退图语义泄漏 → ExcludeSemantics + excludeFromSemantics；`cover` 类型失败回退重复解码 → 直接预设；模糊源解码 1440→384 降内存；高透明度下背景选择看似失效 → 背景面板说明提示；软件渲染测试补 `width=48` 断言、ImageFilter 精确断言、封面失败与语义测试。
+- 审查备注：验证模拟器 `reqGlEsVersion=196608`（GLES 3.0）导致 `usesSoftwareGpuRendering=false`，实际走的是 `ImageFiltered` 路径且稳定无崩溃；软件降级路径仅由 widget 测试覆盖（既有应用级 renderer capability 检测未改动）。
+
+### 遗留 / 注意
+
+- 仅在应用内全屏播放页生效；桌面歌词、迷你播放条、EQ 频谱不变。
+- 背景透明度 > 0 且曲目有封面时，模糊封面层叠加在当前所选播放背景之上（高透明度会覆盖预设/自定义背景；背景面板已提示，0% 完全显示所选背景）；若后续想让“所选背景自身模糊”，可改为按背景类型分流或增加独立「封面模糊」开关。
+- 高斯模糊半径固定 28 逻辑像素，透明度控制的是模糊层不透明度 + 遮罩减淡，不是模糊半径；`ImageFiltered` 在无头 SwiftShader 模拟器上运行稳定，未复现此前 `MaskFilter+Shader` 崩溃；软件降级是低分辨率近似而非真高斯；真机低端 GPU 表现/耗电待验证。
+- 封面模糊源解码上限 384px、软件 48px；无封面/坏封面回退模糊当前背景；未做真机性能 profiling。
+
+---
+
 ## 2026-12-23（下午）歌词面板样式自定义：字体/字号/颜色/对齐方式/背景透明度（计划 §13，用户确认）
 
 ### 结论 / 决策
