@@ -13,6 +13,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'package:fqapp/l10n/app_localizations.dart';
 import 'package:fqapp/pages/music_now_playing_page.dart';
+import 'package:fqapp/services/app_locale_service.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/music_appearance.dart';
@@ -637,6 +638,13 @@ Future<void> _openStyleSheet(WidgetTester tester) async {
     find.byKey(const ValueKey('music-lyrics-style-sheet')),
     findsOneWidget,
   );
+}
+
+Future<void> _tapStyleControl(WidgetTester tester, String key) async {
+  final finder = find.byKey(ValueKey(key));
+  await tester.ensureVisible(finder);
+  await tester.pumpAndSettle();
+  await tester.tap(finder);
 }
 
 Future<void> _openBackgroundSheet(WidgetTester tester) async {
@@ -1613,16 +1621,16 @@ void main() {
     );
 
     await _openStyleSheet(tester);
-    await tester.tap(find.byKey(const ValueKey('music-style-size-large')));
+    await _tapStyleControl(tester, 'music-style-size-large');
     await tester.pump();
     expect(appearance.lyricsStyle.value.fontSize, MusicLyricFontSize.large);
     expect(store.savedStyles.last['fontSize'], 'large');
 
     // 逐字渐变开关可切换并保存，但页面始终不出现 ShaderMask。
-    await tester.tap(find.byKey(const ValueKey('music-style-karaoke-toggle')));
+    await _tapStyleControl(tester, 'music-style-karaoke-toggle');
     await tester.pump();
     expect(appearance.lyricsStyle.value.karaokeGradient, isFalse);
-    await tester.tap(find.byKey(const ValueKey('music-style-karaoke-toggle')));
+    await _tapStyleControl(tester, 'music-style-karaoke-toggle');
     await tester.pump();
     expect(appearance.lyricsStyle.value.karaokeGradient, isTrue);
     expect(find.byType(ShaderMask), findsNothing);
@@ -1759,7 +1767,7 @@ void main() {
     }
 
     await _openStyleSheet(tester);
-    await tester.tap(find.byKey(const ValueKey('music-style-karaoke-toggle')));
+    await _tapStyleControl(tester, 'music-style-karaoke-toggle');
     await tester.pump();
     expect(appearance.lyricsStyle.value.karaokeGradient, isFalse);
     expect(store.savedStyles.last['karaokeGradient'], false);
@@ -1768,7 +1776,7 @@ void main() {
     expect(_lineText(tester, 0).style?.fontSize, 18);
     expect(_lineText(tester, 0).style?.fontWeight, FontWeight.w600);
 
-    await tester.tap(find.byKey(const ValueKey('music-style-karaoke-toggle')));
+    await _tapStyleControl(tester, 'music-style-karaoke-toggle');
     await tester.pump();
     expect(appearance.lyricsStyle.value.karaokeGradient, isTrue);
     expect(store.savedStyles.last['karaokeGradient'], true);
@@ -1883,7 +1891,7 @@ void main() {
     expect(_lineText(tester, 1).style?.fontSize, 16);
     await _openStyleSheet(tester);
 
-    await tester.tap(find.byKey(const ValueKey('music-style-size-small')));
+    await _tapStyleControl(tester, 'music-style-size-small');
     await tester.pump();
     expect(appearance.lyricsStyle.value.fontSize, MusicLyricFontSize.small);
     expect(store.savedStyles.last['fontSize'], 'small');
@@ -1898,14 +1906,14 @@ void main() {
       isTrue,
     );
 
-    await tester.tap(find.byKey(const ValueKey('music-style-size-large')));
+    await _tapStyleControl(tester, 'music-style-size-large');
     await tester.pump();
     expect(appearance.lyricsStyle.value.fontSize, MusicLyricFontSize.large);
     expect(store.savedStyles.last['fontSize'], 'large');
     expect(_lineText(tester, 0).style?.fontSize, 22);
     expect(_lineText(tester, 1).style?.fontSize, 18);
 
-    await tester.tap(find.byKey(const ValueKey('music-style-size-medium')));
+    await _tapStyleControl(tester, 'music-style-size-medium');
     await tester.pump();
     expect(appearance.lyricsStyle.value.fontSize, MusicLyricFontSize.medium);
     expect(_lineText(tester, 0).style?.fontSize, 18);
@@ -1933,7 +1941,7 @@ void main() {
     );
     await _openStyleSheet(tester);
 
-    await tester.tap(find.byKey(const ValueKey('music-style-base-red')));
+    await _tapStyleControl(tester, 'music-style-base-red');
     await tester.pump();
     expect(appearance.lyricsStyle.value.baseColor, MusicLyricColor.red);
     expect(store.savedStyles.last['baseColor'], 'red');
@@ -1942,7 +1950,7 @@ void main() {
     expect(_lineText(tester, 0).style?.color, _red);
     expect(_lineText(tester, 0).style?.fontWeight, FontWeight.w600);
 
-    await tester.tap(find.byKey(const ValueKey('music-style-base-auto')));
+    await _tapStyleControl(tester, 'music-style-base-auto');
     await tester.pump();
     expect(appearance.lyricsStyle.value.baseColor, MusicLyricColor.auto);
     expect(store.savedStyles.last['baseColor'], 'auto');
@@ -1971,7 +1979,7 @@ void main() {
     expect(_lineText(tester, 0).style?.color, Colors.white);
     await _openStyleSheet(tester);
 
-    await tester.tap(find.byKey(const ValueKey('music-style-highlight-pink')));
+    await _tapStyleControl(tester, 'music-style-highlight-pink');
     await tester.pump();
     expect(appearance.lyricsStyle.value.highlightColor, MusicLyricColor.pink);
     expect(store.savedStyles.last['highlightColor'], 'pink');
@@ -1979,7 +1987,7 @@ void main() {
     expect(_lineText(tester, 0).style?.fontWeight, FontWeight.w600);
     expect(_lineText(tester, 1).style?.color, _baseAuto);
 
-    await tester.tap(find.byKey(const ValueKey('music-style-highlight-auto')));
+    await _tapStyleControl(tester, 'music-style-highlight-auto');
     await tester.pump();
     expect(appearance.lyricsStyle.value.highlightColor, MusicLyricColor.auto);
     expect(_lineText(tester, 0).style?.color, Colors.white);
@@ -1995,7 +2003,10 @@ void main() {
     final appearance = MusicAppearanceStore(
       library: store,
       initialStyle: const MusicLyricsStyle(
+        fontFamily: MusicLyricFontFamily.serif,
         fontSize: MusicLyricFontSize.large,
+        alignment: MusicLyricAlignment.right,
+        backgroundTransparency: 0.7,
         baseColor: MusicLyricColor.red,
         highlightColor: MusicLyricColor.cyan,
         karaokeGradient: false,
@@ -2010,8 +2021,12 @@ void main() {
     );
     expect(_lineText(tester, 0).style?.fontSize, 22);
     expect(_lineText(tester, 0).style?.color, _cyan);
+    expect(_lineText(tester, 0).style?.fontFamily, 'Home Serif');
+    expect(_lineText(tester, 0).textAlign, TextAlign.right);
     expect(_lineText(tester, 1).style?.fontSize, 18);
     expect(_lineText(tester, 1).style?.color, _red);
+    expect(_lineText(tester, 1).style?.fontFamily, 'Home Serif');
+    expect(_lineText(tester, 1).textAlign, TextAlign.right);
     await _openStyleSheet(tester);
     expect(
       tester
@@ -2030,15 +2045,70 @@ void main() {
       isFalse,
     );
 
-    await tester.tap(find.byKey(const ValueKey('music-style-reset')));
+    await _tapStyleControl(tester, 'music-style-reset');
     await tester.pump();
     expect(appearance.lyricsStyle.value, const MusicLyricsStyle());
     expect(store.savedStyles.last, <String, dynamic>{
+      'fontFamily': 'system',
       'fontSize': 'medium',
+      'alignment': 'center',
+      'backgroundTransparency': 0.0,
       'baseColor': 'auto',
       'highlightColor': 'auto',
       'karaokeGradient': true,
     });
+    expect(
+      tester
+          .widget<ChoiceChip>(
+            find.byKey(const ValueKey('music-style-font-system')),
+          )
+          .selected,
+      isTrue,
+    );
+    expect(
+      tester
+          .widget<ChoiceChip>(
+            find.byKey(const ValueKey('music-style-font-serif')),
+          )
+          .selected,
+      isFalse,
+    );
+    expect(
+      tester
+          .widget<ChoiceChip>(
+            find.byKey(const ValueKey('music-style-align-center')),
+          )
+          .selected,
+      isTrue,
+    );
+    expect(
+      tester
+          .widget<ChoiceChip>(
+            find.byKey(const ValueKey('music-style-align-right')),
+          )
+          .selected,
+      isFalse,
+    );
+    expect(
+      tester
+          .widget<Slider>(
+            find.byKey(const ValueKey('music-style-bg-transparency')),
+          )
+          .value,
+      0.0,
+    );
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey('music-style-bg-transparency-value')),
+          )
+          .data,
+      '0%',
+    );
+    expect(
+      find.byKey(const ValueKey('music-now-playing-scrim')),
+      findsOneWidget,
+    );
     expect(
       tester
           .widget<ChoiceChip>(
@@ -2065,8 +2135,637 @@ void main() {
     );
     expect(_lineText(tester, 1).style?.fontSize, 16);
     expect(_lineText(tester, 1).style?.color, _baseAuto);
+    expect(_lineText(tester, 1).style?.fontFamily, isNull);
+    expect(_lineText(tester, 1).textAlign, TextAlign.center);
     expect(_lineText(tester, 0).style?.fontSize, 18);
     expect(_lineText(tester, 0).style?.color, _baseAuto);
+    expect(_lineText(tester, 0).style?.fontFamily, isNull);
+    expect(_lineText(tester, 0).textAlign, TextAlign.center);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('样式面板内容与初始选中态（含字体/对齐/背景透明度）', (tester) async {
+    final document = LrcParser.parse(_syncedLines(2));
+    final track = _track('t1');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    final appearance = MusicAppearanceStore(library: store);
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: appearance,
+    );
+    await _openStyleSheet(tester);
+
+    expect(find.text('字体'), findsOneWidget);
+    expect(find.text('跟随系统'), findsOneWidget);
+    expect(find.text('衬线'), findsOneWidget);
+    expect(find.text('等宽'), findsOneWidget);
+    expect(find.text('对齐方式'), findsOneWidget);
+    expect(find.text('左对齐'), findsOneWidget);
+    expect(find.text('居中'), findsOneWidget);
+    expect(find.text('右对齐'), findsOneWidget);
+    expect(find.text('背景透明度'), findsOneWidget);
+    expect(find.text('调高后歌词背后的遮罩更透明，背景图更清晰'), findsOneWidget);
+    for (final family in MusicLyricFontFamily.values) {
+      expect(
+        find.byKey(ValueKey('music-style-font-${family.name}')),
+        findsOneWidget,
+      );
+    }
+    for (final alignment in MusicLyricAlignment.values) {
+      expect(
+        find.byKey(ValueKey('music-style-align-${alignment.name}')),
+        findsOneWidget,
+      );
+    }
+    expect(
+      tester
+          .widget<ChoiceChip>(
+            find.byKey(const ValueKey('music-style-font-system')),
+          )
+          .selected,
+      isTrue,
+    );
+    expect(
+      tester
+          .widget<ChoiceChip>(
+            find.byKey(const ValueKey('music-style-align-center')),
+          )
+          .selected,
+      isTrue,
+    );
+    final slider = tester.widget<Slider>(
+      find.byKey(const ValueKey('music-style-bg-transparency')),
+    );
+    expect(slider.value, 0.0);
+    expect(slider.min, 0.0);
+    expect(slider.max, 1.0);
+    expect(slider.divisions, 10);
+    expect(slider.semanticFormatterCallback?.call(0.6), '60%');
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey('music-style-bg-transparency-value')),
+          )
+          .data,
+      '0%',
+    );
+    await tester.tap(find.byKey(const ValueKey('music-style-close')));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('样式面板切换字体（系统/衬线/等宽）实时更新并保存', (tester) async {
+    final document = LrcParser.parse(_syncedLines(2));
+    final track = _track('t1');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    final appearance = MusicAppearanceStore(library: store);
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: appearance,
+    );
+    expect(_lineText(tester, 0).style?.fontFamily, isNull);
+    expect(_lineText(tester, 1).style?.fontFamily, isNull);
+    await _openStyleSheet(tester);
+
+    for (final (family, familyName, expected)
+        in <(MusicLyricFontFamily, String, String?)>[
+          (MusicLyricFontFamily.serif, 'serif', 'Home Serif'),
+          (MusicLyricFontFamily.mono, 'mono', 'Home Mono'),
+          (MusicLyricFontFamily.system, 'system', null),
+        ]) {
+      await _tapStyleControl(tester, 'music-style-font-$familyName');
+      await tester.pump();
+      expect(appearance.lyricsStyle.value.fontFamily, family);
+      expect(store.savedStyles.last['fontFamily'], familyName);
+      expect(_lineText(tester, 0).style?.fontFamily, expected);
+      expect(_lineText(tester, 1).style?.fontFamily, expected);
+      expect(
+        tester
+            .widget<ChoiceChip>(
+              find.byKey(ValueKey('music-style-font-$familyName')),
+            )
+            .selected,
+        isTrue,
+      );
+    }
+    await tester.tap(find.byKey(const ValueKey('music-style-close')));
+    await tester.pumpAndSettle();
+    expect(_lineText(tester, 1).style?.fontFamily, isNull);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('样式面板切换对齐方式（含逐词行）实时更新并保存', (tester) async {
+    final document = LrcParser.parse(
+      '[00:00.00]<00:00.00>甲<00:00.50>乙<00:01.00>\n'
+      '[00:05.00]下一行',
+    );
+    final track = _track('t1');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    final appearance = MusicAppearanceStore(
+      library: store,
+      initialStyle: const MusicLyricsStyle(
+        fontFamily: MusicLyricFontFamily.mono,
+      ),
+    );
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: appearance,
+    );
+    Text activeRichText() => tester.widget<Text>(
+      find.descendant(
+        of: find.byKey(const ValueKey('music-now-playing-line-0')),
+        matching: find.byWidgetPredicate(
+          (widget) => widget is Text && widget.textSpan != null,
+        ),
+      ),
+    );
+    final wordText = tester.widget<Text>(
+      find.byKey(const ValueKey('music-now-playing-word-0-0')),
+    );
+    expect(wordText.style?.fontFamily, 'Home Mono');
+    expect(activeRichText().textAlign, TextAlign.center);
+    await _openStyleSheet(tester);
+
+    for (final (alignment, name, expected)
+        in <(MusicLyricAlignment, String, TextAlign)>[
+          (MusicLyricAlignment.left, 'left', TextAlign.left),
+          (MusicLyricAlignment.right, 'right', TextAlign.right),
+          (MusicLyricAlignment.center, 'center', TextAlign.center),
+        ]) {
+      await _tapStyleControl(tester, 'music-style-align-$name');
+      await tester.pump();
+      expect(appearance.lyricsStyle.value.alignment, alignment);
+      expect(store.savedStyles.last['alignment'], name);
+      expect(_lineText(tester, 1).textAlign, expected);
+      expect(activeRichText().textAlign, expected);
+      expect(
+        tester
+            .widget<ChoiceChip>(find.byKey(ValueKey('music-style-align-$name')))
+            .selected,
+        isTrue,
+      );
+    }
+    await tester.tap(find.byKey(const ValueKey('music-style-close')));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('整行渐变贴合文字宽度并随左/中/右对齐定位', (tester) async {
+    final document = LrcParser.parse('[00:00.00]短句\n[00:10.00]第二行');
+    final track = _track('t1');
+    final player = _FakePlayer(
+      current: track,
+      position: const Duration(seconds: 5),
+      duration: const Duration(seconds: 20),
+    );
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    final appearance = MusicAppearanceStore(
+      library: store,
+      initialStyle: const MusicLyricsStyle(
+        baseColor: MusicLyricColor.red,
+        highlightColor: MusicLyricColor.yellow,
+      ),
+    );
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: appearance,
+    );
+    final maskFinder = find.byKey(
+      const ValueKey('music-now-playing-gradient-0'),
+    );
+    final lineFinder = find.byKey(const ValueKey('music-now-playing-line-0'));
+    expect(maskFinder, findsOneWidget);
+    final lineRect = tester.getRect(lineFinder);
+    final maskRect = tester.getRect(maskFinder);
+    // 短句只占一小段文字宽度，渐变不再铺满整行；默认居中。
+    expect(maskRect.width, lessThan(lineRect.width - 40));
+    expect(maskRect.center.dx, closeTo(lineRect.center.dx, 1.0));
+
+    appearance.lyricsStyle.value = appearance.lyricsStyle.value.copyWith(
+      alignment: MusicLyricAlignment.left,
+    );
+    await tester.pump();
+    final leftMask = tester.getRect(maskFinder);
+    expect(leftMask.width, closeTo(maskRect.width, 1.0));
+    expect(leftMask.left, closeTo(tester.getRect(lineFinder).left + 4, 1.5));
+
+    appearance.lyricsStyle.value = appearance.lyricsStyle.value.copyWith(
+      alignment: MusicLyricAlignment.right,
+    );
+    await tester.pump();
+    final rightMask = tester.getRect(maskFinder);
+    expect(rightMask.width, closeTo(maskRect.width, 1.0));
+    expect(rightMask.right, closeTo(tester.getRect(lineFinder).right - 4, 1.5));
+
+    appearance.lyricsStyle.value = appearance.lyricsStyle.value.copyWith(
+      alignment: MusicLyricAlignment.center,
+    );
+    await tester.pump();
+    expect(
+      tester.getRect(maskFinder).center.dx,
+      closeTo(tester.getRect(lineFinder).center.dx, 1.0),
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('样式面板背景透明度：遮罩随之变淡/消失并持久化', (tester) async {
+    final document = LrcParser.parse(_syncedLines(2));
+    final track = _track('t1');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    final appearance = MusicAppearanceStore(library: store);
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: appearance,
+    );
+    await _openStyleSheet(tester);
+    final sliderFinder = find.byKey(
+      const ValueKey('music-style-bg-transparency'),
+    );
+    await tester.ensureVisible(sliderFinder);
+    await tester.pumpAndSettle();
+    final slider = tester.widget<Slider>(sliderFinder);
+
+    slider.onChanged!(0.5);
+    await tester.pump();
+    expect(appearance.lyricsStyle.value.backgroundTransparency, 0.5);
+    expect(store.savedStyles.last['backgroundTransparency'], 0.5);
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey('music-style-bg-transparency-value')),
+          )
+          .data,
+      '50%',
+    );
+    var scrim = tester.widget<DecoratedBox>(
+      find.byKey(const ValueKey('music-now-playing-scrim')),
+    );
+    var colors =
+        ((scrim.decoration as BoxDecoration).gradient! as LinearGradient)
+            .colors;
+    expect(colors[0].a, closeTo(0.14, 0.001));
+    expect(colors[1].a, closeTo(0.15, 0.001));
+    expect(colors[2].a, closeTo(0.39, 0.001));
+
+    tester.widget<Slider>(sliderFinder).onChanged!(1.0);
+    await tester.pump();
+    expect(appearance.lyricsStyle.value.backgroundTransparency, 1.0);
+    expect(store.savedStyles.last['backgroundTransparency'], 1.0);
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey('music-style-bg-transparency-value')),
+          )
+          .data,
+      '100%',
+    );
+    expect(find.byKey(const ValueKey('music-now-playing-scrim')), findsNothing);
+
+    tester.widget<Slider>(sliderFinder).onChanged!(0.0);
+    await tester.pump();
+    expect(appearance.lyricsStyle.value.backgroundTransparency, 0.0);
+    scrim = tester.widget<DecoratedBox>(
+      find.byKey(const ValueKey('music-now-playing-scrim')),
+    );
+    colors = ((scrim.decoration as BoxDecoration).gradient! as LinearGradient)
+        .colors;
+    expect(colors, <Color>[
+      Colors.black.withValues(alpha: 0.28),
+      Colors.black.withValues(alpha: 0.30),
+      Colors.black.withValues(alpha: 0.78),
+    ]);
+    await tester.tap(find.byKey(const ValueKey('music-style-close')));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('非同步纯文本歌词同样应用字体与对齐', (tester) async {
+    final document = LrcParser.parse('第一行\n第二行');
+    expect(document.synced, isFalse);
+    final track = _track('t1');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    final appearance = MusicAppearanceStore(
+      library: store,
+      initialStyle: const MusicLyricsStyle(
+        fontFamily: MusicLyricFontFamily.mono,
+        alignment: MusicLyricAlignment.right,
+      ),
+    );
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: appearance,
+    );
+    for (var i = 0; i < document.lines.length; i++) {
+      final text = _lineText(tester, i);
+      expect(text.style?.fontFamily, 'Home Mono', reason: 'line $i');
+      expect(
+        text.style?.fontFamilyFallback,
+        kMusicLyricMonoFallback,
+        reason: 'line $i',
+      );
+      expect(text.textAlign, TextAlign.right, reason: 'line $i');
+      expect(text.style?.fontSize, 16, reason: 'line $i');
+    }
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('繁体中文下衬线字体改用系统繁体衬线回退，避免行内混排', (tester) async {
+    AppLocaleService.instance.preference.value = AppLocalePreference.zhTW;
+    addTearDown(AppLocaleService.instance.resetForTest);
+    final document = LrcParser.parse(_syncedLines(2));
+    final track = _track('t1');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    final appearance = MusicAppearanceStore(
+      library: store,
+      initialStyle: const MusicLyricsStyle(
+        fontFamily: MusicLyricFontFamily.serif,
+        alignment: MusicLyricAlignment.left,
+      ),
+    );
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: appearance,
+    );
+    for (var i = 0; i < 2; i++) {
+      final text = _lineText(tester, i);
+      expect(text.style?.fontFamily, isNull, reason: 'line $i');
+      expect(
+        text.style?.fontFamilyFallback,
+        kMusicLyricSerifTraditionalFallback,
+        reason: 'line $i',
+      );
+      expect(text.textAlign, TextAlign.left, reason: 'line $i');
+    }
+    await _openStyleSheet(tester);
+    final label = tester.widget<Text>(
+      find
+          .descendant(
+            of: find.byKey(const ValueKey('music-style-font-serif')),
+            matching: find.byType(Text),
+          )
+          .first,
+    );
+    expect(label.style?.fontFamily, isNull);
+    expect(
+      label.style?.fontFamilyFallback,
+      kMusicLyricSerifTraditionalFallback,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('背景透明度滑块带可访问名称与百分比，读数不重复进入语义树', (tester) async {
+    final handle = tester.ensureSemantics();
+    try {
+      final document = LrcParser.parse(_syncedLines(2));
+      final track = _track('t1');
+      final player = _FakePlayer(current: track);
+      final store = _FakeLibraryStore(tracks: [track]);
+      final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+      final appearance = MusicAppearanceStore(
+        library: store,
+        initialStyle: const MusicLyricsStyle(backgroundTransparency: 0.5),
+      );
+      await _pumpPage(
+        tester,
+        player: player,
+        store: store,
+        lyricsStore: lyricsStore,
+        appearance: appearance,
+      );
+      await _openStyleSheet(tester);
+      final sliderFinder = find.byKey(
+        const ValueKey('music-style-bg-transparency'),
+      );
+      await tester.ensureVisible(sliderFinder);
+      await tester.pumpAndSettle();
+      final wrapper = tester.getSemantics(sliderFinder);
+      SemanticsNode? sliderNode;
+      bool findSlider(SemanticsNode node) {
+        if (sliderNode != null) return false;
+        if (node.flagsCollection.isSlider) {
+          sliderNode = node;
+          return false;
+        }
+        node.visitChildren(findSlider);
+        return sliderNode == null;
+      }
+
+      findSlider(wrapper);
+      expect(sliderNode, isNotNull);
+      expect(sliderNode!.label, contains('背景透明度'));
+      expect(sliderNode!.value, '50%');
+      expect(sliderNode!.flagsCollection.isSlider, isTrue);
+      expect(
+        sliderNode!.getSemanticsData().hasAction(SemanticsAction.increase),
+        isTrue,
+      );
+      // 读数 Text 被 ExcludeSemantics 排除：树中只有滑块一个 50% 语义节点。
+      var percentNodes = 0;
+      bool countPercent(SemanticsNode node) {
+        if (node.label == '50%' || node.value == '50%') percentNodes++;
+        node.visitChildren(countPercent);
+        return true;
+      }
+
+      countPercent(wrapper);
+      expect(percentNodes, 1);
+      expect(tester.takeException(), isNull);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  testWidgets('320dp 大字号缩放：背景透明度读数单行不换行不溢出', (tester) async {
+    final document = LrcParser.parse(_syncedLines(2));
+    final track = _track('t1');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    final appearance = MusicAppearanceStore(
+      library: store,
+      initialStyle: const MusicLyricsStyle(backgroundTransparency: 1.0),
+    );
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: appearance,
+      textScale: 2.0,
+      size: const Size(320, 360),
+    );
+    await _openStyleSheet(tester);
+    final valueFinder = find.byKey(
+      const ValueKey('music-style-bg-transparency-value'),
+    );
+    await tester.ensureVisible(valueFinder);
+    await tester.pumpAndSettle();
+    final valueText = tester.widget<Text>(valueFinder);
+    expect(valueText.data, '100%');
+    expect(valueText.maxLines, 1);
+    expect(valueText.softWrap, isFalse);
+    expect(tester.getSize(valueFinder).height, lessThan(90));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('重复选择已生效样式不重复写盘', (tester) async {
+    final document = LrcParser.parse(_syncedLines(2));
+    final track = _track('t1');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    final appearance = MusicAppearanceStore(library: store);
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: appearance,
+    );
+    await _openStyleSheet(tester);
+    final savesBefore = store.savedStyles.length;
+    await _tapStyleControl(tester, 'music-style-font-system');
+    await tester.pump();
+    await _tapStyleControl(tester, 'music-style-align-center');
+    await tester.pump();
+    await _tapStyleControl(tester, 'music-style-reset');
+    await tester.pump();
+    expect(store.savedStyles.length, savesBefore);
+    // 真正改变才写盘。
+    await _tapStyleControl(tester, 'music-style-font-serif');
+    await tester.pump();
+    expect(store.savedStyles.length, savesBefore + 1);
+    expect(store.savedStyles.last['fontFamily'], 'serif');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('从存储加载字体/对齐/背景透明度并生效', (tester) async {
+    final document = LrcParser.parse(_syncedLines(2));
+    final track = _track('t1');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(
+      tracks: [track],
+      styleConfig: <String, dynamic>{
+        'fontFamily': 'mono',
+        'fontSize': 'small',
+        'alignment': 'left',
+        'backgroundTransparency': 0.5,
+        'baseColor': 'red',
+        'highlightColor': 'cyan',
+        'karaokeGradient': false,
+      },
+    );
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+    );
+    expect(_lineText(tester, 0).style?.fontFamily, 'Home Mono');
+    expect(_lineText(tester, 0).textAlign, TextAlign.left);
+    expect(_lineText(tester, 1).style?.fontFamily, 'Home Mono');
+    expect(_lineText(tester, 1).textAlign, TextAlign.left);
+    var scrim = tester.widget<DecoratedBox>(
+      find.byKey(const ValueKey('music-now-playing-scrim')),
+    );
+    var colors =
+        ((scrim.decoration as BoxDecoration).gradient! as LinearGradient)
+            .colors;
+    expect(colors[0].a, closeTo(0.14, 0.001));
+    await _openStyleSheet(tester);
+    expect(
+      tester
+          .widget<ChoiceChip>(
+            find.byKey(const ValueKey('music-style-font-mono')),
+          )
+          .selected,
+      isTrue,
+    );
+    expect(
+      tester
+          .widget<ChoiceChip>(
+            find.byKey(const ValueKey('music-style-align-left')),
+          )
+          .selected,
+      isTrue,
+    );
+    expect(
+      tester
+          .widget<Slider>(
+            find.byKey(const ValueKey('music-style-bg-transparency')),
+          )
+          .value,
+      0.5,
+    );
+    await tester.tap(find.byKey(const ValueKey('music-style-close')));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('墨水屏下字体/对齐仍生效但背景透明度不产生遮罩', (tester) async {
+    final document = LrcParser.parse(_syncedLines(2));
+    final track = _track('t1');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    final appearance = MusicAppearanceStore(
+      library: store,
+      initialStyle: const MusicLyricsStyle(
+        fontFamily: MusicLyricFontFamily.mono,
+        alignment: MusicLyricAlignment.left,
+        backgroundTransparency: 1.0,
+      ),
+    );
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: appearance,
+      eink: true,
+    );
+    expect(find.byKey(const ValueKey('music-now-playing-scrim')), findsNothing);
+    expect(_lineText(tester, 0).style?.fontFamily, 'Home Mono');
+    expect(_lineText(tester, 0).textAlign, TextAlign.left);
+    expect(_lineText(tester, 1).style?.fontFamily, 'Home Mono');
+    expect(_lineText(tester, 1).textAlign, TextAlign.left);
+    expect(_lineText(tester, 0).style?.color, Colors.black);
+    expect(_lineText(tester, 1).style?.color, Colors.black);
     expect(tester.takeException(), isNull);
   });
 

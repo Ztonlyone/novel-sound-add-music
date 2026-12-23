@@ -148,16 +148,204 @@ void main() {
   group('MusicLyricsStyle', () {
     test('defaults and toMap use enum names', () {
       const style = MusicLyricsStyle();
+      expect(style.fontFamily, MusicLyricFontFamily.system);
       expect(style.fontSize, MusicLyricFontSize.medium);
+      expect(style.alignment, MusicLyricAlignment.center);
+      expect(style.backgroundTransparency, 0.0);
       expect(style.baseColor, MusicLyricColor.auto);
       expect(style.highlightColor, MusicLyricColor.auto);
       expect(style.karaokeGradient, isTrue);
       expect(style.toMap(), {
+        'fontFamily': 'system',
         'fontSize': 'medium',
+        'alignment': 'center',
+        'backgroundTransparency': 0.0,
         'baseColor': 'auto',
         'highlightColor': 'auto',
         'karaokeGradient': true,
       });
+      expect(musicLyricFontFamilyName(MusicLyricFontFamily.system), isNull);
+      expect(
+        musicLyricFontFamilyName(MusicLyricFontFamily.serif),
+        'Home Serif',
+      );
+      expect(musicLyricFontFamilyName(MusicLyricFontFamily.mono), 'Home Mono');
+      expect(
+        musicLyricFontFamilyName(MusicLyricFontFamily.serif, traditional: true),
+        isNull,
+      );
+      expect(
+        musicLyricFontFamilyName(MusicLyricFontFamily.mono, traditional: true),
+        'Home Mono',
+      );
+      expect(musicLyricFontFamilyFallback(MusicLyricFontFamily.system), isNull);
+      expect(
+        musicLyricFontFamilyFallback(MusicLyricFontFamily.serif),
+        kMusicLyricSerifFallback,
+      );
+      expect(
+        musicLyricFontFamilyFallback(
+          MusicLyricFontFamily.serif,
+          traditional: true,
+        ),
+        kMusicLyricSerifTraditionalFallback,
+      );
+      expect(
+        musicLyricFontFamilyFallback(
+          MusicLyricFontFamily.mono,
+          traditional: true,
+        ),
+        kMusicLyricMonoFallback,
+      );
+      expect(
+        kMusicLyricSerifTraditionalFallback,
+        contains('Noto Serif CJK TC'),
+      );
+      expect(kMusicLyricMonoFallback, contains('Roboto Mono'));
+    });
+
+    test('copyWith and toMap normalize background transparency', () {
+      const base = MusicLyricsStyle();
+      expect(
+        base
+            .copyWith(backgroundTransparency: double.nan)
+            .backgroundTransparency,
+        0.0,
+      );
+      expect(
+        base.copyWith(backgroundTransparency: -0.5).backgroundTransparency,
+        0.0,
+      );
+      expect(
+        base.copyWith(backgroundTransparency: 2.0).backgroundTransparency,
+        1.0,
+      );
+      expect(
+        const MusicLyricsStyle(
+          backgroundTransparency: 2.0,
+        ).toMap()['backgroundTransparency'],
+        1.0,
+      );
+      expect(
+        const MusicLyricsStyle(
+          backgroundTransparency: double.nan,
+        ).toMap()['backgroundTransparency'],
+        0.0,
+      );
+    });
+
+    test('round-trips font family, alignment and background transparency', () {
+      for (final family in MusicLyricFontFamily.values) {
+        for (final alignment in MusicLyricAlignment.values) {
+          for (final transparency in <double>[0.0, 0.25, 0.5, 1.0]) {
+            final style = MusicLyricsStyle(
+              fontFamily: family,
+              alignment: alignment,
+              backgroundTransparency: transparency,
+            );
+            expect(MusicLyricsStyle.fromMap(style.toMap()), style);
+          }
+        }
+      }
+    });
+
+    test('fromMap clamps transparency and tolerates invalid new fields', () {
+      expect(
+        MusicLyricsStyle.fromMap({
+          'fontFamily': 'fancy',
+          'alignment': 'justify',
+          'backgroundTransparency': 'half',
+        }),
+        const MusicLyricsStyle(),
+      );
+      expect(
+        MusicLyricsStyle.fromMap({
+          'backgroundTransparency': -0.5,
+        }).backgroundTransparency,
+        0.0,
+      );
+      expect(
+        MusicLyricsStyle.fromMap({
+          'backgroundTransparency': 3,
+        }).backgroundTransparency,
+        1.0,
+      );
+      expect(
+        MusicLyricsStyle.fromMap({
+          'backgroundTransparency': double.nan,
+        }).backgroundTransparency,
+        0.0,
+      );
+      expect(
+        MusicLyricsStyle.fromMap({
+          'backgroundTransparency': double.infinity,
+        }).backgroundTransparency,
+        0.0,
+      );
+      expect(
+        MusicLyricsStyle.fromMap({
+          'fontFamily': 'serif',
+          'alignment': 'right',
+          'backgroundTransparency': 0.7,
+        }),
+        const MusicLyricsStyle(
+          fontFamily: MusicLyricFontFamily.serif,
+          alignment: MusicLyricAlignment.right,
+          backgroundTransparency: 0.7,
+        ),
+      );
+    });
+
+    test('copyWith, equality and toString cover the new style fields', () {
+      const base = MusicLyricsStyle();
+      final styled = base.copyWith(
+        fontFamily: MusicLyricFontFamily.mono,
+        alignment: MusicLyricAlignment.left,
+        backgroundTransparency: 0.6,
+      );
+      expect(styled.fontFamily, MusicLyricFontFamily.mono);
+      expect(styled.alignment, MusicLyricAlignment.left);
+      expect(styled.backgroundTransparency, 0.6);
+      expect(styled.fontSize, base.fontSize);
+      expect(styled.baseColor, base.baseColor);
+      expect(styled.highlightColor, base.highlightColor);
+      expect(styled.karaokeGradient, base.karaokeGradient);
+      expect(styled == base, isFalse);
+      expect(styled == base.copyWith(), isFalse);
+      expect(
+        styled,
+        const MusicLyricsStyle(
+          fontFamily: MusicLyricFontFamily.mono,
+          alignment: MusicLyricAlignment.left,
+          backgroundTransparency: 0.6,
+        ),
+      );
+      expect(
+        styled.hashCode,
+        const MusicLyricsStyle(
+          fontFamily: MusicLyricFontFamily.mono,
+          alignment: MusicLyricAlignment.left,
+          backgroundTransparency: 0.6,
+        ).hashCode,
+      );
+      expect(
+        styled == styled.copyWith(fontFamily: MusicLyricFontFamily.serif),
+        isFalse,
+      );
+      expect(
+        styled == styled.copyWith(alignment: MusicLyricAlignment.right),
+        isFalse,
+      );
+      expect(styled == styled.copyWith(backgroundTransparency: 0.5), isFalse);
+      final text = styled.toString();
+      expect(text, contains('fontFamily: mono'));
+      expect(text, contains('alignment: left'));
+      expect(text, contains('backgroundTransparency: 0.6'));
+      final resized = styled.copyWith(fontSize: MusicLyricFontSize.large);
+      expect(resized.fontFamily, MusicLyricFontFamily.mono);
+      expect(resized.alignment, MusicLyricAlignment.left);
+      expect(resized.backgroundTransparency, 0.6);
+      expect(resized.fontSize, MusicLyricFontSize.large);
     });
 
     test('toMap/fromMap round-trips every font size and color', () {
@@ -1961,7 +2149,10 @@ void main() {
       expect(first.loaded, isTrue);
 
       const style = MusicLyricsStyle(
+        fontFamily: MusicLyricFontFamily.mono,
         fontSize: MusicLyricFontSize.large,
+        alignment: MusicLyricAlignment.right,
+        backgroundTransparency: 0.4,
         baseColor: MusicLyricColor.pink,
         highlightColor: MusicLyricColor.cyan,
         karaokeGradient: false,

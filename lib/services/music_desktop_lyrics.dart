@@ -240,6 +240,10 @@ class MusicDesktopLyricsController implements MusicDesktopLyrics {
   bool _disposed = false;
   bool _supported = false;
   bool _shown = false;
+
+  /// 最近一次成功 `show` 的原生样式载荷；用于跳过仅涉及应用内歌词面板
+  /// （字体/对齐/背景透明度）的样式变更，避免无意义地重发 `show`。
+  Map<String, dynamic>? _shownStyle;
   String? _loadingTrackId;
   String? _loadedTrackId;
   LrcDocument? _document;
@@ -506,7 +510,13 @@ class MusicDesktopLyricsController implements MusicDesktopLyrics {
     LrcDocument? document, {
     String? loadingTrackId,
   }) async {
-    final ok = await _invokeShow(_payloadFor(document, track));
+    final payload = _payloadFor(document, track);
+    final rawStyle = payload['style'];
+    final shownStyle = rawStyle is Map
+        ? Map<String, dynamic>.from(rawStyle)
+        : null;
+    final ok = await _invokeShow(payload);
+    if (ok) _shownStyle = shownStyle;
     if (_disposed) {
       _shown = false;
       if (loadingTrackId != null) _clearLoading(loadingTrackId);
@@ -837,6 +847,13 @@ class MusicDesktopLyricsController implements MusicDesktopLyrics {
       return;
     }
     if (_loadedTrackId == track.id) {
+      final shownStyle = _shownStyle;
+      if (_shown &&
+          shownStyle != null &&
+          mapEquals(shownStyle, buildDesktopLyricsStyle(_safeStyle()))) {
+        // 仅应用内歌词面板使用的字段变化：原生载荷未变，不重发 show。
+        return;
+      }
       final status = await _showTrackPayload(track, _document);
       switch (status) {
         case _ShowStatus.disposed:

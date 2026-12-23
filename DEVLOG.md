@@ -5,6 +5,50 @@
 
 ---
 
+## 2026-12-23（下午）歌词面板样式自定义：字体/字号/颜色/对齐方式/背景透明度（计划 §13，用户确认）
+
+### 结论 / 决策
+
+- 用户要求在既有歌词样式基础上继续做「歌词面板样式自定义：字体、字号、颜色、对齐方式和背景透明度」。在保留既有字号 3 档 / 歌词颜色 10 档 / 高亮颜色 10 档 / 逐字渐变开关 / 恢复默认的前提下，`MusicLyricsStyle` 新增 **字体 `MusicLyricFontFamily{system,serif,mono}`**、**对齐方式 `MusicLyricAlignment{left,center,right}`**、**背景透明度 `double backgroundTransparency`（0..1，默认 0）**，沿用 `state:lyrics_style` 持久化，旧记录缺键回退 `system/center/0.0`。
+- **字体与回退**：`system → null`（系统默认）、`serif → Home Serif`（内置 Noto Serif SC 子集）、`mono → Home Mono`（内置 Roboto Mono）；新增 `musicLyricFontFamilyFallback` / `musicLyricFontFamilyName(..., traditional:)` 与 `kMusicLyricSerifFallback` / `kMusicLyricSerifTraditionalFallback` / `kMusicLyricMonoFallback`。繁体中文下不使用简体子集 `Home Serif`，改用系统繁体衬线回退（`Noto Serif CJK TC` 等），与首页 `homeSerifStyle` 策略一致，避免 GB2312 外繁体/生僻字在同句落回无衬线造成混排；`Home Mono` 中文走系统回退（等宽效果主要体现在拉丁/数字）。
+- **对齐与整行渐变**：所有歌词行（同步/非同步/活动/逐词 `Text.rich`/整行渐变）统一应用 `textAlign`；`Text.rich` 外层对齐 + 逐词 `TextScaler.noScaling` 保持。整行渐变 `ShaderMask` 外包 `Align` 收缩到文字实际宽度后再按左/中/右定位，修复左/右对齐短句渐变仍按整行宽度推进导致过早填满的问题（多行仍按可用宽度换行并在段内对齐）。
+- **背景透明度**：样式面板新增 0–100% 滑杆（10 档）+ 百分比读数；调节深色遮罩梯度 alpha = 默认 `0.28/0.30/0.78` × `(1 - transparency)`，100% 时不渲染 `music-now-playing-scrim`；墨水屏无背景/遮罩不受影响；提示文案说明「调高后歌词背后的遮罩更透明，背景图更清晰」。`normalizeMusicLyricBackgroundTransparency` 对 NaN/Infinity/越界做规范化，供 `fromMap/copyWith/toMap` 共用。
+- **可访问性与布局**：滑杆 `label` 绑定「背景透明度」语义名、`semanticFormatterCallback` 输出百分比，`showValueIndicator: never` 避免拖动弹出文字气泡（旁侧已有实时百分比）；读数 `Text` 使用 `ConstrainedBox(minWidth: 44)` + `maxLines: 1` + `softWrap: false` + `tabularFigures` + `ExcludeSemantics`，修复 textScale 2.0 下 100% 换行/溢出与语义树重复读数。字体/对齐 chip 带对应语义标签；面板内 `_apply` 对相同样式 no-op，重复点击不重复写盘。
+- **桌面歌词联动**：`buildDesktopLyricsStyle` 仍只携带颜色/字号/逐字渐变；`MusicDesktopLyricsController` 记录最近成功 `show` 的原生样式载荷 `_shownStyle`，新增样式变化比较（`mapEquals`），仅字体/对齐/背景透明度变化时跳过无意义 `show` 重发，原生关心的颜色/字号/渐变变化仍即时重现。
+- **l10n**：新增 10 个三语 key（`musicNowPlayingStyleFont`、`FontSystem/FontSerif/FontMono`、`Align`、`AlignLeft/AlignCenter/AlignRight`、`Background`、`BackgroundHint`），三份 ARB 各 **181 message keys**（`app_localizations.dart` 同步 getter 与三语 map）。
+
+### 完成
+
+1. 模型/持久化：`lib/services/music_appearance.dart`（新枚举、字体回退常量/函数、透明度规范化、字段/`copyWith/toMap/fromMap/==/hashCode/toString`）；沿用 `state:lyrics_style` 无新存储键。
+2. UI/渲染：`lib/pages/music_now_playing_page.dart`（样式面板字体/对齐/背景透明度滑杆与读数；全分支字体族+回退+对齐；整行渐变 `Align`；遮罩透明度；`_apply` no-op；语义/大字号防换行）。
+3. 桌面歌词：`lib/services/music_desktop_lyrics.dart`（仅应用内字段变化跳过 `show`，`_shownStyle`）。
+4. l10n：三份 ARB + `lib/l10n/app_localizations.dart`（+10 key，共 181）。
+5. 测试：`music_appearance_test` 69→**73**、`music_now_playing_page_test` 78→**90**、`music_desktop_lyrics_test` 52→**53**；合计 **28 文件 1002 项全过**；CI 仍 28 文件。新增覆盖：字体回退/繁体回退、透明度规范化、非同步歌词字体/对齐、copyWith 保留新字段、整行渐变几何对齐、滑杆语义/读数不重复、320dp+textScale2.0 单行读数、no-op 不重复写盘、真实 `MusicLibraryStore` 新字段 Hive 往返、桌面歌词仅应用内字段变化不重发。
+6. 文档：`../后续功能详细计划-2026-12-22.md` §13 与状态表/交付；新 `../交接文档-2026-12-23-歌词面板样式.md`；`D:/flutter-install/verify/RUNBOOK.md` §19；契约 `D:/flutter-install/verify/lyrics-style-contract.md`。
+
+### 验证结果
+
+- `flutter analyze --no-pub`：**No issues found**；改动 Dart 文件 `dart format --set-exit-if-changed` 0 changed；`git diff --check` 干净；全量 **28 文件 1002 项全过**。
+- APK（`D:/flutter-install/apk/`）：
+  - 普通包 `novel-sound-music-debug-arm64-1.0.207-lyricstyle-20261223.apk`（109,288,843 B，sha1 `9586c00646a84ed92b0628fb5d0e246c17dfc240`，`com.fqapp.fqapp` / 什锦铺）。
+  - 共存包 `novel-sound-music-coexist-debug-arm64-1.0.207-lyricstyle-20261223.apk`（109,288,843 B，sha1 `e6dcecd08c3b56c68392e37617b7b12cc0b2ec72`，`com.fqapp.fqapp.mod` / 什锦铺·改，`FQAPP_COEXIST=true`）。
+- 模拟器 `music_verify2`（证据 `D:/flutter-install/verify/{shots,dumps}/ly_*`）：
+  - 最终包 `install -r` 保留 13 曲/4 lrc/1 背景；样式面板顶部可见「字体（跟随系统/衬线/等宽）」「字号」「对齐方式（左对齐/居中/右对齐）」「背景透明度 0–100% + 提示」，滚动可见既有颜色/逐字渐变/恢复默认；320dp/矮屏/2.0 缩放由 widget 测试覆盖。
+  - 视觉：衬线→等宽文字区域像素变化 4.82%；居中→左对齐 6.99% 且所有行起于左边距，右对齐行贴右边距，恢复居中；背景透明度 0/50/100% 左侧背景带均 RGB `[50.2,86.6,56.0]`→`[64.8,110.8,70.8]`→`[79.4,134.9,85.6]`，恢复 0% 回到基线；整行渐变宽度/对齐由新增 widget 几何测试验证。
+  - 持久化：衬线/等宽 + 左对齐 + 50% 关闭面板重开保持，`force-stop` 冷启动后最终包仍保持（`ly_15_cold_*`、`ly_33_final_*`）；恢复默认后滑杆 0%、字体跟随系统、居中、页面背景回到基线。
+  - 语义：最终包 uiautomator 中滑杆为单一 `SeekBar`，`desc='50%, 背景透明度'`（0% 为 `0%, 背景透明度`），读数不再作为独立语义节点重复播报。
+  - 共存 / 日志：最终共存包安装启动正常（mod 首页/音乐空曲库），标准包数据仍完整（3 首测试/`lyrics demo track`、4 lrc、1 bg）；最终 logcat 6461 行 0 FATAL/ANR/E flutter/RenderFlex overflow/Unhandled，app.log 833 行 `[E]` 0/Exception 0。
+- 独立审查（2 个只读代理）已修：繁体/生僻字衬线回退策略；`copyWith/toMap` 透明度规范化；大字号读数换行；滑杆可访问名称与重复读数；测试缺口补齐；另修复整行渐变异字宽度与桌面歌词无意义重发 `show`。
+
+### 遗留 / 注意
+
+- 新字体/对齐/背景透明度只作用于应用内全屏歌词面板；桌面歌词原生悬浮窗继续使用颜色/字号/逐字渐变映射（新增字段变化不会重发 show）。
+- `Home Serif` 仅 GB2312 简体子集，繁体中文自动改用系统繁体衬线回退；`Home Mono` 仅拉丁/标点等宽，中文按系统回退；widget 测试验证回退配置，最终包在模拟器验证了简体衬线/等宽字体视觉效果，繁体/少见字体的系统字体可用性与真机观感待真机确认。
+- 字号仍为既有小/标准/大 3 档，颜色仍为既有基础/高亮各 10 档（含跟随主题）；未做连续字号、自定义取色器、每曲独立样式；背景透明度控制的是歌词背后深色遮罩（100% 无遮罩，亮背景可读性取决于所选颜色）。
+- 未做桌面歌词字体/对齐/背景透明度原生渲染与锁屏面板；模拟器无音频输出，不影响本功能。
+
+---
+
 ## 2026-12-23（中午）多彩频谱：5 形态 + 5 配色（计划 §12，用户确认）
 
 ### 结论 / 决策

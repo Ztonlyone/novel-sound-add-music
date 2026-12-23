@@ -1294,6 +1294,41 @@ void main() {
     );
 
     test(
+      'in-app-only style changes do not re-show unchanged desktop payload',
+      () async {
+        final h = _harness();
+        await h.controller.attach();
+        h.lyricsStore.documents['t1'] = LrcDocument(
+          lines: <LrcLine>[_line(100, '样式')],
+        );
+        h.player.setCurrent(_track());
+        expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.enabled);
+        h.channel.calls.clear();
+
+        // 字体/对齐/背景透明度只影响全屏歌词面板，原生载荷不变 → 不重发 show。
+        h.appearance.lyricsStyle.value = const MusicLyricsStyle(
+          fontFamily: MusicLyricFontFamily.serif,
+          alignment: MusicLyricAlignment.right,
+          backgroundTransparency: 0.5,
+        );
+        await _flush();
+        expect(h.channel.countOf('show'), 0);
+        expect(h.channel.countOf('update'), 0);
+
+        // 原生关心的颜色变化仍需重发 show 并携带新样式。
+        h.appearance.lyricsStyle.value = h.appearance.lyricsStyle.value
+            .copyWith(baseColor: MusicLyricColor.pink);
+        await _flush();
+        expect(h.channel.countOf('show'), 1);
+        expect(
+          (h.channel.payloadsFor('show').single['style']
+              as Map<String, dynamic>)['baseColor'],
+          0xFFFF8FB1,
+        );
+      },
+    );
+
+    test(
       'clearing the current track hides the overlay but keeps enabled',
       () async {
         final h = _harness();

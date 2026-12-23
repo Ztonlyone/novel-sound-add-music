@@ -257,6 +257,20 @@ class AppLocalizations {
   String get musicNowPlayingBackgroundTooLarge =>
       lookup('musicNowPlayingBackgroundTooLarge');
   String get musicNowPlayingStyleTitle => lookup('musicNowPlayingStyleTitle');
+  String get musicNowPlayingStyleFont => lookup('musicNowPlayingStyleFont');
+  String get musicNowPlayingStyleFontSystem =>
+      lookup('musicNowPlayingStyleFontSystem');
+  String get musicNowPlayingStyleFontSerif =>
+      lookup('musicNowPlayingStyleFontSerif');
+  String get musicNowPlayingStyleFontMono =>
+      lookup('musicNowPlayingStyleFontMono');
+  String get musicNowPlayingStyleAlign => lookup('musicNowPlayingStyleAlign');
+  String get musicNowPlayingStyleAlignLeft =>
+      lookup('musicNowPlayingStyleAlignLeft');
+  String get musicNowPlayingStyleAlignCenter =>
+      lookup('musicNowPlayingStyleAlignCenter');
+  String get musicNowPlayingStyleAlignRight =>
+      lookup('musicNowPlayingStyleAlignRight');
   String get musicNowPlayingStyleFontSize =>
       lookup('musicNowPlayingStyleFontSize');
   String get musicNowPlayingStyleSizeSmall =>
@@ -273,6 +287,10 @@ class AppLocalizations {
       lookup('musicNowPlayingStyleKaraoke');
   String get musicNowPlayingStyleKaraokeHint =>
       lookup('musicNowPlayingStyleKaraokeHint');
+  String get musicNowPlayingStyleBackground =>
+      lookup('musicNowPlayingStyleBackground');
+  String get musicNowPlayingStyleBackgroundHint =>
+      lookup('musicNowPlayingStyleBackgroundHint');
   String get musicNowPlayingStyleReset => lookup('musicNowPlayingStyleReset');
   String get musicNowPlayingNoLyricsHint =>
       lookup('musicNowPlayingNoLyricsHint');
@@ -448,6 +466,14 @@ class AppLocalizations {
     'musicNowPlayingBackgroundPickFailed': '无法读取所选图片',
     'musicNowPlayingBackgroundTooLarge': '图片过大（上限 8 MB）',
     'musicNowPlayingStyleTitle': '歌词样式',
+    'musicNowPlayingStyleFont': '字体',
+    'musicNowPlayingStyleFontSystem': '跟随系统',
+    'musicNowPlayingStyleFontSerif': '衬线',
+    'musicNowPlayingStyleFontMono': '等宽',
+    'musicNowPlayingStyleAlign': '对齐方式',
+    'musicNowPlayingStyleAlignLeft': '左对齐',
+    'musicNowPlayingStyleAlignCenter': '居中',
+    'musicNowPlayingStyleAlignRight': '右对齐',
     'musicNowPlayingStyleFontSize': '字号',
     'musicNowPlayingStyleSizeSmall': '小',
     'musicNowPlayingStyleSizeMedium': '标准',
@@ -456,6 +482,8 @@ class AppLocalizations {
     'musicNowPlayingStyleHighlightColor': '高亮颜色',
     'musicNowPlayingStyleKaraoke': '逐字渐变',
     'musicNowPlayingStyleKaraokeHint': '当前歌词从左到右渐变填充',
+    'musicNowPlayingStyleBackground': '背景透明度',
+    'musicNowPlayingStyleBackgroundHint': '调高后歌词背后的遮罩更透明，背景图更清晰',
     'musicNowPlayingStyleReset': '恢复默认',
     'musicNowPlayingNoLyricsHint': '这首歌还没有歌词，导入 .lrc 后即可在此全屏显示',
     'musicNowPlayingColorAuto': '跟随主题',
@@ -624,6 +652,14 @@ class AppLocalizations {
     'musicNowPlayingBackgroundPickFailed': '無法讀取所選圖片',
     'musicNowPlayingBackgroundTooLarge': '圖片過大（上限 8 MB）',
     'musicNowPlayingStyleTitle': '歌詞樣式',
+    'musicNowPlayingStyleFont': '字體',
+    'musicNowPlayingStyleFontSystem': '跟隨系統',
+    'musicNowPlayingStyleFontSerif': '襯線',
+    'musicNowPlayingStyleFontMono': '等寬',
+    'musicNowPlayingStyleAlign': '對齊方式',
+    'musicNowPlayingStyleAlignLeft': '靠左',
+    'musicNowPlayingStyleAlignCenter': '置中',
+    'musicNowPlayingStyleAlignRight': '靠右',
     'musicNowPlayingStyleFontSize': '字號',
     'musicNowPlayingStyleSizeSmall': '小',
     'musicNowPlayingStyleSizeMedium': '標準',
@@ -632,6 +668,8 @@ class AppLocalizations {
     'musicNowPlayingStyleHighlightColor': '高亮顏色',
     'musicNowPlayingStyleKaraoke': '逐字漸變',
     'musicNowPlayingStyleKaraokeHint': '目前歌詞由左至右漸變填色',
+    'musicNowPlayingStyleBackground': '背景透明度',
+    'musicNowPlayingStyleBackgroundHint': '調高後歌詞背後的遮罩更透明，背景圖更清晰',
     'musicNowPlayingStyleReset': '恢復預設',
     'musicNowPlayingNoLyricsHint': '這首歌還沒有歌詞，匯入 .lrc 後即可在此全螢幕顯示',
     'musicNowPlayingColorAuto': '跟隨主題',
@@ -809,6 +847,14 @@ class AppLocalizations {
     'musicNowPlayingBackgroundPickFailed': 'Could not read the selected image',
     'musicNowPlayingBackgroundTooLarge': 'Image is too large (8 MB max)',
     'musicNowPlayingStyleTitle': 'Lyrics style',
+    'musicNowPlayingStyleFont': 'Font',
+    'musicNowPlayingStyleFontSystem': 'System',
+    'musicNowPlayingStyleFontSerif': 'Serif',
+    'musicNowPlayingStyleFontMono': 'Monospace',
+    'musicNowPlayingStyleAlign': 'Alignment',
+    'musicNowPlayingStyleAlignLeft': 'Left',
+    'musicNowPlayingStyleAlignCenter': 'Center',
+    'musicNowPlayingStyleAlignRight': 'Right',
     'musicNowPlayingStyleFontSize': 'Font size',
     'musicNowPlayingStyleSizeSmall': 'Small',
     'musicNowPlayingStyleSizeMedium': 'Standard',
@@ -818,6 +864,9 @@ class AppLocalizations {
     'musicNowPlayingStyleKaraoke': 'Karaoke gradient',
     'musicNowPlayingStyleKaraokeHint':
         'Fills the current line from left to right',
+    'musicNowPlayingStyleBackground': 'Background transparency',
+    'musicNowPlayingStyleBackgroundHint':
+        'Higher values make the backdrop behind lyrics more transparent',
     'musicNowPlayingStyleReset': 'Reset',
     'musicNowPlayingNoLyricsHint':
         'No lyrics yet. Import an .lrc file to show them here in full screen.',

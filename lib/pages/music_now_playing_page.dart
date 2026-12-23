@@ -8,6 +8,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../l10n/app_localizations.dart';
+import '../services/app_locale_service.dart';
 import '../services/music_appearance.dart';
 import '../services/music_desktop_lyrics.dart';
 import '../services/music_library_store.dart';
@@ -917,17 +918,26 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage>
   }) {
     final baseSize = _baseFontSize(style.fontSize);
     final baseColor = _baseTextColor(style, palette);
+    final traditional = AppLocaleService.instance.isTraditionalChinese;
+    final fontFamily = musicLyricFontFamilyName(
+      style.fontFamily,
+      traditional: traditional,
+    );
+    final fontFamilyFallback = musicLyricFontFamilyFallback(
+      style.fontFamily,
+      traditional: traditional,
+    );
+    final textAlign = _lyricTextAlign(style.alignment);
+    final baseStyle = TextStyle(
+      fontSize: baseSize,
+      fontWeight: FontWeight.w400,
+      color: baseColor,
+      height: 1.4,
+      fontFamily: fontFamily,
+      fontFamilyFallback: fontFamilyFallback,
+    );
     if (!synced) {
-      return Text(
-        line.text,
-        textAlign: TextAlign.center,
-        style: TextStyle(
-          fontSize: baseSize,
-          fontWeight: FontWeight.w400,
-          color: baseColor,
-          height: 1.4,
-        ),
-      );
+      return Text(line.text, textAlign: textAlign, style: baseStyle);
     }
     final activeSize = _activeFontSize(style.fontSize);
     final highlightColor = _highlightTextColor(style, palette);
@@ -935,23 +945,16 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage>
       fontSize: activeSize,
       fontWeight: FontWeight.w600,
       height: 1.4,
+      fontFamily: fontFamily,
+      fontFamilyFallback: fontFamilyFallback,
     );
     if (!active) {
-      return Text(
-        line.text,
-        textAlign: TextAlign.center,
-        style: TextStyle(
-          fontSize: baseSize,
-          fontWeight: FontWeight.w400,
-          color: baseColor,
-          height: 1.4,
-        ),
-      );
+      return Text(line.text, textAlign: textAlign, style: baseStyle);
     }
     if (palette.eink || !style.karaokeGradient) {
       return Text(
         line.text,
-        textAlign: TextAlign.center,
+        textAlign: textAlign,
         style: activeStyle.copyWith(color: highlightColor),
       );
     }
@@ -963,6 +966,7 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage>
         activeStyle: activeStyle,
         baseColor: baseColor,
         highlightColor: highlightColor,
+        textAlign: textAlign,
         position: position,
         lineEnd: lineEnd,
       );
@@ -977,31 +981,37 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage>
     if (progress <= 0) {
       return Text(
         line.text,
-        textAlign: TextAlign.center,
+        textAlign: textAlign,
         style: activeStyle.copyWith(color: baseColor),
       );
     }
     if (progress >= 1) {
       return Text(
         line.text,
-        textAlign: TextAlign.center,
+        textAlign: textAlign,
         style: activeStyle.copyWith(color: highlightColor),
       );
     }
-    return ShaderMask(
-      key: ValueKey('music-now-playing-gradient-$index'),
-      blendMode: BlendMode.srcIn,
-      shaderCallback: (bounds) => LinearGradient(
-        begin: Alignment.centerLeft,
-        end: Alignment.centerRight,
-        colors: <Color>[highlightColor, highlightColor, baseColor, baseColor],
-        stops: <double>[0, progress, progress, 1],
-      ).createShader(bounds),
-      // 占位白色：实际颜色由 ShaderMask 的渐变换入。
-      child: Text(
-        line.text,
-        textAlign: TextAlign.center,
-        style: activeStyle.copyWith(color: Colors.white),
+    // 渐变范围应贴合文字本身（而非整行可用宽度），否则左/右对齐的短句
+    // 会在行首/行尾过早填满；Align 定位缩小后的 ShaderMask，多行仍按可用
+    // 宽度换行并在段内按 textAlign 对齐。
+    return Align(
+      alignment: _lyricBoxAlignment(style.alignment),
+      child: ShaderMask(
+        key: ValueKey('music-now-playing-gradient-$index'),
+        blendMode: BlendMode.srcIn,
+        shaderCallback: (bounds) => LinearGradient(
+          begin: Alignment.centerLeft,
+          end: Alignment.centerRight,
+          colors: <Color>[highlightColor, highlightColor, baseColor, baseColor],
+          stops: <double>[0, progress, progress, 1],
+        ).createShader(bounds),
+        // 占位白色：实际颜色由 ShaderMask 的渐变换入。
+        child: Text(
+          line.text,
+          textAlign: textAlign,
+          style: activeStyle.copyWith(color: Colors.white),
+        ),
       ),
     );
   }
@@ -1013,6 +1023,7 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage>
     required TextStyle activeStyle,
     required Color baseColor,
     required Color highlightColor,
+    required TextAlign textAlign,
     required Duration position,
     Duration? lineEnd,
   }) {
@@ -1093,7 +1104,7 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage>
       key: ValueKey('music-now-playing-gradient-$index'),
       child: Text.rich(
         TextSpan(style: activeStyle, children: spans),
-        textAlign: TextAlign.center,
+        textAlign: textAlign,
       ),
     );
   }
@@ -1393,6 +1404,9 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage>
     final eink = palette.eink;
     final background = _appearance.background.value;
     final style = _appearance.lyricsStyle.value;
+    final scrimOpacity =
+        1.0 -
+        normalizeMusicLyricBackgroundTransparency(style.backgroundTransparency);
     return Scaffold(
       key: const ValueKey('music-now-playing-page'),
       backgroundColor: eink ? Colors.white : Colors.black,
@@ -1401,24 +1415,26 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage>
         children: [
           if (!eink) ...[
             _buildBackground(background),
-            Positioned.fill(
-              child: IgnorePointer(
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: <Color>[
-                        Colors.black.withValues(alpha: 0.28),
-                        Colors.black.withValues(alpha: 0.30),
-                        Colors.black.withValues(alpha: 0.78),
-                      ],
-                      stops: const <double>[0.0, 0.5, 1.0],
+            if (scrimOpacity > 0.001)
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    key: const ValueKey('music-now-playing-scrim'),
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: <Color>[
+                          Colors.black.withValues(alpha: 0.28 * scrimOpacity),
+                          Colors.black.withValues(alpha: 0.30 * scrimOpacity),
+                          Colors.black.withValues(alpha: 0.78 * scrimOpacity),
+                        ],
+                        stops: const <double>[0.0, 0.5, 1.0],
+                      ),
                     ),
                   ),
                 ),
               ),
-            ),
           ],
           if (!eink)
             Positioned.fill(
@@ -1568,6 +1584,50 @@ String _fontSizeLabel(AppLocalizations l10n, MusicLyricFontSize size) {
   }
 }
 
+TextAlign _lyricTextAlign(MusicLyricAlignment alignment) {
+  switch (alignment) {
+    case MusicLyricAlignment.left:
+      return TextAlign.left;
+    case MusicLyricAlignment.center:
+      return TextAlign.center;
+    case MusicLyricAlignment.right:
+      return TextAlign.right;
+  }
+}
+
+Alignment _lyricBoxAlignment(MusicLyricAlignment alignment) {
+  switch (alignment) {
+    case MusicLyricAlignment.left:
+      return Alignment.centerLeft;
+    case MusicLyricAlignment.center:
+      return Alignment.center;
+    case MusicLyricAlignment.right:
+      return Alignment.centerRight;
+  }
+}
+
+String _fontFamilyLabel(AppLocalizations l10n, MusicLyricFontFamily family) {
+  switch (family) {
+    case MusicLyricFontFamily.system:
+      return l10n.musicNowPlayingStyleFontSystem;
+    case MusicLyricFontFamily.serif:
+      return l10n.musicNowPlayingStyleFontSerif;
+    case MusicLyricFontFamily.mono:
+      return l10n.musicNowPlayingStyleFontMono;
+  }
+}
+
+String _alignmentLabel(AppLocalizations l10n, MusicLyricAlignment alignment) {
+  switch (alignment) {
+    case MusicLyricAlignment.left:
+      return l10n.musicNowPlayingStyleAlignLeft;
+    case MusicLyricAlignment.center:
+      return l10n.musicNowPlayingStyleAlignCenter;
+    case MusicLyricAlignment.right:
+      return l10n.musicNowPlayingStyleAlignRight;
+  }
+}
+
 String _presetLabel(AppLocalizations l10n, String presetId) {
   switch (presetId) {
     case 'dusk':
@@ -1587,6 +1647,7 @@ class _LyricsStyleSheet extends StatelessWidget {
   final MusicAppearanceStore appearance;
 
   void _apply(MusicLyricsStyle style) {
+    if (appearance.lyricsStyle.value == style) return;
     unawaited(appearance.setLyricsStyle(style));
   }
 
@@ -1684,6 +1745,7 @@ class _LyricsStyleSheet extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
     final l10n = AppLocalizations.of(context);
+    final traditional = AppLocaleService.instance.isTraditionalChinese;
     return Align(
       alignment: Alignment.bottomCenter,
       heightFactor: 1.0,
@@ -1719,6 +1781,43 @@ class _LyricsStyleSheet extends StatelessWidget {
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               _sectionTitle(
+                                l10n.musicNowPlayingStyleFont,
+                                palette,
+                              ),
+                              const SizedBox(height: 8),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 4,
+                                children: [
+                                  for (final family
+                                      in MusicLyricFontFamily.values)
+                                    ChoiceChip(
+                                      key: ValueKey(
+                                        'music-style-font-${family.name}',
+                                      ),
+                                      label: Text(
+                                        _fontFamilyLabel(l10n, family),
+                                        style: TextStyle(
+                                          fontFamily: musicLyricFontFamilyName(
+                                            family,
+                                            traditional: traditional,
+                                          ),
+                                          fontFamilyFallback:
+                                              musicLyricFontFamilyFallback(
+                                                family,
+                                                traditional: traditional,
+                                              ),
+                                        ),
+                                      ),
+                                      selected: style.fontFamily == family,
+                                      onSelected: (_) => _apply(
+                                        style.copyWith(fontFamily: family),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                              const SizedBox(height: 16),
+                              _sectionTitle(
                                 l10n.musicNowPlayingStyleFontSize,
                                 palette,
                               ),
@@ -1739,6 +1838,111 @@ class _LyricsStyleSheet extends StatelessWidget {
                                       ),
                                     ),
                                 ],
+                              ),
+                              const SizedBox(height: 16),
+                              _sectionTitle(
+                                l10n.musicNowPlayingStyleAlign,
+                                palette,
+                              ),
+                              const SizedBox(height: 8),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 4,
+                                children: [
+                                  for (final alignment
+                                      in MusicLyricAlignment.values)
+                                    ChoiceChip(
+                                      key: ValueKey(
+                                        'music-style-align-${alignment.name}',
+                                      ),
+                                      label: Text(
+                                        _alignmentLabel(l10n, alignment),
+                                      ),
+                                      selected: style.alignment == alignment,
+                                      onSelected: (_) => _apply(
+                                        style.copyWith(alignment: alignment),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                              const SizedBox(height: 16),
+                              _sectionTitle(
+                                l10n.musicNowPlayingStyleBackground,
+                                palette,
+                              ),
+                              const SizedBox(height: 4),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: SliderTheme(
+                                      data: SliderTheme.of(context).copyWith(
+                                        activeTrackColor: palette.accentFill,
+                                        inactiveTrackColor: palette.line,
+                                        thumbColor: palette.accentFill,
+                                        overlayColor: palette.accentFill
+                                            .withValues(alpha: 0.16),
+                                        // 旁侧已有实时百分比读数；label 仅作
+                                        // 语义名称，不弹“背景透明度”气泡。
+                                        showValueIndicator:
+                                            ShowValueIndicator.never,
+                                      ),
+                                      child: Slider(
+                                        key: const ValueKey(
+                                          'music-style-bg-transparency',
+                                        ),
+                                        label:
+                                            l10n.musicNowPlayingStyleBackground,
+                                        value:
+                                            normalizeMusicLyricBackgroundTransparency(
+                                              style.backgroundTransparency,
+                                            ),
+                                        min: 0,
+                                        max: 1,
+                                        divisions: 10,
+                                        semanticFormatterCallback: (value) =>
+                                            '${(value * 100).round()}%',
+                                        onChanged: (value) => _apply(
+                                          style.copyWith(
+                                            backgroundTransparency: value,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  ExcludeSemantics(
+                                    child: ConstrainedBox(
+                                      constraints: const BoxConstraints(
+                                        minWidth: 44,
+                                      ),
+                                      child: Text(
+                                        '${(normalizeMusicLyricBackgroundTransparency(style.backgroundTransparency) * 100).round()}%',
+                                        key: const ValueKey(
+                                          'music-style-bg-transparency-value',
+                                        ),
+                                        maxLines: 1,
+                                        softWrap: false,
+                                        textAlign: TextAlign.right,
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w600,
+                                          color: palette.ink,
+                                          fontFeatures: const [
+                                            FontFeature.tabularFigures(),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              Text(
+                                l10n.musicNowPlayingStyleBackgroundHint,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  height: 1.3,
+                                  color: palette.muted,
+                                ),
                               ),
                               const SizedBox(height: 16),
                               _sectionTitle(

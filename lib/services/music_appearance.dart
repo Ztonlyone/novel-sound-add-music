@@ -12,6 +12,12 @@ const int kMaxMusicBackgroundBytes = 8 * 1024 * 1024;
 /// 全屏播放页歌词字号档位。
 enum MusicLyricFontSize { small, medium, large }
 
+/// 歌词字体：系统默认、内置衬线（Noto Serif SC）或内置等宽（Roboto Mono）。
+enum MusicLyricFontFamily { system, serif, mono }
+
+/// 歌词对齐方式。
+enum MusicLyricAlignment { left, center, right }
+
 /// 歌词颜色选项；[auto] 表示沿用主题默认（基础色白 0.56 透明度、高亮白）。
 enum MusicLyricColor {
   auto,
@@ -26,35 +32,130 @@ enum MusicLyricColor {
   purple,
 }
 
+/// 歌词衬线字体（Home Serif 为 GB2312 简体子集）的生僻字系统衬线回退，
+/// 与 `homeSerifFallback` 保持一致。
+const List<String> kMusicLyricSerifFallback = <String>[
+  'Noto Serif CJK SC',
+  'Noto Serif SC',
+  'Source Han Serif SC',
+  'Songti SC',
+  'SimSun',
+  'serif',
+];
+
+/// 繁体中文模式下系统繁体衬线回退；避免 `Home Serif` 缺繁体字时同句混排。
+const List<String> kMusicLyricSerifTraditionalFallback = <String>[
+  'Noto Serif CJK TC',
+  'Noto Serif TC',
+  'Source Han Serif TC',
+  'Songti TC',
+  'PMingLiU',
+  'MingLiU',
+  'serif',
+];
+
+/// 歌词等宽字体仅含拉丁与标点，中文/其他字符按以下列表走系统回退。
+const List<String> kMusicLyricMonoFallback = <String>[
+  'Roboto Mono',
+  'Noto Sans Mono',
+  'SF Mono',
+  'Menlo',
+  'Consolas',
+  'Courier New',
+  'monospace',
+];
+
+/// 歌词字体对应的 Flutter `fontFamily`；系统默认返回 null。
+///
+/// 繁体中文下不选用 `Home Serif`（GB2312 简体子集），改用
+/// [musicLyricFontFamilyFallback] 的系统繁体衬线族，避免行内混排。
+String? musicLyricFontFamilyName(
+  MusicLyricFontFamily family, {
+  bool traditional = false,
+}) {
+  switch (family) {
+    case MusicLyricFontFamily.system:
+      return null;
+    case MusicLyricFontFamily.serif:
+      return traditional ? null : 'Home Serif';
+    case MusicLyricFontFamily.mono:
+      return 'Home Mono';
+  }
+}
+
+/// 与 [musicLyricFontFamilyName] 配套的 `fontFamilyFallback` 列表。
+List<String>? musicLyricFontFamilyFallback(
+  MusicLyricFontFamily family, {
+  bool traditional = false,
+}) {
+  switch (family) {
+    case MusicLyricFontFamily.system:
+      return null;
+    case MusicLyricFontFamily.serif:
+      return traditional
+          ? kMusicLyricSerifTraditionalFallback
+          : kMusicLyricSerifFallback;
+    case MusicLyricFontFamily.mono:
+      return kMusicLyricMonoFallback;
+  }
+}
+
+/// 将背景透明度规范到 0..1；非有限值（NaN/Infinity）回退 0。
+double normalizeMusicLyricBackgroundTransparency(double value) {
+  if (!value.isFinite) return 0.0;
+  return value.clamp(0.0, 1.0).toDouble();
+}
+
 /// 持久化的歌词样式设置。
 @immutable
 class MusicLyricsStyle {
   const MusicLyricsStyle({
+    this.fontFamily = MusicLyricFontFamily.system,
     this.fontSize = MusicLyricFontSize.medium,
+    this.alignment = MusicLyricAlignment.center,
+    this.backgroundTransparency = 0.0,
     this.baseColor = MusicLyricColor.auto,
     this.highlightColor = MusicLyricColor.auto,
     this.karaokeGradient = true,
   });
 
+  final MusicLyricFontFamily fontFamily;
   final MusicLyricFontSize fontSize;
+  final MusicLyricAlignment alignment;
+
+  /// 歌词背后深色遮罩的透明度：0 = 默认遮罩，1 = 完全透明（背景图无压暗）。
+  final double backgroundTransparency;
   final MusicLyricColor baseColor;
   final MusicLyricColor highlightColor;
   final bool karaokeGradient;
 
   MusicLyricsStyle copyWith({
+    MusicLyricFontFamily? fontFamily,
     MusicLyricFontSize? fontSize,
+    MusicLyricAlignment? alignment,
+    double? backgroundTransparency,
     MusicLyricColor? baseColor,
     MusicLyricColor? highlightColor,
     bool? karaokeGradient,
   }) => MusicLyricsStyle(
+    fontFamily: fontFamily ?? this.fontFamily,
     fontSize: fontSize ?? this.fontSize,
+    alignment: alignment ?? this.alignment,
+    backgroundTransparency: backgroundTransparency == null
+        ? this.backgroundTransparency
+        : normalizeMusicLyricBackgroundTransparency(backgroundTransparency),
     baseColor: baseColor ?? this.baseColor,
     highlightColor: highlightColor ?? this.highlightColor,
     karaokeGradient: karaokeGradient ?? this.karaokeGradient,
   );
 
   Map<String, dynamic> toMap() => <String, dynamic>{
+    'fontFamily': fontFamily.name,
     'fontSize': fontSize.name,
+    'alignment': alignment.name,
+    'backgroundTransparency': normalizeMusicLyricBackgroundTransparency(
+      backgroundTransparency,
+    ),
     'baseColor': baseColor.name,
     'highlightColor': highlightColor.name,
     'karaokeGradient': karaokeGradient,
@@ -65,12 +166,29 @@ class MusicLyricsStyle {
     if (raw is! Map) return const MusicLyricsStyle();
     try {
       final rawGradient = raw['karaokeGradient'];
+      final rawTransparency = raw['backgroundTransparency'];
+      final transparency = rawTransparency is num
+          ? normalizeMusicLyricBackgroundTransparency(
+              rawTransparency.toDouble(),
+            )
+          : 0.0;
       return MusicLyricsStyle(
+        fontFamily: _enumByName(
+          MusicLyricFontFamily.values,
+          raw['fontFamily'],
+          MusicLyricFontFamily.system,
+        ),
         fontSize: _enumByName(
           MusicLyricFontSize.values,
           raw['fontSize'],
           MusicLyricFontSize.medium,
         ),
+        alignment: _enumByName(
+          MusicLyricAlignment.values,
+          raw['alignment'],
+          MusicLyricAlignment.center,
+        ),
+        backgroundTransparency: transparency,
         baseColor: _enumByName(
           MusicLyricColor.values,
           raw['baseColor'],
@@ -92,18 +210,30 @@ class MusicLyricsStyle {
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is MusicLyricsStyle &&
+          other.fontFamily == fontFamily &&
           other.fontSize == fontSize &&
+          other.alignment == alignment &&
+          other.backgroundTransparency == backgroundTransparency &&
           other.baseColor == baseColor &&
           other.highlightColor == highlightColor &&
           other.karaokeGradient == karaokeGradient;
 
   @override
-  int get hashCode =>
-      Object.hash(fontSize, baseColor, highlightColor, karaokeGradient);
+  int get hashCode => Object.hash(
+    fontFamily,
+    fontSize,
+    alignment,
+    backgroundTransparency,
+    baseColor,
+    highlightColor,
+    karaokeGradient,
+  );
 
   @override
   String toString() =>
-      'MusicLyricsStyle(fontSize: ${fontSize.name}, '
+      'MusicLyricsStyle(fontFamily: ${fontFamily.name}, '
+      'fontSize: ${fontSize.name}, alignment: ${alignment.name}, '
+      'backgroundTransparency: $backgroundTransparency, '
       'baseColor: ${baseColor.name}, highlightColor: ${highlightColor.name}, '
       'karaokeGradient: $karaokeGradient)';
 }
