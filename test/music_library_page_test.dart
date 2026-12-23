@@ -10,6 +10,7 @@ import 'package:hive_ce/hive.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
+import 'package:fqapp/l10n/app_localizations.dart';
 import 'package:fqapp/pages/music_equalizer_sheet.dart';
 import 'package:fqapp/pages/music_library_page.dart';
 import 'package:fqapp/pages/music_now_playing_page.dart';
@@ -85,18 +86,40 @@ Widget _app(
   Widget home, {
   bool disableAnimations = true,
   double textScale = 1.0,
-}) => MaterialApp(
-  theme: AppTheme.createTheme(Brightness.light, style: AppThemeStyle.classic),
-  themeAnimationDuration: Duration.zero,
-  builder: (context, child) => MediaQuery(
+  Locale? locale,
+}) {
+  Widget wrapBuilder(BuildContext context, Widget? child) => MediaQuery(
     data: MediaQuery.of(context).copyWith(
       disableAnimations: disableAnimations,
       textScaler: TextScaler.linear(textScale),
     ),
     child: child!,
-  ),
-  home: home,
-);
+  );
+  final theme = AppTheme.createTheme(
+    Brightness.light,
+    style: AppThemeStyle.classic,
+  );
+  if (locale != null) {
+    return MaterialApp(
+      theme: theme,
+      themeAnimationDuration: Duration.zero,
+      locale: locale,
+      supportedLocales: AppLocalizations.supportedLocales,
+      localizationsDelegates: const [
+        AppLocalizations.delegate,
+        ...GlobalMaterialLocalizations.delegates,
+      ],
+      builder: wrapBuilder,
+      home: home,
+    );
+  }
+  return MaterialApp(
+    theme: theme,
+    themeAnimationDuration: Duration.zero,
+    builder: wrapBuilder,
+    home: home,
+  );
+}
 
 /// In-memory store double; never touches Hive or the real music directory.
 class _FakeStore extends MusicLibraryStore {
@@ -915,6 +938,7 @@ class _FakePlayer extends ChangeNotifier implements MusicPlayer {
 
   @override
   Future<void> updatePlaybackSettings(MusicPlaybackSettings settings) async {
+    if (settings == _playbackSettings) return;
     playbackSettingsUpdates.add(settings);
     _playbackSettings = settings;
     notifyListeners();
@@ -1123,6 +1147,7 @@ void main() {
     EdgeInsets? mediaPadding,
     EdgeInsets? mediaViewPadding,
     double textScale = 1.0,
+    Locale? locale,
   }) async {
     final page = MusicLibraryPage(
       embeddedInShell: embeddedInShell,
@@ -1150,7 +1175,7 @@ void main() {
       );
     }
     addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
-    await tester.pumpWidget(_app(home, textScale: textScale));
+    await tester.pumpWidget(_app(home, textScale: textScale, locale: locale));
     await tester.pumpAndSettle();
   }
 
@@ -4545,10 +4570,23 @@ void main() {
     expect(timerOffChip.selectedColor, palette.accentFill);
     expect(timerOffChip.labelStyle?.color, palette.onAccent);
     expect(timerOffChip.backgroundColor, palette.surface);
+    final speedChip = tester.widget<ChoiceChip>(
+      find.byKey(const ValueKey('music-playback-rate-1')),
+    );
+    expect(speedChip.selected, isTrue);
+    expect(speedChip.selectedColor, palette.accentFill);
+    expect(speedChip.labelStyle?.color, palette.onAccent);
+    expect(speedChip.backgroundColor, palette.surface);
     final unselectedChip = tester.widget<ChoiceChip>(
       find.byKey(const ValueKey('music-mode-shuffle')),
     );
     expect(unselectedChip.labelStyle?.color, palette.ink);
+    final unselectedSpeedChip = tester.widget<ChoiceChip>(
+      find.byKey(const ValueKey('music-playback-rate-1.5')),
+    );
+    expect(unselectedSpeedChip.selected, isFalse);
+    expect(unselectedSpeedChip.backgroundColor, palette.surface);
+    expect(unselectedSpeedChip.labelStyle?.color, palette.ink);
 
     for (final key in const [
       'music-song-fade-toggle',
@@ -4694,6 +4732,353 @@ void main() {
       find.byKey(const ValueKey('music-playback-settings-close')),
     );
     await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('播放设置倍速：预设档位、自定义倍数校验与取消', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final file = audioFile('rate-settings.mp3');
+    final track = trackFromMap(
+      trackMap(
+        id: 'rate1',
+        title: '倍速曲',
+        filePath: file.path,
+        addedAt: 1,
+        durationMs: 120000,
+      ),
+    );
+    store = _FakeStore(tracks: [track]);
+    final player = _FakePlayer([track]);
+    await mountPage(tester, player: player);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('music-playback-settings')));
+    await tester.pumpAndSettle();
+
+    String rateValue() => tester
+        .widget<Text>(find.byKey(const ValueKey('music-playback-rate-value')))
+        .data!;
+    final customFinder = find.byKey(
+      const ValueKey('music-playback-rate-custom'),
+    );
+    await tester.ensureVisible(customFinder);
+    await tester.pumpAndSettle();
+    expect(find.text('播放速度'), findsOneWidget);
+    expect(rateValue(), '1×');
+    expect(
+      tester
+          .widget<ChoiceChip>(
+            find.byKey(const ValueKey('music-playback-rate-1')),
+          )
+          .selected,
+      isTrue,
+    );
+    for (final key in const [
+      'music-playback-rate-0.5',
+      'music-playback-rate-0.75',
+      'music-playback-rate-1.25',
+      'music-playback-rate-1.5',
+      'music-playback-rate-2',
+      'music-playback-rate-3',
+    ]) {
+      expect(find.byKey(ValueKey(key)), findsOneWidget, reason: key);
+    }
+    expect(tester.widget<ChoiceChip>(customFinder).selected, isFalse);
+
+    // 预设档位即时生效，重复点选当前档位不重复提交。
+    await tester.tap(find.byKey(const ValueKey('music-playback-rate-1.5')));
+    await tester.pump();
+    expect(player.playbackSettings.playbackRate, 1.5);
+    expect(rateValue(), '1.5×');
+    expect(
+      tester
+          .widget<ChoiceChip>(
+            find.byKey(const ValueKey('music-playback-rate-1.5')),
+          )
+          .selected,
+      isTrue,
+    );
+    expect(
+      tester
+          .widget<ChoiceChip>(
+            find.byKey(const ValueKey('music-playback-rate-1')),
+          )
+          .selected,
+      isFalse,
+    );
+    final updatesAfterPreset = player.playbackSettingsUpdates.length;
+    await tester.tap(find.byKey(const ValueKey('music-playback-rate-1.5')));
+    await tester.pump();
+    expect(player.playbackSettingsUpdates.length, updatesAfterPreset);
+
+    // 自定义倍数：非法输入（0 / 3.1 / 超过两位小数）阻止确认并提示。
+    await tester.ensureVisible(customFinder);
+    await tester.tap(customFinder);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('music-playback-rate-dialog')),
+      findsOneWidget,
+    );
+    expect(find.text('自定义播放速度'), findsOneWidget);
+    final field = find.byKey(const ValueKey('music-playback-rate-field'));
+    final confirm = find.byKey(const ValueKey('music-playback-rate-confirm'));
+    final fieldWidget = tester.widget<TextField>(field);
+    expect(fieldWidget.controller?.text, '1.5');
+    expect(
+      fieldWidget.controller?.selection,
+      const TextSelection(baseOffset: 0, extentOffset: 3),
+    );
+    expect(fieldWidget.decoration?.helperMaxLines, 3);
+    expect(fieldWidget.decoration?.errorMaxLines, 4);
+    expect(find.text('0.5–3.0 倍，最多两位小数'), findsOneWidget);
+
+    for (final invalid in const ['0', '3.1', '1.234', '.', '']) {
+      await tester.enterText(field, invalid);
+      await tester.tap(confirm);
+      await tester.pump();
+      expect(
+        find.text('请输入 0.5–3.0 之间的倍数（最多两位小数）'),
+        findsOneWidget,
+        reason: invalid,
+      );
+      expect(
+        find.byKey(const ValueKey('music-playback-rate-dialog')),
+        findsOneWidget,
+      );
+      expect(player.playbackSettings.playbackRate, 1.5);
+    }
+
+    await tester.enterText(field, '1.2');
+    await tester.pump();
+    expect(find.text('请输入 0.5–3.0 之间的倍数（最多两位小数）'), findsNothing);
+    await tester.tap(confirm);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('music-playback-rate-dialog')),
+      findsNothing,
+    );
+    expect(player.playbackSettings.playbackRate, 1.2);
+    expect(rateValue(), '1.2×');
+    expect(tester.widget<ChoiceChip>(customFinder).selected, isTrue);
+    expect(
+      tester
+          .widget<ChoiceChip>(
+            find.byKey(const ValueKey('music-playback-rate-1.5')),
+          )
+          .selected,
+      isFalse,
+    );
+
+    // 重开弹窗预填当前自定义值并全选；取消不改变当前倍速。
+    await tester.ensureVisible(customFinder);
+    await tester.tap(customFinder);
+    await tester.pumpAndSettle();
+    final reopened = tester.widget<TextField>(field);
+    expect(reopened.controller?.text, '1.2');
+    expect(
+      reopened.controller?.selection,
+      const TextSelection(baseOffset: 0, extentOffset: 3),
+    );
+    await tester.enterText(field, '2.5');
+    await tester.tap(find.byKey(const ValueKey('music-playback-rate-cancel')));
+    await tester.pumpAndSettle();
+    expect(player.playbackSettings.playbackRate, 1.2);
+    expect(tester.widget<ChoiceChip>(customFinder).selected, isTrue);
+
+    // 边界输入：.5 通过键盘完成键提交，与预设 0.5 合并选中；
+    // 3. 按 3.0 接受；1.50 与预设 1.5 合并选中（自定义芯片取消）。
+    await tester.ensureVisible(customFinder);
+    await tester.tap(customFinder);
+    await tester.pumpAndSettle();
+    await tester.enterText(field, '.5');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('music-playback-rate-dialog')),
+      findsNothing,
+    );
+    expect(player.playbackSettings.playbackRate, 0.5);
+    expect(rateValue(), '0.5×');
+    expect(
+      tester
+          .widget<ChoiceChip>(
+            find.byKey(const ValueKey('music-playback-rate-0.5')),
+          )
+          .selected,
+      isTrue,
+    );
+    expect(tester.widget<ChoiceChip>(customFinder).selected, isFalse);
+
+    await tester.ensureVisible(customFinder);
+    await tester.tap(customFinder);
+    await tester.pumpAndSettle();
+    await tester.enterText(field, '3.');
+    await tester.tap(confirm);
+    await tester.pumpAndSettle();
+    expect(player.playbackSettings.playbackRate, 3.0);
+    expect(rateValue(), '3×');
+    expect(
+      tester
+          .widget<ChoiceChip>(
+            find.byKey(const ValueKey('music-playback-rate-3')),
+          )
+          .selected,
+      isTrue,
+    );
+    expect(tester.widget<ChoiceChip>(customFinder).selected, isFalse);
+
+    await tester.ensureVisible(customFinder);
+    await tester.tap(customFinder);
+    await tester.pumpAndSettle();
+    await tester.enterText(field, '1.50');
+    await tester.tap(confirm);
+    await tester.pumpAndSettle();
+    expect(player.playbackSettings.playbackRate, 1.5);
+    expect(
+      tester
+          .widget<ChoiceChip>(
+            find.byKey(const ValueKey('music-playback-rate-1.5')),
+          )
+          .selected,
+      isTrue,
+    );
+    expect(tester.widget<ChoiceChip>(customFinder).selected, isFalse);
+
+    // 预设 1× 恢复默认。
+    await tester.tap(find.byKey(const ValueKey('music-playback-rate-1')));
+    await tester.pump();
+    expect(player.playbackSettings.playbackRate, 1.0);
+    expect(rateValue(), '1×');
+    expect(tester.widget<ChoiceChip>(customFinder).selected, isFalse);
+
+    await tester.tap(
+      find.byKey(const ValueKey('music-playback-settings-close')),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('倍速自定义弹窗在 320dp 与 2.0 字号缩放下可滚动不溢出', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(320, 360));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final file = audioFile('rate-small.mp3');
+    final track = trackFromMap(
+      trackMap(
+        id: 'rate-small1',
+        title: '窄屏倍速曲',
+        filePath: file.path,
+        addedAt: 1,
+        durationMs: 60000,
+      ),
+    );
+    store = _FakeStore(tracks: [track]);
+    final player = _FakePlayer([track]);
+    await mountPage(tester, player: player, textScale: 2.0);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('music-playback-settings')));
+    await tester.pumpAndSettle();
+    final customFinder = find.byKey(
+      const ValueKey('music-playback-rate-custom'),
+    );
+    await tester.ensureVisible(customFinder);
+    await tester.pumpAndSettle();
+    await tester.tap(customFinder);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('music-playback-rate-dialog')),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+
+    final field = find.byKey(const ValueKey('music-playback-rate-field'));
+    final confirm = find.byKey(const ValueKey('music-playback-rate-confirm'));
+    await tester.enterText(field, '0');
+    await tester.tap(confirm);
+    await tester.pumpAndSettle();
+    expect(find.text('请输入 0.5–3.0 之间的倍数（最多两位小数）'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.enterText(field, '2.25');
+    await tester.tap(confirm);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('music-playback-rate-dialog')),
+      findsNothing,
+    );
+    expect(player.playbackSettings.playbackRate, 2.25);
+    expect(tester.widget<ChoiceChip>(customFinder).selected, isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('倍速面板与弹窗在英文 320dp 与 2.0 字号缩放下不溢出', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(320, 360));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final file = audioFile('rate-small-en.mp3');
+    final track = trackFromMap(
+      trackMap(
+        id: 'rate-small-en1',
+        title: 'Narrow English track',
+        filePath: file.path,
+        addedAt: 1,
+        durationMs: 60000,
+      ),
+    );
+    store = _FakeStore(tracks: [track]);
+    final player = _FakePlayer([track]);
+    await mountPage(
+      tester,
+      player: player,
+      textScale: 2.0,
+      locale: const Locale('en', 'US'),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('music-playback-settings')));
+    await tester.pumpAndSettle();
+    final customFinder = find.byKey(
+      const ValueKey('music-playback-rate-custom'),
+    );
+    await tester.ensureVisible(customFinder);
+    await tester.pumpAndSettle();
+    expect(find.text('Playback speed'), findsOneWidget);
+    expect(
+      tester
+          .widget<Text>(find.byKey(const ValueKey('music-playback-rate-value')))
+          .data,
+      '1×',
+    );
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(customFinder);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('music-playback-rate-dialog')),
+      findsOneWidget,
+    );
+    expect(find.text('Custom playback speed'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    final field = find.byKey(const ValueKey('music-playback-rate-field'));
+    final confirm = find.byKey(const ValueKey('music-playback-rate-confirm'));
+    final decoration = tester.widget<TextField>(field).decoration;
+    expect(decoration?.helperMaxLines, 3);
+    expect(decoration?.errorMaxLines, 4);
+
+    await tester.enterText(field, '0');
+    await tester.tap(confirm);
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Enter a speed from 0.5× to 3.0× (up to 2 decimal places)'),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+
+    await tester.enterText(field, '2.25');
+    await tester.tap(confirm);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('music-playback-rate-dialog')),
+      findsNothing,
+    );
+    expect(player.playbackSettings.playbackRate, 2.25);
     expect(tester.takeException(), isNull);
   });
 

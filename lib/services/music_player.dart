@@ -12,6 +12,8 @@ import 'native_player.dart';
 
 enum _VolumeRampKind { songFadeIn, songFadeOut, volume }
 
+enum _RateApplyOutcome { applied, failed, stale }
+
 /// Local-music transport. Deliberately independent from the audiobook
 /// controller: `NativePlayer` accepts a plain `file://` URI with an empty key,
 /// so the book/chapter model is not needed here.
@@ -22,8 +24,11 @@ class MusicPlayer extends ChangeNotifier {
   MusicPlayer._({
     MusicPlaybackSettings initialSettings = const MusicPlaybackSettings(),
     math.Random? random,
-  }) : _settings = initialSettings,
-       _audibleVolume = initialSettings.volume,
+  }) : _settings = initialSettings.copyWith(
+         playbackRate: initialSettings.playbackRate,
+         volume: initialSettings.volume,
+       ),
+       _audibleVolume = normalizeMusicVolume(initialSettings.volume),
        _random = random ?? math.Random();
 
   static final MusicPlayer instance = MusicPlayer._();
@@ -68,6 +73,9 @@ class MusicPlayer extends ChangeNotifier {
 
   MusicPlaybackSettings _settings;
   double _audibleVolume;
+  // 当前播放器已确认生效的倍速；null 表示尚未成功下发（如加载时 setRate 失败）。
+  double? _appliedRate;
+  int _rateEpoch = 0;
   final math.Random _random;
   final List<int> _shuffleBag = <int>[];
   final List<int> _shuffleHistory = <int>[];
@@ -98,7 +106,7 @@ class MusicPlayer extends ChangeNotifier {
       _index >= 0 && _index < _queue.length ? _queue[_index] : null;
   Object? get error => _error;
 
-  /// 当前播放设置（模式、渐入渐出开关、应用内音量）。
+  /// 当前播放设置（模式、倍速、渐入渐出开关、应用内音量）。
   MusicPlaybackSettings get playbackSettings => _settings;
 
   /// Playback intent follows `playWhenReady` so the UI, [toggle] and the media
@@ -204,10 +212,54 @@ class MusicPlayer extends ChangeNotifier {
     );
   }
 
-  Future<void> updatePlaybackSettings(MusicPlaybackSettings settings) async {
+  Future<_RateApplyOutcome> _pushPlaybackRate(
+    NativePlayer player,
+    double rate,
+  ) async {
+    final epoch = ++_rateEpoch;
+    try {
+      await player.setRate(rate);
+    } catch (error) {
+      if (!identical(_player, player) || epoch != _rateEpoch) {
+        return _RateApplyOutcome.stale;
+      }
+      AppLog.w('music', '设置倍速失败: $error');
+      return _RateApplyOutcome.failed;
+    }
+    if (!identical(_player, player) || epoch != _rateEpoch) {
+      return _RateApplyOutcome.stale;
+    }
+    _appliedRate = rate;
+    return _RateApplyOutcome.applied;
+  }
+
+  /// 媒体会话/系统卡片应展示的实际倍速：尚未成功下发时退回原生默认 1.0×。
+  double get _effectivePlaybackRate => _player == null
+      ? _settings.playbackRate
+      : (_appliedRate ?? kMusicPlaybackRateDefault);
+
+  Future<void> updatePlaybackSettings(MusicPlaybackSettings rawSettings) async {
+    final settings = rawSettings.copyWith(
+      playbackRate: rawSettings.playbackRate,
+      volume: rawSettings.volume,
+    );
     final previous = _settings;
-    if (settings == previous) return;
+    final player = _player;
+    if (settings == previous) {
+      if (player == null ||
+          !player.isCreated ||
+          _appliedRate == settings.playbackRate) {
+        return;
+      }
+      // 上次倍速下发未确认（加载/调节失败）时，再次提交同值可重试。
+      final outcome = await _pushPlaybackRate(player, settings.playbackRate);
+      if (outcome == _RateApplyOutcome.applied) {
+        unawaited(_syncForeground());
+      }
+      return;
+    }
     final modeChanged = settings.mode != previous.mode;
+    final rateChanged = settings.playbackRate != previous.playbackRate;
     final volumeChanged = settings.volume != previous.volume;
     final volumeFadeDisabled =
         previous.volumeFadeEnabled && !settings.volumeFadeEnabled;
@@ -215,7 +267,6 @@ class MusicPlayer extends ChangeNotifier {
         previous.songFadeEnabled && !settings.songFadeEnabled;
     _settings = settings;
     if (modeChanged) _resetShuffleState();
-    final player = _player;
     final songFadeOutActive =
         _rampKind == _VolumeRampKind.songFadeOut && _rampTimer != null;
     if (!songFadeOutActive) {
@@ -254,8 +305,21 @@ class MusicPlayer extends ChangeNotifier {
       }
     }
     notifyListeners();
-    if (modeChanged && player != null) {
+    if ((modeChanged || rateChanged) && player != null) {
       unawaited(_syncForeground());
+    }
+    if (rateChanged && player != null && player.isCreated) {
+      final outcome = await _pushPlaybackRate(player, settings.playbackRate);
+      if (outcome == _RateApplyOutcome.applied) {
+        unawaited(_syncForeground());
+      } else if (outcome == _RateApplyOutcome.failed &&
+          identical(_player, player) &&
+          _settings.playbackRate == settings.playbackRate) {
+        // 下发失败时回滚倍速，保持设置/界面/媒体卡片与实际播放一致。
+        _settings = _settings.copyWith(playbackRate: previous.playbackRate);
+        notifyListeners();
+        unawaited(_syncForeground());
+      }
     }
     await _persistSettings();
   }
@@ -351,6 +415,10 @@ class MusicPlayer extends ChangeNotifier {
     final actionEpoch = ++_actionEpoch;
     _cancelVolumeRamp();
     try {
+      if (_appliedRate != _settings.playbackRate) {
+        await _pushPlaybackRate(player, _settings.playbackRate);
+        if (generation != _generation || actionEpoch != _actionEpoch) return;
+      }
       final knownDuration = duration;
       final atEnd =
           _completedHandled ||
@@ -650,6 +718,7 @@ class MusicPlayer extends ChangeNotifier {
 
     final player = NativePlayer(audioOnly: true, musicFx: true);
     _player = player;
+    _appliedRate = null;
     _bind(player, generation);
     try {
       await player.create(
@@ -657,6 +726,10 @@ class MusicPlayer extends ChangeNotifier {
         '',
         startMs: startMs > 0 ? startMs : null,
       );
+      if (generation != _generation || actionEpoch != _actionEpoch) return;
+      // 倍速是播放器实例级参数：每次新曲/重建播放器都要重新下发，
+      // 失败时不阻断播放（退回默认 1.0×，恢复播放/再次选择同值/切歌可重试）。
+      await _pushPlaybackRate(player, _settings.playbackRate);
       if (generation != _generation || actionEpoch != _actionEpoch) return;
       _preparePlaybackVolume(player);
       unawaited(MusicAudioFx.instance.attachSession());
@@ -1005,8 +1078,45 @@ class MusicPlayer extends ChangeNotifier {
       onSeek: (positionMs) =>
           unawaited(seek(Duration(milliseconds: positionMs))),
       onBecomingNoisy: () => unawaited(pause()),
+      onSetting: _handleRemoteSetting,
     );
     NativePlayer.claimRemoteOwner(_owner);
+  }
+
+  /// Linux MPRIS 等桌面媒体控件的倍速/音量写入：校验规范化后应用到当前播放器。
+  Future<double> _handleRemoteSetting(String property, double value) async {
+    final player = _player;
+    if (player == null) throw StateError('No player');
+    if (property == 'Volume') {
+      final normalized = normalizeMusicVolume(value);
+      _cancelVolumeRamp();
+      await player.setVolume(normalized);
+      if (!identical(_player, player)) throw StateError('Stale player');
+      _audibleVolume = normalized;
+      final next = _settings.copyWith(volume: normalized);
+      if (next != _settings) {
+        _settings = next;
+        notifyListeners();
+        await _persistSettings();
+      }
+      return normalized;
+    }
+    final normalized = normalizeMusicPlaybackRate(value);
+    final outcome = await _pushPlaybackRate(player, normalized);
+    if (outcome == _RateApplyOutcome.stale) {
+      throw StateError('Stale player');
+    }
+    if (outcome == _RateApplyOutcome.failed) {
+      throw StateError('Failed to apply playback rate');
+    }
+    final next = _settings.copyWith(playbackRate: normalized);
+    if (next != _settings) {
+      _settings = next;
+      notifyListeners();
+      await _persistSettings();
+    }
+    unawaited(_syncForeground());
+    return normalized;
   }
 
   void _handleRemoteAction(String action) {
@@ -1047,6 +1157,9 @@ class MusicPlayer extends ChangeNotifier {
       hasNext: hasNext,
       positionMs: position.inMilliseconds,
       durationMs: duration.inMilliseconds,
+      speed: _effectivePlaybackRate,
+      minimumRate: kMusicPlaybackRateMin,
+      maximumRate: kMusicPlaybackRateMax,
       owner: _owner,
       music: true,
     );
@@ -1064,6 +1177,7 @@ class MusicPlayer extends ChangeNotifier {
     _subscriptions.clear();
     final player = _player;
     _player = null;
+    _appliedRate = null;
     _setPositionTick(_pendingPosition);
     if (player != null) {
       try {

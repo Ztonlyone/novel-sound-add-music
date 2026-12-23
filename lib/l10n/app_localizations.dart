@@ -163,6 +163,16 @@ class AppLocalizations {
       _formatMessage('musicPlayModeCurrent', {'mode': mode});
   String get musicPlaybackSettingsTitle => lookup('musicPlaybackSettingsTitle');
   String get musicPlaybackModeSection => lookup('musicPlaybackModeSection');
+  String get musicPlaybackRateTitle => lookup('musicPlaybackRateTitle');
+  String musicPlaybackRateCurrent(String rate) =>
+      _formatMessage('musicPlaybackRateCurrent', {'rate': rate});
+  String get musicPlaybackRateCustom => lookup('musicPlaybackRateCustom');
+  String get musicPlaybackRateDialogTitle =>
+      lookup('musicPlaybackRateDialogTitle');
+  String get musicPlaybackRateLabel => lookup('musicPlaybackRateLabel');
+  String get musicPlaybackRateHint => lookup('musicPlaybackRateHint');
+  String get musicPlaybackRateInvalidRange =>
+      lookup('musicPlaybackRateInvalidRange');
   String get musicSongFadeTitle => lookup('musicSongFadeTitle');
   String get musicSongFadeHint => lookup('musicSongFadeHint');
   String get musicVolumeFadeTitle => lookup('musicVolumeFadeTitle');
@@ -425,6 +435,13 @@ class AppLocalizations {
     'musicPlayModeCurrent': '播放模式：{mode}',
     'musicPlaybackSettingsTitle': '播放设置',
     'musicPlaybackModeSection': '播放模式',
+    'musicPlaybackRateTitle': '播放速度',
+    'musicPlaybackRateCurrent': '播放速度：{rate}×',
+    'musicPlaybackRateCustom': '自定义…',
+    'musicPlaybackRateDialogTitle': '自定义播放速度',
+    'musicPlaybackRateLabel': '倍数',
+    'musicPlaybackRateHint': '0.5–3.0 倍，最多两位小数',
+    'musicPlaybackRateInvalidRange': '请输入 0.5–3.0 之间的倍数（最多两位小数）',
     'musicSongFadeTitle': '歌曲渐入渐出',
     'musicSongFadeHint': '播放、暂停、停止与切歌时平滑升降音量',
     'musicVolumeFadeTitle': '音量渐入渐出',
@@ -634,6 +651,13 @@ class AppLocalizations {
     'musicPlayModeCurrent': '播放模式：{mode}',
     'musicPlaybackSettingsTitle': '播放設定',
     'musicPlaybackModeSection': '播放模式',
+    'musicPlaybackRateTitle': '播放速度',
+    'musicPlaybackRateCurrent': '播放速度：{rate}×',
+    'musicPlaybackRateCustom': '自訂…',
+    'musicPlaybackRateDialogTitle': '自訂播放速度',
+    'musicPlaybackRateLabel': '倍數',
+    'musicPlaybackRateHint': '0.5–3.0 倍，最多兩位小數',
+    'musicPlaybackRateInvalidRange': '請輸入 0.5–3.0 之間的倍數（最多兩位小數）',
     'musicSongFadeTitle': '歌曲漸入漸出',
     'musicSongFadeHint': '播放、暫停、停止與切歌時平滑升降音量',
     'musicVolumeFadeTitle': '音量漸入漸出',
@@ -848,6 +872,14 @@ class AppLocalizations {
     'musicPlayModeCurrent': 'Play mode: {mode}',
     'musicPlaybackSettingsTitle': 'Playback settings',
     'musicPlaybackModeSection': 'Play mode',
+    'musicPlaybackRateTitle': 'Playback speed',
+    'musicPlaybackRateCurrent': 'Playback speed: {rate}×',
+    'musicPlaybackRateCustom': 'Custom…',
+    'musicPlaybackRateDialogTitle': 'Custom playback speed',
+    'musicPlaybackRateLabel': 'Speed',
+    'musicPlaybackRateHint': '0.5–3.0×, up to 2 decimal places',
+    'musicPlaybackRateInvalidRange':
+        'Enter a speed from 0.5× to 3.0× (up to 2 decimal places)',
     'musicSongFadeTitle': 'Song fade in/out',
     'musicSongFadeHint':
         'Smoothly raises and lowers volume on play, pause, stop and track changes',

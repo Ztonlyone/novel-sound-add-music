@@ -873,6 +873,7 @@ void main() {
 
       const saved = MusicPlaybackSettings(
         mode: MusicPlaybackMode.shuffle,
+        playbackRate: 1.5,
         songFadeEnabled: false,
         volumeFadeEnabled: true,
         volume: 0.35,
@@ -1464,6 +1465,395 @@ void main() {
     },
   );
   test(
+    'changing playback rate applies live without restarting and persists',
+    () async {
+      final player = MusicPlayer.forTesting(
+        settings: const MusicPlaybackSettings(
+          songFadeEnabled: false,
+          volumeFadeEnabled: false,
+        ),
+      );
+      final track = _track(temp, 'rate-live', durationMs: 30000);
+      await player.playQueue([track], 0);
+      await _settle();
+      expect(player.playing, isTrue);
+      expect(player.playbackSettings.playbackRate, 1.0);
+
+      var notifications = 0;
+      player.addListener(() => notifications++);
+      host.calls.clear();
+
+      await player.updatePlaybackSettings(
+        player.playbackSettings.copyWith(playbackRate: 1.5),
+      );
+      await _settle();
+
+      expect(player.playbackSettings.playbackRate, 1.5);
+      expect(player.playing, isTrue);
+      expect(player.current?.id, track.id);
+      expect(host.callsOf('create'), isEmpty);
+      expect(host.callsOf('pause'), isEmpty);
+      expect(host.callsOf('seek'), isEmpty);
+      final rateCall = host.callsOf('setRate').single;
+      expect((rateCall.arguments as Map)['rate'], 1.5);
+      expect(notifications, greaterThan(0));
+      final foreground = host.callsOf('startListenForeground');
+      expect(foreground, isNotEmpty);
+      final fgArgs = foreground.last.arguments as Map;
+      expect(fgArgs['speed'], 1.5);
+      expect(fgArgs['music'], isTrue);
+      expect(
+        MusicLibraryStore.instance.playbackSettingsConfig()?['playbackRate'],
+        1.5,
+      );
+
+      // 切到下一首新建播放器时保持当前倍速。
+      final t1 = _track(temp, 'rate-live-2', durationMs: 30000, addedAt: 2);
+      await player.playQueue([track, t1], 0);
+      await _settle();
+      host.calls.clear();
+      await player.next();
+      await _settle();
+      expect(player.current?.id, t1.id);
+      final loadRate = host.callsOf('setRate').single;
+      expect((loadRate.arguments as Map)['rate'], 1.5);
+      final methods = [for (final call in host.calls) call.method];
+      expect(methods.indexOf('create'), lessThan(methods.indexOf('setRate')));
+      expect(methods.indexOf('setRate'), lessThan(methods.indexOf('play')));
+      await player.stop();
+      await _settle();
+    },
+  );
+
+  test(
+    'saved playback rate is applied when a new player loads after restore',
+    () async {
+      final writer = MusicPlayer.forTesting(
+        settings: const MusicPlaybackSettings(
+          songFadeEnabled: false,
+          volumeFadeEnabled: false,
+        ),
+      );
+      final track = _track(temp, 'rate-restore', durationMs: 30000);
+      await writer.playQueue([track], 0);
+      await _settle();
+      await writer.updatePlaybackSettings(
+        writer.playbackSettings.copyWith(playbackRate: 1.75),
+      );
+      await writer.stop();
+      await _settle();
+      await Hive.box<dynamic>(
+        MusicLibraryStore.boxName,
+      ).put('track:${track.id}', track.toMap());
+
+      final restored = MusicPlayer.forTesting();
+      await restored.restore();
+      await _settle();
+      expect(restored.playbackSettings.playbackRate, 1.75);
+      expect(restored.current?.id, track.id);
+      expect(restored.playing, isFalse);
+
+      host.calls.clear();
+      await restored.toggle();
+      await _settle();
+      expect(restored.playing, isTrue);
+      final rateCall = host.callsOf('setRate').single;
+      expect((rateCall.arguments as Map)['rate'], 1.75);
+      final foreground = host.callsOf('startListenForeground');
+      expect((foreground.last.arguments as Map)['speed'], 1.75);
+      await restored.stop();
+      await _settle();
+    },
+  );
+
+  test(
+    'playback rate update failure rolls back without interrupting playback',
+    () async {
+      final player = MusicPlayer.forTesting(
+        settings: const MusicPlaybackSettings(
+          songFadeEnabled: false,
+          volumeFadeEnabled: false,
+        ),
+      );
+      final track = _track(temp, 'rate-fail', durationMs: 30000);
+      host.failSetRate = true;
+      await player.playQueue([track], 0);
+      await _settle();
+      expect(player.playing, isTrue);
+      expect(player.error, isNull);
+      expect(host.callsOf('setRate'), hasLength(1));
+
+      await player.updatePlaybackSettings(
+        player.playbackSettings.copyWith(playbackRate: 1.5),
+      );
+      await _settle();
+      // 下发失败回滚到原倍速，界面与媒体卡片不虚报新倍速。
+      expect(player.playbackSettings.playbackRate, 1.0);
+      expect(player.playing, isTrue);
+      expect(player.error, isNull);
+      expect(host.callsOf('setRate'), hasLength(2));
+      expect(
+        (host.callsOf('startListenForeground').last.arguments as Map)['speed'],
+        1.0,
+      );
+
+      host.failSetRate = false;
+      host.calls.clear();
+      await player.updatePlaybackSettings(
+        player.playbackSettings.copyWith(playbackRate: 1.25),
+      );
+      await _settle();
+      expect(player.playbackSettings.playbackRate, 1.25);
+      expect((host.lastCall('setRate').arguments as Map)['rate'], 1.25);
+      expect(
+        (host.callsOf('startListenForeground').last.arguments as Map)['speed'],
+        1.25,
+      );
+      expect(player.playing, isTrue);
+      await player.stop();
+      await _settle();
+    },
+  );
+
+  test(
+    'failed rate on load advertises actual 1x and retries via same value or resume',
+    () async {
+      final player = MusicPlayer.forTesting(
+        settings: const MusicPlaybackSettings(
+          playbackRate: 1.5,
+          songFadeEnabled: false,
+          volumeFadeEnabled: false,
+        ),
+      );
+      final track = _track(temp, 'rate-load-fail', durationMs: 30000);
+      host.failSetRate = true;
+      await player.playQueue([track], 0);
+      await _settle();
+      expect(player.playing, isTrue);
+      expect(player.error, isNull);
+      expect(player.playbackSettings.playbackRate, 1.5);
+      expect((host.callsOf('setRate').single.arguments as Map)['rate'], 1.5);
+      expect(
+        (host.callsOf('startListenForeground').last.arguments as Map)['speed'],
+        1.0,
+      );
+
+      // 再次提交同值可重试下发并恢复媒体卡片倍速。
+      host.failSetRate = false;
+      host.calls.clear();
+      await player.updatePlaybackSettings(player.playbackSettings);
+      await _settle();
+      expect(player.playbackSettings.playbackRate, 1.5);
+      expect((host.callsOf('setRate').single.arguments as Map)['rate'], 1.5);
+      expect(
+        (host.callsOf('startListenForeground').last.arguments as Map)['speed'],
+        1.5,
+      );
+      await player.stop();
+      await _settle();
+
+      // 加载失败后恢复播放同样会重试未生效的倍速。
+      final second = MusicPlayer.forTesting(
+        settings: const MusicPlaybackSettings(
+          playbackRate: 1.75,
+          songFadeEnabled: false,
+          volumeFadeEnabled: false,
+        ),
+      );
+      final track2 = _track(temp, 'rate-resume-fail', durationMs: 30000);
+      host.failSetRate = true;
+      await second.playQueue([track2], 0);
+      await _settle();
+      expect(
+        (host.callsOf('startListenForeground').last.arguments as Map)['speed'],
+        1.0,
+      );
+      host.calls.clear();
+      host.failSetRate = false;
+      await second.toggle();
+      await _settle();
+      expect(second.playing, isFalse);
+      await second.toggle();
+      await _settle();
+      expect(second.playing, isTrue);
+      expect((host.callsOf('setRate').single.arguments as Map)['rate'], 1.75);
+      expect(
+        (host.callsOf('startListenForeground').last.arguments as Map)['speed'],
+        1.75,
+      );
+      await second.stop();
+      await _settle();
+    },
+  );
+
+  test(
+    'same rate update is a no-op and paused rate change applies before resume',
+    () async {
+      final player = MusicPlayer.forTesting(
+        settings: const MusicPlaybackSettings(
+          songFadeEnabled: false,
+          volumeFadeEnabled: false,
+        ),
+      );
+      final track = _track(temp, 'rate-paused', durationMs: 30000);
+      await player.playQueue([track], 0);
+      await _settle();
+      var notifications = 0;
+      player.addListener(() => notifications++);
+      host.calls.clear();
+
+      await player.updatePlaybackSettings(player.playbackSettings);
+      await _settle();
+      expect(host.calls, isEmpty);
+      expect(notifications, 0);
+
+      await player.pause();
+      await _settle();
+      expect(player.playing, isFalse);
+      host.calls.clear();
+      await player.updatePlaybackSettings(
+        player.playbackSettings.copyWith(playbackRate: 1.25),
+      );
+      await _settle();
+      expect(player.playbackSettings.playbackRate, 1.25);
+      expect(player.playing, isFalse);
+      expect((host.callsOf('setRate').single.arguments as Map)['rate'], 1.25);
+      expect(
+        (host.callsOf('startListenForeground').last.arguments as Map)['speed'],
+        1.25,
+      );
+
+      host.calls.clear();
+      await player.toggle();
+      await _settle();
+      expect(player.playing, isTrue);
+      expect(host.callsOf('setRate'), isEmpty);
+      expect(
+        (host.callsOf('startListenForeground').last.arguments as Map)['speed'],
+        1.25,
+      );
+      await player.stop();
+      await _settle();
+    },
+  );
+
+  test(
+    'linux MPRIS rate and volume settings normalize and update playback',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+      addTearDown(
+        () => debugDefaultTargetPlatformOverride = TargetPlatform.android,
+      );
+      final player = MusicPlayer.forTesting(
+        settings: const MusicPlaybackSettings(
+          songFadeEnabled: false,
+          volumeFadeEnabled: false,
+        ),
+      );
+      final track = _track(temp, 'rate-mpris', durationMs: 30000);
+      await player.playQueue([track], 0);
+      await _settle();
+      final owner =
+          (host.lastCall('startListenForeground').arguments as Map)['owner']
+              as String;
+      host.calls.clear();
+
+      final rateResult = await PlatformChannels.notify(
+        _nativeChannel,
+        'onMediaSetting',
+        {'owner': owner, 'property': 'Rate', 'value': 1.5},
+      );
+      await _settle();
+      expect(rateResult, 1.5);
+      expect(player.playbackSettings.playbackRate, 1.5);
+      expect((host.lastCall('setRate').arguments as Map)['rate'], 1.5);
+      expect(
+        (host.callsOf('startListenForeground').last.arguments as Map)['speed'],
+        1.5,
+      );
+
+      final clamped = await PlatformChannels.notify(
+        _nativeChannel,
+        'onMediaSetting',
+        {'owner': owner, 'property': 'Rate', 'value': 99},
+      );
+      await _settle();
+      expect(clamped, 3.0);
+      expect(player.playbackSettings.playbackRate, 3.0);
+      expect((host.lastCall('setRate').arguments as Map)['rate'], 3.0);
+
+      final volumeResult = await PlatformChannels.notify(
+        _nativeChannel,
+        'onMediaSetting',
+        {'owner': owner, 'property': 'Volume', 'value': 0.25},
+      );
+      await _settle();
+      expect(volumeResult, 0.25);
+      expect(player.playbackSettings.volume, 0.25);
+      expect((host.callsOf('setVolume').last.arguments as Map)['volume'], 0.25);
+
+      final volumeClamp = await PlatformChannels.notify(
+        _nativeChannel,
+        'onMediaSetting',
+        {'owner': owner, 'property': 'Volume', 'value': 2},
+      );
+      await _settle();
+      expect(volumeClamp, 1.0);
+      expect(player.playbackSettings.volume, 1.0);
+      await player.stop();
+      await _settle();
+    },
+  );
+
+  test(
+    'rate change during player creation waits for create and applies latest rate',
+    () async {
+      final player = MusicPlayer.forTesting(
+        settings: const MusicPlaybackSettings(
+          songFadeEnabled: false,
+          volumeFadeEnabled: false,
+        ),
+      );
+      final track = _track(temp, 'rate-creating', durationMs: 30000);
+      final gate = Completer<void>();
+      host.createGate = gate;
+      final loading = player.playQueue([track], 0);
+      await _settle();
+      expect(player.current?.id, track.id);
+      expect(player.playing, isFalse);
+      host.calls.clear();
+
+      await player.updatePlaybackSettings(
+        player.playbackSettings.copyWith(playbackRate: 1.5),
+      );
+      await _settle();
+      expect(player.playbackSettings.playbackRate, 1.5);
+      expect(host.callsOf('setRate'), isEmpty);
+
+      host.createGate = null;
+      gate.complete();
+      await loading;
+      await _settle();
+      expect(player.playing, isTrue);
+      expect(player.playbackSettings.playbackRate, 1.5);
+      expect((host.callsOf('setRate').single.arguments as Map)['rate'], 1.5);
+      expect(
+        (host.callsOf('startListenForeground').last.arguments as Map)['speed'],
+        1.5,
+      );
+      await player.stop();
+      await _settle();
+    },
+  );
+
+  test('player normalizes directly constructed initial settings rate', () {
+    final player = MusicPlayer.forTesting(
+      settings: const MusicPlaybackSettings(playbackRate: 99),
+    );
+    expect(player.playbackSettings.playbackRate, 3.0);
+  });
+
+  test(
     'custom sleep timer counts down and stops playback when elapsed',
     () async {
       final player = MusicPlayer.forTesting(
@@ -1791,6 +2181,8 @@ class _NativeHost {
 
   bool failCreate = false;
   bool failPlay = false;
+  bool failSetRate = false;
+  Completer<void>? createGate;
   int createAttempts = 0;
   int? currentPlayerId;
   PlatformException? createError;
@@ -1828,6 +2220,9 @@ class _NativeHost {
     switch (method) {
       case 'create':
         createAttempts++;
+        if (createGate != null) {
+          await createGate!.future;
+        }
         if (failCreate) {
           throw createError ??
               PlatformException(
@@ -1862,6 +2257,14 @@ class _NativeHost {
       case 'pause':
         final id = (args as Map)['id'] as int;
         _playingEvent(id, false);
+        return null;
+      case 'setRate':
+        if (failSetRate) {
+          throw PlatformException(
+            code: 'mock_set_rate_failed',
+            message: 'setRate failed',
+          );
+        }
         return null;
       default:
         return null;

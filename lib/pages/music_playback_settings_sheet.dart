@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../l10n/app_localizations.dart';
 import '../services/music_playback_settings.dart';
+import '../services/playback_format.dart';
 import '../services/music_sleep_timer.dart';
 import '../services/music_player.dart';
 import '../widgets/home/home_design.dart';
@@ -87,6 +88,112 @@ class MusicPlaybackSettingsSheet extends StatelessWidget {
     );
     if (minutes == null || !context.mounted) return;
     player.setSleepTimerFor(Duration(minutes: minutes));
+  }
+
+  Future<void> _pickCustomPlaybackRate(
+    BuildContext context,
+    HomePalette palette,
+  ) async {
+    final l10n = AppLocalizations.of(context);
+    final rate = await showDialog<double>(
+      context: context,
+      builder: (_) => _PlaybackRateDialog(
+        palette: palette,
+        l10n: l10n,
+        initialRate: player.playbackSettings.playbackRate,
+      ),
+    );
+    if (rate == null || !context.mounted) return;
+    _apply(
+      player.playbackSettings.copyWith(playbackRate: rate),
+      retryRate: true,
+    );
+  }
+
+  Widget _playbackRateSection(
+    BuildContext context,
+    HomePalette palette,
+    AppLocalizations l10n,
+    double rate,
+  ) {
+    final rateText = formatPlaybackRate(rate);
+    final isCustom = !kMusicPlaybackRatePresets.contains(rate);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Semantics(
+          container: true,
+          excludeSemantics: true,
+          label: l10n.musicPlaybackRateCurrent(rateText),
+          child: Row(
+            children: [
+              Icon(LucideIcons.gauge, size: 18, color: palette.muted),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  l10n.musicPlaybackRateTitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: palette.ink,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                '$rateText×',
+                key: const ValueKey('music-playback-rate-value'),
+                maxLines: 1,
+                softWrap: false,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: palette.ink,
+                  fontFeatures: const <FontFeature>[
+                    FontFeature.tabularFigures(),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          children: [
+            for (final preset in kMusicPlaybackRatePresets)
+              _choiceChip(
+                palette: palette,
+                key: ValueKey(
+                  'music-playback-rate-${formatPlaybackRate(preset)}',
+                ),
+                label: '${formatPlaybackRate(preset)}×',
+                selected: rate == preset,
+                onTap: () => _apply(
+                  player.playbackSettings.copyWith(playbackRate: preset),
+                  retryRate: true,
+                ),
+              ),
+            _choiceChip(
+              palette: palette,
+              key: const ValueKey('music-playback-rate-custom'),
+              label: l10n.musicPlaybackRateCustom,
+              selected: isCustom,
+              avatar: Icon(
+                LucideIcons.pencil,
+                size: 16,
+                color: isCustom ? palette.onAccent : palette.ink,
+              ),
+              onTap: () => unawaited(_pickCustomPlaybackRate(context, palette)),
+            ),
+          ],
+        ),
+      ],
+    );
   }
 
   Widget _sleepTimerSection(
@@ -178,13 +285,19 @@ class MusicPlaybackSettingsSheet extends StatelessWidget {
     );
   }
 
-  void _apply(MusicPlaybackSettings next) {
-    if (next == player.playbackSettings) return;
+  void _apply(MusicPlaybackSettings next, {bool retryRate = false}) {
+    if (next == player.playbackSettings && !retryRate) return;
     unawaited(player.updatePlaybackSettings(next));
   }
 
-  Widget _sectionTitle(String text, HomePalette palette) => Text(
+  Widget _sectionTitle(
+    String text,
+    HomePalette palette, {
+    bool singleLine = false,
+  }) => Text(
     text,
+    maxLines: singleLine ? 1 : null,
+    overflow: singleLine ? TextOverflow.ellipsis : null,
     style: TextStyle(
       fontSize: 13,
       fontWeight: FontWeight.w600,
@@ -324,6 +437,13 @@ class MusicPlaybackSettingsSheet extends StatelessWidget {
                                   ],
                                 ),
                                 const SizedBox(height: 12),
+                                _playbackRateSection(
+                                  context,
+                                  palette,
+                                  l10n,
+                                  settings.playbackRate,
+                                ),
+                                const SizedBox(height: 12),
                                 SwitchListTile(
                                   key: const ValueKey('music-song-fade-toggle'),
                                   contentPadding: EdgeInsets.zero,
@@ -414,11 +534,14 @@ class MusicPlaybackSettingsSheet extends StatelessWidget {
                                       color: palette.muted,
                                     ),
                                     const SizedBox(width: 8),
-                                    _sectionTitle(
-                                      l10n.musicVolumeLabel,
-                                      palette,
+                                    Expanded(
+                                      child: _sectionTitle(
+                                        l10n.musicVolumeLabel,
+                                        palette,
+                                        singleLine: true,
+                                      ),
                                     ),
-                                    const Spacer(),
+                                    const SizedBox(width: 8),
                                     ExcludeSemantics(
                                       child: ConstrainedBox(
                                         constraints: const BoxConstraints(
@@ -579,6 +702,116 @@ class _SleepTimerMinutesDialogState extends State<_SleepTimerMinutesDialog> {
         ),
         TextButton(
           key: const ValueKey('music-sleep-timer-confirm'),
+          onPressed: _submit,
+          child: Text(l10n.actionConfirm),
+        ),
+      ],
+    );
+  }
+}
+
+class _PlaybackRateDialog extends StatefulWidget {
+  const _PlaybackRateDialog({
+    required this.palette,
+    required this.l10n,
+    required this.initialRate,
+  });
+
+  final HomePalette palette;
+  final AppLocalizations l10n;
+  final double initialRate;
+
+  @override
+  State<_PlaybackRateDialog> createState() => _PlaybackRateDialogState();
+}
+
+class _PlaybackRateDialogState extends State<_PlaybackRateDialog> {
+  late final TextEditingController _controller;
+  String? _errorText;
+
+  @override
+  void initState() {
+    super.initState();
+    final text = formatPlaybackRate(widget.initialRate);
+    _controller = TextEditingController.fromValue(
+      TextEditingValue(
+        text: text,
+        selection: TextSelection(baseOffset: 0, extentOffset: text.length),
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    var text = _controller.text.trim();
+    if (text.endsWith('.')) {
+      text = text.substring(0, text.length - 1);
+    }
+    final parsed = double.tryParse(text);
+    final validFormat = RegExp(r'^(\d+(\.\d{1,2})?|\.\d{1,2})$').hasMatch(text);
+    if (!validFormat ||
+        parsed == null ||
+        !parsed.isFinite ||
+        parsed < kMusicPlaybackRateMin ||
+        parsed > kMusicPlaybackRateMax) {
+      setState(() => _errorText = widget.l10n.musicPlaybackRateInvalidRange);
+      return;
+    }
+    Navigator.of(context).pop(normalizeMusicPlaybackRate(parsed));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = widget.l10n;
+    final palette = widget.palette;
+    return AlertDialog(
+      key: const ValueKey('music-playback-rate-dialog'),
+      backgroundColor: palette.surface,
+      scrollable: true,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+      title: Text(l10n.musicPlaybackRateDialogTitle),
+      content: TextField(
+        key: const ValueKey('music-playback-rate-field'),
+        controller: _controller,
+        autofocus: true,
+        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+        inputFormatters: <TextInputFormatter>[
+          TextInputFormatter.withFunction((oldValue, newValue) {
+            if (newValue.text.isEmpty ||
+                RegExp(r'^\d*\.?\d*$').hasMatch(newValue.text)) {
+              return newValue;
+            }
+            return oldValue;
+          }),
+        ],
+        textInputAction: TextInputAction.done,
+        onChanged: (_) {
+          if (_errorText != null) {
+            setState(() => _errorText = null);
+          }
+        },
+        onSubmitted: (_) => _submit(),
+        decoration: InputDecoration(
+          labelText: l10n.musicPlaybackRateLabel,
+          helperText: l10n.musicPlaybackRateHint,
+          helperMaxLines: 3,
+          errorText: _errorText,
+          errorMaxLines: 4,
+        ),
+      ),
+      actions: [
+        TextButton(
+          key: const ValueKey('music-playback-rate-cancel'),
+          onPressed: () => Navigator.of(context).pop(),
+          child: Text(l10n.actionCancel),
+        ),
+        TextButton(
+          key: const ValueKey('music-playback-rate-confirm'),
           onPressed: _submit,
           child: Text(l10n.actionConfirm),
         ),

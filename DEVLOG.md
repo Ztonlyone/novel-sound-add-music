@@ -5,6 +5,59 @@
 
 ---
 
+## 2026-12-23（晚上）倍速播放（预设档位 / 自定义倍数，计划 §17，用户确认）
+
+### 结论 / 决策
+
+- 用户要求新增 **倍速播放** 功能并支持 **自定义倍数**。实现为全局播放设置（随 `state:playback_settings` 同箱持久化）与原生播放器 `setRate` 实时变速；入口位于「播放设置」面板模式芯片下方的「播放速度」区，提供 7 档预设与自定义输入弹窗。
+- **设置模型/持久化**：`MusicPlaybackSettings` 新增 `playbackRate`（默认 1.0×），常量 `kMusicPlaybackRateMin=0.5`、`kMusicPlaybackRateMax=3.0`、`kMusicPlaybackRateDefault=1.0`、`kMusicPlaybackRatePresets=[0.5, 0.75, 1, 1.25, 1.5, 2, 3]`；`normalizeMusicPlaybackRate` 对非有限/非正数回退 1.0，正数夹紧 0.5–3.0 并保留两位小数；`toMap`/`fromMap` 容错（旧配置缺字段默认 1.0×）；`copyWith` 总是规范化倍速；`MusicPlayer` 构造与 `updatePlaybackSettings` 也规范化，保证模型/播放器/界面一致。
+- **播放器实时应用/并发**：`updatePlaybackSettings` 检测倍速变化，当前播放器已创建时立即 `NativePlayer.setRate`（不重启、不 seek、不暂停），保存并刷新媒体会话；`_pushPlaybackRate` + `_rateEpoch` 丢弃过期回执，`_appliedRate` 跟踪当前播放器已确认生效的倍速。
+  - 实时下发失败：回滚设置到原倍速并 `notifyListeners`/`_syncForeground`，不打断播放；再次选择目标值可重试。
+  - 加载时下发失败：不阻断播放，媒体会话按实际默认 1.0× 展示（`_effectivePlaybackRate`），再次提交同值（点选同值芯片/自定义同值）或 `resume()` 自动重试。
+  - 播放器创建中（`!player.isCreated`）改倍速只更新设置，`create` 完成后 `_load` 按最新倍速下发，不误判失败回滚。
+  - `_load` 在 `create` 成功后、`play` 之前下发倍速（`create → setRate → setVolume → play`）；切歌/单曲循环/随机/删除当前曲/恢复队列后起播均重新应用保存倍速；暂停/恢复保持同一播放器倍速，暂停中改倍速立即下发。
+- **媒体会话/桌面**：`_syncForeground` 传 `speed: _effectivePlaybackRate`、`minimumRate: 0.5`、`maximumRate: 3.0`；倍速变化/重试/回滚均刷新媒体会话（Android `PlaybackState.speed`）。补齐 Linux MPRIS `onSetting` 处理 `Rate`/`Volume` 写入：规范化后下发、更新设置/持久化/刷新会话，失败抛错（此前只读注册缺失会报 `stale_owner`）。
+- **UI**：
+  - `lib/pages/music_playback_settings_sheet.dart` 新增「播放速度」区：标题行 icon `gauge` + `Expanded` 单行省略标题 + 右侧当前值（`music-playback-rate-value`，整体 `Semantics(container:true, excludeSemantics:true, label: 播放速度：{rate}×)` 避免重复朗读）；预设 ChoiceChip `music-playback-rate-{0.5,0.75,1,1.25,1.5,2,3}`（文本 `0.5×`…`3×`，复用 e-ink 反色高对比芯片）；`music-playback-rate-custom`「自定义…」在当前值不在预设中时选中；点选/自定义用 `retryRate: true` 允许失败后同值重试（真实播放器无脏状态时 no-op）。
+  - 新增 `_PlaybackRateDialog` StatefulWidget/State：控制器预填当前倍速并全选（输入即替换）、在 `State.dispose` 释放；`AlertDialog(scrollable: true)`；数字小数键盘；输入过滤 `^\d*\.?\d*$`（只允许数字与一个小数点，不截断多位数）；提交时去除末尾单独 `.` 后按 `^(\d+(\.\d{1,2})?|\.\d{1,2})$` 与 0.5–3.0 校验（接受 `.5`、`3.`、`1.50` 等），非法显示 `musicPlaybackRateInvalidRange` 并保留弹窗；`helperText` 常显范围提示、`helperMaxLines: 3`、`errorMaxLines: 4` 避免窄屏截断。
+  - 顺带修复音量行英文 320dp/2.0 字号溢出（`Expanded` + 单行省略，`_sectionTitle` 增加 `singleLine` 参数）。
+- **l10n**：三份 ARB + `lib/l10n/app_localizations.dart` 新增 7 个三语 key：`musicPlaybackRateTitle`、`musicPlaybackRateCurrent({rate})`、`musicPlaybackRateCustom`、`musicPlaybackRateDialogTitle`、`musicPlaybackRateLabel`、`musicPlaybackRateHint`、`musicPlaybackRateInvalidRange`；各 **210 message keys**，英文 `Playback speed`、`Custom playback speed`、`up to 2 decimal places`。
+- **审查修复（2 个独立只读代理：核心 + UI）**：
+  1. Linux MPRIS 可写 `Rate` 但未注册 `onSetting` → 补齐 Rate/Volume 处理与模拟 Linux 单测。
+  2. `setRate` 失败静默不同步/无法重试 → 实时回滚 + 同值/resume 重试 + 加载失败实际 1.0× + `_rateEpoch` + 创建中保护；补测试。
+  3. 直接构造的 `MusicPlaybackSettings` 绕过规范化 → `copyWith`/播放器构造/更新设置全路径规范化。
+  4. 英文 320dp/2.0 字号面板标题与音量行 RenderFlex 溢出（8.5px）→ `Expanded` + 省略；补英文窄屏测试。
+  5. 弹窗提示/错误截断、预填追加、`3.` 误判、键盘提交与语义重复 → helper 常显+多行、预填全选、末尾 `.` 规范化、语义合并、英文措辞；补边界与英文测试。
+
+### 完成
+
+1. 服务：`lib/services/music_playback_settings.dart`（倍速字段/常量/规范化/持久化）；`lib/services/music_player.dart`（实时/失败回滚/重试/创建竞态/媒体会话 speed/MPRIS onSetting）。
+2. UI：`lib/pages/music_playback_settings_sheet.dart`（播放速度区、自定义弹窗、无障碍合并、英文窄屏修复）。
+3. l10n：三份 ARB + `lib/l10n/app_localizations.dart`（+7 key，共 210）。
+4. 测试：`test/music_playback_settings_test.dart` 7→9；`test/music_player_test.dart` 43→51；`test/music_library_page_test.dart` 54→57；`_app`/`mountPage` 支持指定 locale；CI 仍 30 文件。
+5. 文档：`../后续功能详细计划-2026-12-22.md` §17 与状态表/交付；新 `../交接文档-2026-12-23-倍速播放.md`；`../新增功能记录.md`；`D:/flutter-install/verify/RUNBOOK.md` §23；契约 `D:/flutter-install/verify/playback-rate-contract.md`。
+
+### 验证结果
+
+- `flutter analyze --no-pub`：**No issues found**；改动 Dart format 0 changed；`git diff --check` 干净；全量 **30 文件 1064 项全过**（`music_playback_settings_test` 9、`music_player_test` 51、`music_library_page_test` 57）。
+- APK（`D:/flutter-install/apk/`）：
+  - 普通包 `novel-sound-music-debug-arm64-1.0.207-musicrate-20261223.apk`（109,384,187 B，sha1 `f804e33dd63ce1ee9c748178d378c29b6c1b1bb7`，`com.fqapp.fqapp` / 什锦铺）。
+  - 共存包 `novel-sound-music-coexist-debug-arm64-1.0.207-musicrate-20261223.apk`（109,384,187 B，sha1 `1e419651cc025acdd57e4fd5609e0f6469539c5a`，`com.fqapp.fqapp.mod` / 什锦铺·改，`FQAPP_COEXIST=true`）。
+- 模拟器 `music_verify2`（证据 `ly_rate_01..22_*`、`rate_mediasession_*.txt`）：
+  - 安装保留 13 曲/4 lrc/1 背景；设置面板显示 `播放速度：1×`、7 个预设与自定义；自定义弹窗预填 `1` 且全选（键入 `3.5` 直接替换），`3.5`/`1.234` 显示完整错误「请输入 0.5–3.0 之间的倍数（最多两位小数）」，`1.2` 生效显示 `播放速度：1.2×`。
+  - 播放 `large 60m` 媒体会话 `PLAYING speed=1.2`；打开面板点 `1.5×` 后 `speed=1.5`；暂停后 `PAUSED speed=1.5` 且重开面板 `播放速度：1.5×`、弹窗预填 `1.5`；暂停中自定义 `2.25×` 后媒体会话暂停/播放均 `speed=2.25`，继续播放约 6s 后暂停进度由 `02:52` 前进到 `03:34`。
+  - `force-stop` 冷启后设置面板仍 `播放速度：2.25×`，恢复播放 `large 60m` 媒体会话 `PLAYING speed=2.25, position=214720`（进度保持）；重置 `1×` 成功。
+  - 共存最终包 mod 启动首页正常、音乐空库、设置默认 `播放速度：1×`；标准包 13 曲/4 lrc/1 背景完好；标准最终 logcat 2,264 行 0 FATAL/ANR/E flutter/RenderFlex overflow/Unhandled、app.log 5,547 行 `[E]` 0；共存 mod logcat 2,144 行 0 命中。
+
+### 遗留 / 注意
+
+- 倍速范围 0.5–3.0×、最多两位小数；预设 `[0.5, 0.75, 1, 1.25, 1.5, 2, 3]`，1.75/2.5 等可自定义输入。
+- 使用原生播放器默认变速（改变音调，非保持音高）；模拟器 `-no-audio` 无法主观验证各档听感/音质，`setRate`/媒体会话 speed 由单测与模拟器验证；真机音质/耗电待验证。
+- 倍速随全局设置持久化，不按曲目单独记忆；冷启恢复上次倍速。
+- Linux MPRIS 写入已接入并有模拟单测，未在真实 Linux 桌面客户端实测；Android 媒体卡片仅展示倍速。
+
+---
+
 ## 2026-12-23（傍晚）定时关闭（播完当前曲后 / 自定义时长，计划 §16，用户确认）
 
 ### 结论 / 决策
