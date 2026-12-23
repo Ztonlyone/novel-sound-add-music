@@ -763,6 +763,21 @@ class _FakeLibrary implements MusicLibraryStore {
   @override
   Future<void> saveDesktopLyricsConfig(Map<String, dynamic> config) async {}
 
+  // 桌面歌词独立样式与黑胶唱片配置与歌词加载无关：保持最小桩。
+  @override
+  Map<String, dynamic>? desktopLyricsStyleConfig() => null;
+
+  @override
+  Future<void> saveDesktopLyricsStyleConfig(
+    Map<String, dynamic> config,
+  ) async {}
+
+  @override
+  Map<String, dynamic>? vinylDiscConfig() => null;
+
+  @override
+  Future<void> saveVinylDiscConfig(Map<String, dynamic> config) async {}
+
   @override
   Future<String?> saveBackgroundImage(
     List<int> bytes,

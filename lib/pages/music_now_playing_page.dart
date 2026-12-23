@@ -81,7 +81,7 @@ class MusicNowPlayingPage extends StatefulWidget {
 }
 
 class _MusicNowPlayingPageState extends State<MusicNowPlayingPage>
-    with WidgetsBindingObserver {
+    with WidgetsBindingObserver, SingleTickerProviderStateMixin {
   static const Color _einkInactiveTrackColor = Color(0xFFBDBDBD);
 
   late MusicPicker _picker;
@@ -89,6 +89,12 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage>
   late MusicAppearanceStore _appearance;
   late MusicSpectrum _spectrum;
   bool _ownsAppearance = false;
+
+  /// 黑胶唱片匀速旋转（约 18 秒/圈）；仅播放中且非减少动效时运行。
+  late final AnimationController _discController;
+
+  /// 当前是否显示唱片视图（需同时开启 [MusicAppearanceStore.vinylDisc]）。
+  bool _showDisc = false;
 
   /// 当前曲目封面取色（cover 配色）；空表示无封面/失败，回退霓虹。
   String _coverPath = '';
@@ -116,14 +122,25 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _discController = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 18),
+    );
     _picker = widget.picker ?? MusicPicker.forPlatform();
     _imagePicker = widget.imagePicker ?? MusicImagePicker.forPlatform();
     _spectrum = widget.spectrum ?? MusicSpectrum.instance;
     _attachAppearance();
+    _showDisc = _appearance.vinylDisc.value;
     widget.player.addListener(_onPlayerChanged);
     widget.lyricsStore.changes.addListener(_onLyricsStoreChanged);
     _syncSpectrumCover();
     unawaited(_loadLyrics());
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncDiscAnimation();
   }
 
   @override
@@ -156,6 +173,7 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage>
       _detachAppearance();
       if (_ownsAppearance) _appearance.dispose();
       _attachAppearance();
+      _showDisc = _appearance.vinylDisc.value;
     }
     if (!identical(oldWidget.player, widget.player) ||
         !identical(oldWidget.store, widget.store) ||
@@ -163,6 +181,7 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage>
         widget.player.current?.id != _loadedTrackId) {
       unawaited(_loadLyrics());
     }
+    _syncDiscAnimation();
   }
 
   @override
@@ -176,6 +195,7 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage>
     widget.lyricsStore.changes.removeListener(_onLyricsStoreChanged);
     _detachAppearance();
     if (_ownsAppearance) _appearance.dispose();
+    _discController.dispose();
     _scrollController.dispose();
     super.dispose();
   }
@@ -274,6 +294,7 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage>
     _appearance.background.addListener(_onAppearanceChanged);
     _appearance.playbackStyle.addListener(_onAppearanceChanged);
     _appearance.spectrumStyle.addListener(_onAppearanceChanged);
+    _appearance.vinylDisc.addListener(_onVinylDiscChanged);
   }
 
   void _detachAppearance() {
@@ -281,10 +302,42 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage>
     _appearance.background.removeListener(_onAppearanceChanged);
     _appearance.playbackStyle.removeListener(_onAppearanceChanged);
     _appearance.spectrumStyle.removeListener(_onAppearanceChanged);
+    _appearance.vinylDisc.removeListener(_onVinylDiscChanged);
   }
 
   void _onAppearanceChanged() {
     if (mounted) setState(() {});
+  }
+
+  /// 设置开关变化：开启时切到唱片视图，关闭时强制回歌词视图。
+  void _onVinylDiscChanged() {
+    if (!mounted) return;
+    setState(() => _showDisc = _appearance.vinylDisc.value);
+    _syncDiscAnimation();
+  }
+
+  /// 按当前视图/曲目/播放状态/减少动效同步唱片旋转。
+  ///
+  /// 播放中且可见时匀速循环（18s/圈）；否则停止并保留当前角度。
+  void _syncDiscAnimation() {
+    if (!mounted) return;
+    final shouldSpin =
+        _appearance.vinylDisc.value &&
+        _showDisc &&
+        widget.player.current != null &&
+        widget.player.playing &&
+        !_reduceMotion(context);
+    if (shouldSpin) {
+      if (!_discController.isAnimating) _discController.repeat();
+    } else if (_discController.isAnimating) {
+      _discController.stop();
+    }
+  }
+
+  void _toggleDisplayMode() {
+    if (!_appearance.vinylDisc.value || widget.player.current == null) return;
+    setState(() => _showDisc = !_showDisc);
+    _syncDiscAnimation();
   }
 
   /// 按当前曲目封面路径重新提取配色；路径不变直接跳过，过期结果丢弃。
@@ -371,6 +424,7 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage>
   void _onPlayerChanged() {
     if (!mounted) return;
     _syncSpectrumCover();
+    _syncDiscAnimation();
     final player = widget.player;
     final currentId = player.current?.id;
     if (currentId != _loadedTrackId) {
@@ -657,7 +711,10 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage>
       showDragHandle: false,
       backgroundColor: Colors.transparent,
       elevation: 0,
-      builder: (_) => MusicPlaybackSettingsSheet(player: widget.player),
+      builder: (_) => MusicPlaybackSettingsSheet(
+        player: widget.player,
+        appearance: _appearance,
+      ),
     );
   }
 
@@ -1409,6 +1466,143 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage>
   }
 
   // ---------------------------------------------------------------------------
+  // 黑胶唱片视图
+  // ---------------------------------------------------------------------------
+
+  /// 居中自绘黑胶唱片 + 中心圆形专辑封面（随控制器匀速旋转）。
+  ///
+  /// 封面缺失/读取失败/空路径回退图标；e-ink 下使用黑白高对比绘制且无阴影。
+  Widget _buildDiscView(HomePalette palette, AppLocalizations l10n) {
+    final eink = palette.eink;
+    final coverPath = widget.player.current?.coverPath ?? '';
+    return ExcludeSemantics(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final maxWidth = constraints.maxWidth.isFinite
+              ? constraints.maxWidth
+              : 320.0;
+          final maxHeight = constraints.maxHeight.isFinite
+              ? constraints.maxHeight
+              : 320.0;
+          final available = math.max(
+            0.0,
+            math.min(maxWidth - 24, maxHeight - 16),
+          );
+          final discSize = math.min(available * 0.92, 320.0);
+          final coverSize = discSize * 0.40;
+          final fallback = Center(
+            child: Icon(
+              LucideIcons.disc,
+              size: math.max(16.0, coverSize * 0.42),
+              color: eink ? Colors.black : Colors.white70,
+            ),
+          );
+          // 墨水屏保持黑白高对比：不显示彩色专辑封面，中心回退为唱片占位图标。
+          final Widget coverChild = eink || coverPath.isEmpty
+              ? fallback
+              : Image.file(
+                  File(coverPath),
+                  fit: BoxFit.cover,
+                  cacheWidth: 384,
+                  gaplessPlayback: true,
+                  excludeFromSemantics: true,
+                  errorBuilder: (_, _, _) => fallback,
+                );
+          final cover = Container(
+            key: const ValueKey('music-now-playing-disc-cover'),
+            width: coverSize,
+            height: coverSize,
+            decoration: BoxDecoration(
+              color: eink ? Colors.white : const Color(0xFF232838),
+              shape: BoxShape.circle,
+              border: Border.all(
+                color: eink
+                    ? Colors.black
+                    : Colors.white.withValues(alpha: 0.38),
+                width: eink ? 2.0 : 1.0,
+              ),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: coverChild,
+          );
+          return Center(
+            child: SizedBox(
+              key: const ValueKey('music-now-playing-disc'),
+              width: discSize,
+              height: discSize,
+              // 阴影固定在静态外层，不随唱片旋转而改变光照方向。
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  boxShadow: eink
+                      ? const <BoxShadow>[]
+                      : <BoxShadow>[
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.32),
+                            blurRadius: discSize * 0.045,
+                            offset: Offset(0, discSize * 0.018),
+                          ),
+                        ],
+                ),
+                child: RotationTransition(
+                  key: const ValueKey('music-now-playing-disc-rotor'),
+                  turns: _discController,
+                  child: CustomPaint(
+                    painter: _VinylDiscPainter(eink: eink),
+                    child: Center(child: cover),
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  /// 显示区域（顶栏与底部控制之间）：唱片/歌词双视图与切换手势。
+  ///
+  /// 开启黑胶唱片设置且当前有曲目时可切换：唱片视图点击唱片或空白区域进
+  /// 入歌词；歌词视图点击空白区域返回唱片；内部按钮/歌词行点击优先命中，
+  /// 不触发切换。未开启或空态时不暴露切换语义。
+  Widget _buildDisplaySurface({
+    required HomePalette palette,
+    required AppLocalizations l10n,
+    required MusicLyricsStyle style,
+    required MusicPlaybackStyle playbackStyle,
+    required bool eink,
+    required bool vinylEnabled,
+    required bool showDisc,
+  }) {
+    final toggleable = vinylEnabled && widget.player.current != null;
+    final classicCoverVisible =
+        !showDisc && !eink && playbackStyle == MusicPlaybackStyle.classic;
+    final content = Column(
+      children: [
+        if (classicCoverVisible) _buildClassicCover(),
+        Expanded(
+          child: showDisc
+              ? _buildDiscView(palette, l10n)
+              : _buildLyricsArea(palette, l10n, style),
+        ),
+      ],
+    );
+    final Widget surface = GestureDetector(
+      key: const ValueKey('music-now-playing-surface'),
+      behavior: HitTestBehavior.opaque,
+      onTap: toggleable ? _toggleDisplayMode : null,
+      child: content,
+    );
+    if (!toggleable) return surface;
+    return Semantics(
+      container: true,
+      button: true,
+      label: showDisc ? l10n.musicVinylShowLyrics : l10n.musicVinylShowRecord,
+      child: surface,
+    );
+  }
+
+  // ---------------------------------------------------------------------------
   // 底部播放控制
   // ---------------------------------------------------------------------------
 
@@ -1522,15 +1716,27 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage>
             ),
           ),
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                _formatNowPlayingMs(position.inMilliseconds),
-                style: TextStyle(fontSize: 11.5, color: muted),
+              Expanded(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    _formatNowPlayingMs(position.inMilliseconds),
+                    style: TextStyle(fontSize: 11.5, color: muted),
+                  ),
+                ),
               ),
-              Text(
-                _formatNowPlayingMs(totalMs),
-                style: TextStyle(fontSize: 11.5, color: muted),
+              const SizedBox(width: 8),
+              Expanded(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerRight,
+                  child: Text(
+                    _formatNowPlayingMs(totalMs),
+                    style: TextStyle(fontSize: 11.5, color: muted),
+                  ),
+                ),
               ),
             ],
           ),
@@ -1720,10 +1926,20 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage>
                     child: Column(
                       children: [
                         _buildTopBar(palette, l10n, eink),
-                        if (!eink &&
-                            playbackStyle == MusicPlaybackStyle.classic)
-                          _buildClassicCover(),
-                        Expanded(child: _buildLyricsArea(palette, l10n, style)),
+                        Expanded(
+                          child: _buildDisplaySurface(
+                            palette: palette,
+                            l10n: l10n,
+                            style: style,
+                            playbackStyle: playbackStyle,
+                            eink: eink,
+                            vinylEnabled: _appearance.vinylDisc.value,
+                            showDisc:
+                                _showDisc &&
+                                _appearance.vinylDisc.value &&
+                                widget.player.current != null,
+                          ),
+                        ),
                         ConstrainedBox(
                           constraints: BoxConstraints(
                             maxHeight: maxBottomHeight,
@@ -2984,6 +3200,61 @@ class _BackgroundSheetState extends State<_BackgroundSheet> {
                                       ],
                                     ),
                                   ),
+                                  const SizedBox(height: 12),
+                                  Divider(
+                                    height: 0.8,
+                                    thickness: 0.8,
+                                    color: palette.line,
+                                  ),
+                                  const SizedBox(height: 8),
+                                  ValueListenableBuilder<bool>(
+                                    valueListenable:
+                                        widget.appearance.vinylDisc,
+                                    builder: (context, vinylEnabled, _) =>
+                                        SwitchListTile(
+                                          key: const ValueKey(
+                                            'music-vinyl-disc-toggle',
+                                          ),
+                                          contentPadding: EdgeInsets.zero,
+                                          value: vinylEnabled,
+                                          // 与播放设置开关一致：墨水屏开=黑轨
+                                          // 白滑块，关=白轨黑描边黑滑块。
+                                          activeThumbColor: palette.onAccent,
+                                          activeTrackColor: palette.accentFill,
+                                          inactiveThumbColor: palette.eink
+                                              ? palette.ink
+                                              : palette.surface,
+                                          inactiveTrackColor: palette.eink
+                                              ? palette.surface
+                                              : palette.line,
+                                          trackOutlineColor:
+                                              WidgetStatePropertyAll<Color>(
+                                                palette.line,
+                                              ),
+                                          onChanged: _busy
+                                              ? null
+                                              : (value) => unawaited(
+                                                  widget.appearance
+                                                      .setVinylDisc(value),
+                                                ),
+                                          title: Text(
+                                            l10n.musicVinylDiscTitle,
+                                            style: TextStyle(
+                                              fontSize: 14,
+                                              fontWeight: FontWeight.w600,
+                                              color: palette.ink,
+                                            ),
+                                          ),
+                                          subtitle: Text(
+                                            l10n.musicVinylDiscHint,
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              height: 1.3,
+                                              color: palette.muted,
+                                            ),
+                                          ),
+                                        ),
+                                  ),
                                 ],
                               ),
                             ),
@@ -3000,4 +3271,89 @@ class _BackgroundSheetState extends State<_BackgroundSheet> {
       ),
     );
   }
+}
+
+/// 自绘黑胶唱片：深色盘体、同心纹路、高光与浅阴影；e-ink 下为黑白高对比。
+class _VinylDiscPainter extends CustomPainter {
+  const _VinylDiscPainter({required this.eink});
+
+  final bool eink;
+
+  static const Color _bodyColor = Color(0xFF14151A);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+    final radius = math.min(size.width, size.height) / 2;
+    if (radius <= 0) return;
+
+    // 盘体与外沿描边。
+    canvas.drawCircle(
+      center,
+      radius * 0.94,
+      Paint()..color = eink ? Colors.black : _bodyColor,
+    );
+    final rimPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = math.max(1.0, radius * 0.02)
+      ..color = eink ? Colors.white : Colors.white.withValues(alpha: 0.16);
+    canvas.drawCircle(center, radius * 0.92, rimPaint);
+
+    // 同心纹路（0.86R → 0.50R）。
+    const grooveCount = 8;
+    for (var i = 0; i < grooveCount; i++) {
+      final t = i / (grooveCount - 1);
+      final grooveRadius = radius * (0.86 - t * 0.36);
+      final groovePaint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = math.max(0.8, radius * (i.isEven ? 0.016 : 0.01))
+        ..color = eink
+            ? (i.isEven ? Colors.white : Colors.white.withValues(alpha: 0.65))
+            : Colors.white.withValues(alpha: i.isEven ? 0.14 : 0.06);
+      canvas.drawCircle(center, grooveRadius, groovePaint);
+    }
+
+    // 高光弧与对侧短高光（随唱片旋转可见）。
+    canvas.drawArc(
+      Rect.fromCircle(center: center, radius: radius * 0.72),
+      -math.pi * 0.78,
+      math.pi * 0.36,
+      false,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeCap = StrokeCap.round
+        ..strokeWidth = radius * 0.11
+        ..color = eink ? Colors.white : Colors.white.withValues(alpha: 0.15),
+    );
+    canvas.drawArc(
+      Rect.fromCircle(center: center, radius: radius * 0.62),
+      math.pi * 0.2,
+      math.pi * 0.28,
+      false,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeCap = StrokeCap.round
+        ..strokeWidth = radius * 0.05
+        ..color = eink ? Colors.white : Colors.white.withValues(alpha: 0.10),
+    );
+
+    // 中心唱片标签环（衬托封面）。
+    canvas.drawCircle(
+      center,
+      radius * 0.46,
+      Paint()..color = eink ? Colors.white : const Color(0xFF2B2D36),
+    );
+    canvas.drawCircle(
+      center,
+      radius * 0.46,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = math.max(1.0, radius * 0.022)
+        ..color = eink ? Colors.black : Colors.white.withValues(alpha: 0.2),
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _VinylDiscPainter oldDelegate) =>
+      oldDelegate.eink != eink;
 }

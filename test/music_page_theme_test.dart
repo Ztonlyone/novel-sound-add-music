@@ -104,7 +104,7 @@ void main() {
     final appBar = tester.widget<AppBar>(find.byType(AppBar).first);
     expect(appBar.backgroundColor, palette.canvas);
     expect(find.byKey(const ValueKey('music-import')), findsOneWidget);
-    expect(find.byType(ListView), findsOneWidget);
+    expect(find.byType(CustomScrollView), findsOneWidget);
 
     for (final spec in _trackSpecs) {
       final row = find.byKey(ValueKey('music-track-${spec.id}'));
@@ -264,6 +264,7 @@ void main() {
         expect(appBar.backgroundColor, palette.canvas);
         expect(find.byKey(const ValueKey('music-import')), findsOneWidget);
         expect(find.byType(ListView), findsNothing);
+        expect(find.byType(CustomScrollView), findsNothing);
 
         final noticeIcon = find.byIcon(LucideIcons.audio_lines);
         expect(noticeIcon, findsOneWidget);

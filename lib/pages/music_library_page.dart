@@ -18,6 +18,7 @@ import '../services/music_lyrics_store.dart';
 import '../services/music_picker.dart';
 import '../services/music_playback_settings.dart';
 import '../services/music_player.dart';
+import '../services/music_search_sort.dart';
 import '../services/music_spectrum.dart';
 import '../services/music_spectrum_style.dart';
 import '../services/shell_dock_state.dart';
@@ -28,6 +29,9 @@ import 'music_equalizer_sheet.dart';
 import 'music_now_playing_page.dart';
 import 'music_playback_settings_sheet.dart';
 import 'music_playlist_page.dart';
+
+const double _librarySearchBarHeight = 54;
+const double _librarySearchCountHeight = 26;
 
 class MusicLibraryPage extends StatefulWidget {
   const MusicLibraryPage({
@@ -94,6 +98,12 @@ class _MusicLibraryPageState extends State<MusicLibraryPage>
   List<MusicPlaylist> _playlists = const <MusicPlaylist>[];
   Set<String> _favoriteIds = const <String>{};
   String _section = _songsSection;
+  late final TextEditingController _searchController;
+
+  /// 搜索栏子树槽位 key：键盘显隐/布局重建时保留 TextField 焦点与输入法状态。
+  final GlobalKey _searchBarSlotKey = GlobalKey();
+  String _query = '';
+  List<MusicTrack>? _visibleTracksCache;
   bool _loading = true;
   bool _importing = false;
   MusicImportProgress _copyProgress = const MusicImportProgress();
@@ -112,6 +122,7 @@ class _MusicLibraryPageState extends State<MusicLibraryPage>
     _store = widget.store ?? MusicLibraryStore.instance;
     _player = widget.player ?? MusicPlayer.instance;
     _picker = widget.picker ?? MusicPicker.forPlatform();
+    _searchController = TextEditingController();
     final useShared =
         widget.lyricsStore == null &&
         widget.appearance == null &&
@@ -167,6 +178,7 @@ class _MusicLibraryPageState extends State<MusicLibraryPage>
     _cancelProgressSubscription();
     _store.changes.removeListener(_reload);
     _player.removeListener(_onPlayerChanged);
+    _searchController.dispose();
     if (_ownsDesktopLyrics) _desktopLyrics.dispose();
     if (_ownsLyricsStore) _lyricsStore.dispose();
     if (_ownsAppearance) _appearance.dispose();
@@ -266,6 +278,7 @@ class _MusicLibraryPageState extends State<MusicLibraryPage>
       ];
       setState(() {
         _tracks = tracks;
+        _visibleTracksCache = null;
         _recentTracks = recentTracks;
         _hasRecentRecord = recentIds.isNotEmpty;
         _playlists = playlists;
@@ -506,10 +519,40 @@ class _MusicLibraryPageState extends State<MusicLibraryPage>
     }
   }
 
+  /// 搜索是否有效（按规范化后的查询判断，纯空白/标点视为无搜索）。
+  bool get _hasActiveSearch => normalizeMusicSearchText(_query).isNotEmpty;
+
+  /// 当前可见歌曲：有有效查询时按 `filterMusicTracks` 过滤，保留曲库顺序。
+  /// 缓存按 `_tracks`/`_query` 变化失效，避免播放进度刷新时重复过滤。
+  List<MusicTrack> get _visibleTracks =>
+      _visibleTracksCache ??= filterMusicTracks(_tracks, _query);
+
+  void _clearSearch() {
+    if (_query.isEmpty && _searchController.text.isEmpty) return;
+    _searchController.clear();
+    setState(() {
+      _query = '';
+      _visibleTracksCache = null;
+    });
+  }
+
+  void _onSearchChanged(String value) {
+    final composing = _searchController.value.composing;
+    // 中文输入法组词中不立即过滤，待上屏/取消组词后的 onChanged 再更新。
+    if (composing.isValid && !composing.isCollapsed) return;
+    if (value == _query) return;
+    setState(() {
+      _query = value;
+      _visibleTracksCache = null;
+    });
+  }
+
   Future<void> _play(MusicTrack track) async {
-    final index = _tracks.indexWhere((item) => item.id == track.id);
+    // 以当前可见（可能已过滤）列表作为播放队列，索引按可见列表定位。
+    final visible = _visibleTracks;
+    final index = visible.indexWhere((item) => item.id == track.id);
     if (index < 0) return;
-    await _player.playQueue(_tracks, index);
+    await _player.playQueue(visible, index);
   }
 
   Future<void> _playRecent(List<MusicTrack> recent, int index) async {
@@ -690,6 +733,8 @@ class _MusicLibraryPageState extends State<MusicLibraryPage>
   }
 
   Future<void> _openNowPlaying() {
+    // 打开全屏播放前收起搜索焦点，避免返回时键盘自动弹出遮挡迷你播放条。
+    FocusManager.instance.primaryFocus?.unfocus();
     return Navigator.of(context).push(
       PageRouteBuilder<void>(
         transitionDuration: const Duration(milliseconds: 240),
@@ -727,6 +772,7 @@ class _MusicLibraryPageState extends State<MusicLibraryPage>
   }
 
   Future<void> _openEqualizer() {
+    FocusManager.instance.primaryFocus?.unfocus();
     return showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -744,6 +790,7 @@ class _MusicLibraryPageState extends State<MusicLibraryPage>
   }
 
   Future<void> _openPlaybackSettings() {
+    FocusManager.instance.primaryFocus?.unfocus();
     return showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -751,7 +798,8 @@ class _MusicLibraryPageState extends State<MusicLibraryPage>
       showDragHandle: false,
       backgroundColor: Colors.transparent,
       elevation: 0,
-      builder: (_) => MusicPlaybackSettingsSheet(player: _player),
+      builder: (_) =>
+          MusicPlaybackSettingsSheet(player: _player, appearance: _appearance),
     );
   }
 
@@ -768,6 +816,10 @@ class _MusicLibraryPageState extends State<MusicLibraryPage>
     // 因此在包 removePadding 之前先取真实系统安全区（如手势条高度）；
     // 同时兜底读取 FlutterView 原始 viewPadding，避免祖先 MediaQuery 被消费后为 0。
     final dockHiddenInset = embedded ? _systemBottomInsetOf(context) : 0.0;
+    // 软键盘弹出时隐藏固定分段栏、迷你播放条与 dock 预留，把高度让给
+    // 搜索栏与结果列表；否则矮屏（如 320×360 大字号）会挤出/溢出。
+    // 兜底读取 FlutterView 原始 viewInsets，避免壳层 MediaQuery 被消费后为 0。
+    final keyboardOpen = _keyboardVisibleOf(context);
     return Scaffold(
       backgroundColor: palette.canvas,
       appBar: AppBar(
@@ -813,40 +865,54 @@ class _MusicLibraryPageState extends State<MusicLibraryPage>
         removeBottom: embedded,
         child: Column(
           children: [
-            if (_importing) LinearProgressIndicator(value: _progressFraction),
-            MediaQuery.withClampedTextScaling(
-              maxScaleFactor: 2.0,
-              child: _buildSectionBar(palette, l10n),
-            ),
+            // 始终保留固定槽位（隐藏时用零尺寸占位），键盘显隐只隐藏固定栏
+            // 而不移动 Expanded 子节点索引，避免搜索框被重建丢失焦点/键盘。
+            _importing
+                ? LinearProgressIndicator(value: _progressFraction)
+                : const SizedBox.shrink(),
+            keyboardOpen
+                ? const SizedBox.shrink()
+                : MediaQuery.withClampedTextScaling(
+                    maxScaleFactor: 2.0,
+                    child: _buildSectionBar(palette, l10n),
+                  ),
             Expanded(child: _buildBody(palette, l10n)),
-            if (_player.current != null)
-              MediaQuery.withClampedTextScaling(
-                maxScaleFactor: 1.5,
-                child: _MusicPlayerBar(
-                  player: _player,
-                  palette: palette,
-                  spectrum: _spectrum,
-                  spectrumStyle: _appearance.spectrumStyle,
-                  coverColors: _coverColors,
-                  onOpenNowPlaying: _openNowPlaying,
-                ),
-              ),
+            _player.current != null
+                ? (keyboardOpen
+                      ? const SizedBox.shrink()
+                      : MediaQuery.withClampedTextScaling(
+                          maxScaleFactor: 1.5,
+                          child: _MusicPlayerBar(
+                            player: _player,
+                            palette: palette,
+                            spectrum: _spectrum,
+                            spectrumStyle: _appearance.spectrumStyle,
+                            coverColors: _coverColors,
+                            onOpenNowPlaying: _openNowPlaying,
+                          ),
+                        ))
+                : const SizedBox.shrink(),
             if (embedded)
-              ValueListenableBuilder<bool>(
-                valueListenable: _dockHidden,
-                builder: (context, hidden, _) {
-                  final reduceMotion =
-                      palette.eink || MediaQuery.disableAnimationsOf(context);
-                  return AnimatedContainer(
-                    key: const ValueKey('music-dock-clearance'),
-                    duration: reduceMotion
-                        ? Duration.zero
-                        : const Duration(milliseconds: 220),
-                    curve: Curves.easeOutCubic,
-                    height: hidden ? dockHiddenInset : dockFootprint + 8.0,
-                  );
-                },
-              ),
+              keyboardOpen
+                  ? const SizedBox.shrink()
+                  : ValueListenableBuilder<bool>(
+                      valueListenable: _dockHidden,
+                      builder: (context, hidden, _) {
+                        final reduceMotion =
+                            palette.eink ||
+                            MediaQuery.disableAnimationsOf(context);
+                        return AnimatedContainer(
+                          key: const ValueKey('music-dock-clearance'),
+                          duration: reduceMotion
+                              ? Duration.zero
+                              : const Duration(milliseconds: 220),
+                          curve: Curves.easeOutCubic,
+                          // 胶囊自带 8dp 底部外边距：clearance 只保留 dock 占用高度，
+                          // 避免嵌入模式下与 dock 间隙叠加成 16dp。
+                          height: hidden ? dockHiddenInset : dockFootprint,
+                        );
+                      },
+                    ),
           ],
         ),
       ),
@@ -1197,121 +1263,293 @@ class _MusicLibraryPageState extends State<MusicLibraryPage>
         palette: palette,
       );
     }
-    final currentId = _player.current?.id;
-    return ListView.separated(
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      itemCount: _tracks.length,
-      separatorBuilder: (_, _) => Divider(
-        height: 0.8,
-        thickness: 0.8,
-        indent: 16,
-        endIndent: 16,
-        color: palette.line,
+    return _buildSongs(palette, l10n);
+  }
+
+  Widget _buildSongs(HomePalette palette, AppLocalizations l10n) {
+    // 无结果空态预留底部系统安全区（嵌入式时由 dock clearance 承担）。
+    final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
+    final visible = _visibleTracks;
+    final active = _hasActiveSearch;
+    // 始终使用同一棵 CustomScrollView + SliverToBoxAdapter 头部，避免搜索栏/
+    // 计数出现或键盘抬起时切换树结构/头部类型，导致 TextField 被重建而丢失
+    // 焦点与输入法组词；极短屏下头部与列表一起滚动，确保结果区可用。
+    return CustomScrollView(
+      slivers: [
+        SliverToBoxAdapter(
+          child: ColoredBox(
+            color: palette.canvas,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _buildSearchBar(palette, l10n),
+                if (active) _buildSearchCount(visible.length, palette, l10n),
+              ],
+            ),
+          ),
+        ),
+        if (visible.isEmpty)
+          SliverFillRemaining(
+            hasScrollBody: false,
+            child: _buildNoSearchResults(palette, l10n, bottomInset),
+          )
+        else
+          SliverPadding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            sliver: SliverList.separated(
+              itemCount: visible.length,
+              itemBuilder: (context, index) =>
+                  _buildTrackTile(visible, index, palette, l10n),
+              separatorBuilder: (_, _) => _buildTrackDivider(palette),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildSearchCount(
+    int count,
+    HomePalette palette,
+    AppLocalizations l10n,
+  ) {
+    return SizedBox(
+      height: _librarySearchCountHeight,
+      child: MediaQuery.withClampedTextScaling(
+        maxScaleFactor: 1.5,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: Text(
+              l10n.musicPlaylistSearchCount(count),
+              key: const ValueKey('music-library-search-count'),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 12, height: 1.1, color: palette.muted),
+            ),
+          ),
+        ),
       ),
-      itemBuilder: (context, index) {
-        final track = _tracks[index];
-        final active = track.id == currentId;
-        final isFavorite = _favoriteIds.contains(track.id);
-        return Semantics(
-          selected: active,
-          button: true,
-          // 不设 label：子树的 Text 已提供标题/副标题/时长，重复设置会让
-          // TalkBack 把标题念两遍。
-          child: InkWell(
-            key: ValueKey('music-track-${track.id}'),
-            onTap: () => _play(track),
-            onLongPress: () => _openAddToPlaylist(track),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 10, 8, 10),
-              child: Row(
-                children: [
-                  _TrackLeading(
-                    coverPath: track.coverPath,
-                    active: active,
-                    playing: _player.playing,
-                    palette: palette,
-                  ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          track.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 15,
-                            height: 1.3,
-                            fontWeight: active
-                                ? FontWeight.w600
-                                : FontWeight.w400,
-                            color: active ? palette.accentFill : palette.ink,
-                          ),
-                        ),
-                        if (track.subtitle.isNotEmpty)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 2),
-                            child: Text(
-                              track.subtitle,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                color: palette.muted,
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                  if (track.durationMs > 0)
-                    MediaQuery.withClampedTextScaling(
-                      maxScaleFactor: 1.5,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        child: Text(
-                          _formatMs(track.durationMs),
-                          maxLines: 1,
-                          softWrap: false,
-                          style: TextStyle(fontSize: 12, color: palette.muted),
+    );
+  }
+
+  Widget _buildSearchBar(HomePalette palette, AppLocalizations l10n) {
+    final border = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(12),
+      borderSide: BorderSide(color: palette.line, width: 0.8),
+    );
+    return KeyedSubtree(
+      key: _searchBarSlotKey,
+      child: SizedBox(
+        height: _librarySearchBarHeight,
+        child: MediaQuery.withClampedTextScaling(
+          maxScaleFactor: 1.5,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 4, 12, 2),
+            child: TextField(
+              key: const ValueKey('music-library-search-field'),
+              controller: _searchController,
+              textInputAction: TextInputAction.search,
+              onChanged: _onSearchChanged,
+              style: TextStyle(fontSize: 14, color: palette.ink),
+              decoration: InputDecoration(
+                isDense: true,
+                hintText: l10n.musicPlaylistSearchHint,
+                hintStyle: TextStyle(fontSize: 13.5, color: palette.muted),
+                prefixIcon: Icon(
+                  LucideIcons.search,
+                  size: 18,
+                  color: palette.muted,
+                ),
+                prefixIconConstraints: const BoxConstraints(
+                  minWidth: 38,
+                  minHeight: 38,
+                ),
+                suffixIcon: !_hasActiveSearch
+                    ? null
+                    : IconButton(
+                        key: const ValueKey('music-library-search-clear'),
+                        tooltip: l10n.musicPlaylistSearchClear,
+                        onPressed: _clearSearch,
+                        icon: Icon(
+                          LucideIcons.x,
+                          size: 18,
+                          color: palette.muted,
                         ),
                       ),
-                    ),
-                  IconButton(
-                    key: ValueKey('music-favorite-${track.id}'),
-                    tooltip: isFavorite
-                        ? l10n.musicLibraryFavoriteOff
-                        : l10n.musicLibraryFavoriteOn,
-                    onPressed: () => _toggleFavorite(track),
-                    visualDensity: VisualDensity.compact,
-                    constraints: const BoxConstraints.tightFor(
-                      width: 40,
-                      height: 40,
-                    ),
-                    padding: EdgeInsets.zero,
-                    icon: Icon(
-                      isFavorite ? Icons.favorite : Icons.favorite_border,
-                      size: 20,
-                      color: isFavorite ? palette.accentFill : palette.muted,
-                    ),
-                  ),
-                  IconButton(
-                    key: ValueKey('music-delete-${track.id}'),
-                    tooltip: l10n.actionDelete,
-                    onPressed: () => _delete(track),
-                    icon: Icon(
-                      LucideIcons.trash,
-                      size: 18,
-                      color: palette.muted,
-                    ),
-                  ),
-                ],
+                filled: true,
+                fillColor: palette.surface,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 4,
+                  vertical: 7,
+                ),
+                border: border,
+                enabledBorder: border,
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide(color: palette.accentFill, width: 1.2),
+                ),
               ),
             ),
           ),
-        );
-      },
+        ),
+      ),
+    );
+  }
+
+  Widget _buildNoSearchResults(
+    HomePalette palette,
+    AppLocalizations l10n,
+    double bottomInset,
+  ) {
+    return Center(
+      child: SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(32, 24, 32, 24 + bottomInset),
+        child: _buildNoSearchResultsContent(palette, l10n),
+      ),
+    );
+  }
+
+  Widget _buildNoSearchResultsContent(
+    HomePalette palette,
+    AppLocalizations l10n,
+  ) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(LucideIcons.search, size: 40, color: palette.muted),
+        const SizedBox(height: 14),
+        Text(
+          l10n.musicPlaylistSearchEmpty,
+          key: const ValueKey('music-library-search-empty'),
+          textAlign: TextAlign.center,
+          style: TextStyle(fontSize: 14, height: 1.5, color: palette.muted),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          l10n.musicPlaylistSearchEmptyHint,
+          textAlign: TextAlign.center,
+          style: TextStyle(fontSize: 12.5, height: 1.4, color: palette.muted),
+        ),
+        const SizedBox(height: 14),
+        OutlinedButton(
+          key: const ValueKey('music-library-search-empty-clear'),
+          onPressed: _clearSearch,
+          child: Text(l10n.musicPlaylistSearchClear),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildTrackDivider(HomePalette palette) => Divider(
+    height: 0.8,
+    thickness: 0.8,
+    indent: 16,
+    endIndent: 16,
+    color: palette.line,
+  );
+
+  Widget _buildTrackTile(
+    List<MusicTrack> visible,
+    int index,
+    HomePalette palette,
+    AppLocalizations l10n,
+  ) {
+    final track = visible[index];
+    final active = track.id == _player.current?.id;
+    final isFavorite = _favoriteIds.contains(track.id);
+    return Semantics(
+      selected: active,
+      button: true,
+      // 不设 label：子树的 Text 已提供标题/副标题/时长，重复设置会让
+      // TalkBack 把标题念两遍。
+      child: InkWell(
+        key: ValueKey('music-track-${track.id}'),
+        onTap: () => _play(track),
+        onLongPress: () => _openAddToPlaylist(track),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 8, 10),
+          child: Row(
+            children: [
+              _TrackLeading(
+                coverPath: track.coverPath,
+                active: active,
+                playing: _player.playing,
+                palette: palette,
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      track.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 15,
+                        height: 1.3,
+                        fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+                        color: active ? palette.accentFill : palette.ink,
+                      ),
+                    ),
+                    if (track.subtitle.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Text(
+                          track.subtitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: palette.muted,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              if (track.durationMs > 0)
+                MediaQuery.withClampedTextScaling(
+                  maxScaleFactor: 1.5,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: Text(
+                      _formatMs(track.durationMs),
+                      maxLines: 1,
+                      softWrap: false,
+                      style: TextStyle(fontSize: 12, color: palette.muted),
+                    ),
+                  ),
+                ),
+              IconButton(
+                key: ValueKey('music-favorite-${track.id}'),
+                tooltip: isFavorite
+                    ? l10n.musicLibraryFavoriteOff
+                    : l10n.musicLibraryFavoriteOn,
+                onPressed: () => _toggleFavorite(track),
+                visualDensity: VisualDensity.compact,
+                constraints: const BoxConstraints.tightFor(
+                  width: 40,
+                  height: 40,
+                ),
+                padding: EdgeInsets.zero,
+                icon: Icon(
+                  isFavorite ? Icons.favorite : Icons.favorite_border,
+                  size: 20,
+                  color: isFavorite ? palette.accentFill : palette.muted,
+                ),
+              ),
+              IconButton(
+                key: ValueKey('music-delete-${track.id}'),
+                tooltip: l10n.actionDelete,
+                onPressed: () => _delete(track),
+                icon: Icon(LucideIcons.trash, size: 18, color: palette.muted),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -1558,6 +1796,13 @@ class _MusicPlayerBar extends StatelessWidget {
     required this.onOpenNowPlaying,
   });
 
+  static const double _capsuleRadius = 28;
+  // 保留 Material 48dp 最小可点击热区。
+  static const BoxConstraints _transportConstraints = BoxConstraints.tightFor(
+    width: 48,
+    height: 48,
+  );
+
   final MusicPlayer player;
   final HomePalette palette;
   final MusicSpectrum spectrum;
@@ -1575,210 +1820,262 @@ class _MusicPlayerBar extends StatelessWidget {
     final progress = total <= 0
         ? 0.0
         : (player.position.inMilliseconds / total).clamp(0.0, 1.0);
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: palette.surface,
-        border: Border(top: BorderSide(color: palette.line, width: 0.8)),
-      ),
-      child: Stack(
-        children: [
-          Positioned.fill(
-            child: ClipRect(
-              child: RepaintBoundary(
-                child: ValueListenableBuilder<MusicSpectrumStyle>(
-                  valueListenable: spectrumStyle,
-                  builder: (context, style, _) {
-                    return ValueListenableBuilder<MusicSpectrumState>(
-                      valueListenable: spectrum.state,
-                      builder: (context, spectrumState, _) {
-                        if (palette.eink ||
-                            !spectrumState.active ||
-                            spectrumState.bars.isEmpty) {
-                          return const SizedBox.shrink();
-                        }
-                        return IgnorePointer(
-                          key: const ValueKey('music-player-spectrum'),
-                          child: CustomPaint(
-                            painter: SpectrumVisualizerPainter(
-                              form: style.form,
-                              bars: spectrumState.bars,
-                              colors: resolveSpectrumColors(
-                                style.colorMode,
-                                palette,
-                                coverColors: coverColors,
-                              ),
-                              opacity: 0.20,
-                            ),
-                            child: const SizedBox.expand(),
-                          ),
-                        );
-                      },
-                    );
-                  },
-                ),
-              ),
+    final radius = BorderRadius.circular(_capsuleRadius);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+      child: SafeArea(
+        top: false,
+        child: DecoratedBox(
+          key: const ValueKey('music-player-bar'),
+          decoration: BoxDecoration(
+            color: palette.surface,
+            borderRadius: radius,
+            border: Border.all(
+              color: palette.line,
+              width: palette.eink ? 1.2 : 0.8,
             ),
+            boxShadow: palette.eink
+                ? const <BoxShadow>[]
+                : <BoxShadow>[
+                    BoxShadow(
+                      color: Colors.black.withValues(
+                        alpha: palette.dark ? 0.36 : 0.10,
+                      ),
+                      blurRadius: 14,
+                      offset: const Offset(0, 4),
+                    ),
+                  ],
           ),
-          SafeArea(
-            top: false,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 10, 12, 10),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
+          child: ClipRRect(
+            borderRadius: radius,
+            child: Material(
+              type: MaterialType.transparency,
+              child: Stack(
                 children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Tooltip(
-                          message: l10n.musicNowPlayingOpen,
-                          child: Semantics(
-                            button: true,
-                            label: l10n.musicNowPlayingOpen,
-                            child: InkWell(
-                              key: const ValueKey('music-open-now-playing'),
-                              onTap: onOpenNowPlaying,
-                              borderRadius: BorderRadius.circular(8),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 2,
-                                  vertical: 4,
-                                ),
-                                child: Row(
-                                  children: [
-                                    if (track.coverPath.isNotEmpty) ...[
-                                      _CoverThumb(
-                                        coverPath: track.coverPath,
-                                        size: 40,
-                                        cacheWidth: 88,
-                                        fallback: Icon(
-                                          LucideIcons.audio_lines,
-                                          size: 18,
-                                          color: palette.muted,
-                                        ),
+                  Positioned.fill(
+                    child: ClipRect(
+                      child: RepaintBoundary(
+                        child: ValueListenableBuilder<MusicSpectrumStyle>(
+                          valueListenable: spectrumStyle,
+                          builder: (context, style, _) {
+                            return ValueListenableBuilder<MusicSpectrumState>(
+                              valueListenable: spectrum.state,
+                              builder: (context, spectrumState, _) {
+                                if (palette.eink ||
+                                    !spectrumState.active ||
+                                    spectrumState.bars.isEmpty) {
+                                  return const SizedBox.shrink();
+                                }
+                                return IgnorePointer(
+                                  key: const ValueKey('music-player-spectrum'),
+                                  child: CustomPaint(
+                                    painter: SpectrumVisualizerPainter(
+                                      form: style.form,
+                                      bars: spectrumState.bars,
+                                      colors: resolveSpectrumColors(
+                                        style.colorMode,
+                                        palette,
+                                        coverColors: coverColors,
                                       ),
-                                      const SizedBox(width: 12),
-                                    ],
-                                    Expanded(
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
+                                      opacity: 0.20,
+                                    ),
+                                    child: const SizedBox.expand(),
+                                  ),
+                                );
+                              },
+                            );
+                          },
+                        ),
+                      ),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 6, 8, 4),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Tooltip(
+                                message: l10n.musicNowPlayingOpen,
+                                child: Semantics(
+                                  button: true,
+                                  label: l10n.musicNowPlayingOpen,
+                                  child: InkWell(
+                                    key: const ValueKey(
+                                      'music-open-now-playing',
+                                    ),
+                                    onTap: onOpenNowPlaying,
+                                    borderRadius: BorderRadius.circular(20),
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 2,
+                                        vertical: 4,
+                                      ),
+                                      child: Row(
                                         children: [
-                                          Text(
-                                            track.title,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: TextStyle(
-                                              fontSize: 14.5,
-                                              fontWeight: FontWeight.w600,
-                                              color: palette.ink,
+                                          if (track.coverPath.isNotEmpty) ...[
+                                            _CoverThumb(
+                                              coverPath: track.coverPath,
+                                              size: 40,
+                                              cacheWidth: 88,
+                                              circular: true,
+                                              fallback: Icon(
+                                                LucideIcons.audio_lines,
+                                                size: 18,
+                                                color: palette.muted,
+                                              ),
                                             ),
-                                          ),
-                                          Text(
-                                            track.subtitle.isEmpty
-                                                ? l10n.settingsMusicTitle
-                                                : track.subtitle,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: TextStyle(
-                                              fontSize: 12,
-                                              color: palette.muted,
+                                            const SizedBox(width: 10),
+                                          ],
+                                          Expanded(
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              children: [
+                                                Text(
+                                                  track.title,
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    fontSize: 14.5,
+                                                    height: 1.15,
+                                                    fontWeight: FontWeight.w600,
+                                                    color: palette.ink,
+                                                  ),
+                                                ),
+                                                Text(
+                                                  track.subtitle.isEmpty
+                                                      ? l10n.settingsMusicTitle
+                                                      : track.subtitle,
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    fontSize: 12,
+                                                    height: 1.15,
+                                                    color: palette.muted,
+                                                  ),
+                                                ),
+                                              ],
                                             ),
                                           ),
                                         ],
                                       ),
                                     ),
-                                  ],
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
+                            IconButton(
+                              key: const ValueKey('music-play-mode'),
+                              tooltip: l10n.musicPlayModeCurrent(
+                                musicPlaybackModeLabel(
+                                  l10n,
+                                  player.playbackSettings.mode,
+                                ),
+                              ),
+                              onPressed: () => unawaited(
+                                player.updatePlaybackSettings(
+                                  player.playbackSettings.copyWith(
+                                    mode: player.playbackSettings.mode.next,
+                                  ),
+                                ),
+                              ),
+                              constraints: _transportConstraints,
+                              padding: EdgeInsets.zero,
+                              icon: Icon(
+                                musicPlaybackModeIcon(
+                                  player.playbackSettings.mode,
+                                ),
+                                size: 20,
+                                color:
+                                    player.playbackSettings.mode ==
+                                        MusicPlaybackMode.list
+                                    ? palette.muted
+                                    : palette.accentFill,
+                              ),
+                            ),
+                            IconButton(
+                              key: const ValueKey('music-previous'),
+                              tooltip: l10n.musicLibraryPrevious,
+                              onPressed: player.hasPrevious
+                                  ? player.previous
+                                  : null,
+                              constraints: _transportConstraints,
+                              padding: EdgeInsets.zero,
+                              icon: const Icon(LucideIcons.skip_back, size: 20),
+                            ),
+                            IconButton(
+                              key: const ValueKey('music-play-toggle'),
+                              tooltip: player.playing
+                                  ? l10n.musicLibraryPause
+                                  : l10n.musicLibraryPlay,
+                              onPressed: player.toggle,
+                              constraints: _transportConstraints,
+                              padding: EdgeInsets.zero,
+                              icon: Icon(
+                                player.playing
+                                    ? LucideIcons.pause
+                                    : LucideIcons.play,
+                                size: 24,
+                                color: palette.accentFill,
+                              ),
+                            ),
+                            IconButton(
+                              key: const ValueKey('music-next'),
+                              tooltip: l10n.musicLibraryNext,
+                              onPressed: player.hasNext ? player.next : null,
+                              constraints: _transportConstraints,
+                              padding: EdgeInsets.zero,
+                              icon: const Icon(
+                                LucideIcons.skip_forward,
+                                size: 20,
+                              ),
+                            ),
+                          ],
                         ),
-                      ),
-                      IconButton(
-                        key: const ValueKey('music-play-mode'),
-                        tooltip: l10n.musicPlayModeCurrent(
-                          musicPlaybackModeLabel(
-                            l10n,
-                            player.playbackSettings.mode,
-                          ),
-                        ),
-                        onPressed: () => unawaited(
-                          player.updatePlaybackSettings(
-                            player.playbackSettings.copyWith(
-                              mode: player.playbackSettings.mode.next,
+                        SliderTheme(
+                          data: SliderTheme.of(context).copyWith(
+                            trackHeight: 2,
+                            thumbShape: const RoundSliderThumbShape(
+                              enabledThumbRadius: 5,
+                            ),
+                            overlayShape: const RoundSliderOverlayShape(
+                              overlayRadius: 12,
                             ),
                           ),
-                        ),
-                        icon: Icon(
-                          musicPlaybackModeIcon(player.playbackSettings.mode),
-                          size: 20,
-                          color:
-                              player.playbackSettings.mode ==
-                                  MusicPlaybackMode.list
-                              ? palette.muted
-                              : palette.accentFill,
-                        ),
-                      ),
-                      IconButton(
-                        key: const ValueKey('music-previous'),
-                        tooltip: l10n.musicLibraryPrevious,
-                        onPressed: player.hasPrevious ? player.previous : null,
-                        icon: const Icon(LucideIcons.skip_back, size: 20),
-                      ),
-                      IconButton(
-                        key: const ValueKey('music-play-toggle'),
-                        tooltip: player.playing
-                            ? l10n.musicLibraryPause
-                            : l10n.musicLibraryPlay,
-                        onPressed: player.toggle,
-                        icon: Icon(
-                          player.playing ? LucideIcons.pause : LucideIcons.play,
-                          size: 24,
-                          color: palette.accentFill,
-                        ),
-                      ),
-                      IconButton(
-                        key: const ValueKey('music-next'),
-                        tooltip: l10n.musicLibraryNext,
-                        onPressed: player.hasNext ? player.next : null,
-                        icon: const Icon(LucideIcons.skip_forward, size: 20),
-                      ),
-                    ],
-                  ),
-                  SliderTheme(
-                    data: SliderTheme.of(context).copyWith(
-                      trackHeight: 2,
-                      thumbShape: const RoundSliderThumbShape(
-                        enabledThumbRadius: 5,
-                      ),
-                      overlayShape: const RoundSliderOverlayShape(
-                        overlayRadius: 12,
-                      ),
-                    ),
-                    child: Slider(
-                      value: progress,
-                      onChanged: total <= 0
-                          ? null
-                          : (value) => player.seek(duration * value),
-                    ),
-                  ),
-                  MediaQuery.withClampedTextScaling(
-                    maxScaleFactor: 1.5,
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          _formatMs(player.position.inMilliseconds),
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            color: palette.muted,
+                          child: Slider(
+                            value: progress,
+                            onChanged: total <= 0
+                                ? null
+                                : (value) => player.seek(duration * value),
                           ),
                         ),
-                        Text(
-                          _formatMs(total),
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            color: palette.muted,
+                        MediaQuery.withClampedTextScaling(
+                          maxScaleFactor: 1.5,
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Text(
+                                _formatMs(player.position.inMilliseconds),
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  height: 1.2,
+                                  color: palette.muted,
+                                ),
+                              ),
+                              Text(
+                                _formatMs(total),
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  height: 1.2,
+                                  color: palette.muted,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ],
@@ -1788,7 +2085,7 @@ class _MusicPlayerBar extends StatelessWidget {
               ),
             ),
           ),
-        ],
+        ),
       ),
     );
   }
@@ -1832,6 +2129,7 @@ class _CoverThumb extends StatelessWidget {
     required this.size,
     required this.cacheWidth,
     required this.fallback,
+    this.circular = false,
   });
 
   final String coverPath;
@@ -1839,9 +2137,12 @@ class _CoverThumb extends StatelessWidget {
   final int cacheWidth;
   final Widget fallback;
 
+  /// 迷你播放条内使用圆形裁切；列表缩略图保持圆角方形。
+  final bool circular;
+
   @override
   Widget build(BuildContext context) => ClipRRect(
-    borderRadius: BorderRadius.circular(6),
+    borderRadius: BorderRadius.circular(circular ? size / 2 : 6),
     child: SizedBox(
       width: size,
       height: size,
@@ -1893,6 +2194,17 @@ class _MusicNotice extends StatelessWidget {
       ),
     ),
   );
+}
+
+bool _keyboardVisibleOf(BuildContext context) {
+  if (MediaQuery.viewInsetsOf(context).bottom > 0) return true;
+  try {
+    final view = View.of(context);
+    return view.viewInsets.bottom / view.devicePixelRatio > 0;
+  } catch (_) {
+    // 测试或非标准 View 环境下仅依赖 MediaQuery。
+    return false;
+  }
 }
 
 double _systemBottomInsetOf(BuildContext context) {

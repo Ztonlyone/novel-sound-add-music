@@ -400,7 +400,7 @@ void main() {
           track: track,
           position: const Duration(milliseconds: 2600),
           playing: true,
-          style: const MusicLyricsStyle(),
+          style: const MusicDesktopLyricsStyle(),
         );
         expect(payload['positionMs'], 2600);
         expect(payload['playing'], isTrue);
@@ -423,8 +423,11 @@ void main() {
         expect(payload['style'], <String, dynamic>{
           'baseColor': 0x8FFFFFFF,
           'highlightColor': 0xFFFFFFFF,
+          'highlightEndColor': 0xFFFFFFFF,
           'fontSize': 20.0,
           'karaokeGradient': true,
+          'lineCount': 2,
+          'position': 'top',
         });
       },
     );
@@ -453,7 +456,7 @@ void main() {
           track: track,
           position: const Duration(milliseconds: 15500),
           playing: true,
-          style: const MusicLyricsStyle(),
+          style: const MusicDesktopLyricsStyle(),
         );
         final lines = payload['lines'] as List<dynamic>;
         expect(lines.length, 2);
@@ -510,7 +513,7 @@ void main() {
           track: _track(durationMs: 500),
           position: Duration.zero,
           playing: false,
-          style: const MusicLyricsStyle(),
+          style: const MusicDesktopLyricsStyle(),
         );
         final lines = payload['lines'] as List<dynamic>;
         for (final raw in lines) {
@@ -546,7 +549,7 @@ void main() {
           track: _track(),
           position: Duration.zero,
           playing: false,
-          style: const MusicLyricsStyle(),
+          style: const MusicDesktopLyricsStyle(),
         );
         expect((five['lines'] as List<dynamic>).single['endMs'], 3000 + 1200);
         final eight = buildDesktopLyricsPayload(
@@ -554,7 +557,7 @@ void main() {
           track: _track(),
           position: Duration.zero,
           playing: false,
-          style: const MusicLyricsStyle(),
+          style: const MusicDesktopLyricsStyle(),
         );
         expect(
           (eight['lines'] as List<dynamic>).single['endMs'],
@@ -567,7 +570,7 @@ void main() {
           track: _track(),
           position: Duration.zero,
           playing: false,
-          style: const MusicLyricsStyle(),
+          style: const MusicDesktopLyricsStyle(),
         );
         expect((wordEnd['lines'] as List<dynamic>).single['endMs'], 6000);
         final withTrack = buildDesktopLyricsPayload(
@@ -577,7 +580,7 @@ void main() {
           track: _track(durationMs: 9000),
           position: Duration.zero,
           playing: false,
-          style: const MusicLyricsStyle(),
+          style: const MusicDesktopLyricsStyle(),
         );
         expect((withTrack['lines'] as List<dynamic>).single['endMs'], 9000);
       },
@@ -590,7 +593,7 @@ void main() {
         track: track,
         position: const Duration(milliseconds: 1234),
         playing: true,
-        style: const MusicLyricsStyle(),
+        style: const MusicDesktopLyricsStyle(),
       );
       expect(nullDoc['lines'], isEmpty);
       expect(nullDoc['fallbackTitle'], '无词');
@@ -607,7 +610,7 @@ void main() {
         track: track,
         position: Duration.zero,
         playing: false,
-        style: const MusicLyricsStyle(),
+        style: const MusicDesktopLyricsStyle(),
       );
       expect(nonSyncedPayload['lines'], isEmpty);
       expect(nonSyncedPayload['positionMs'], 0);
@@ -619,7 +622,7 @@ void main() {
         track: track,
         position: Duration.zero,
         playing: false,
-        style: const MusicLyricsStyle(),
+        style: const MusicDesktopLyricsStyle(),
       );
       expect(blankPayload['lines'], isEmpty);
 
@@ -629,7 +632,7 @@ void main() {
         track: null,
         position: const Duration(milliseconds: 50),
         playing: false,
-        style: const MusicLyricsStyle(),
+        style: const MusicDesktopLyricsStyle(),
       );
       expect(emptyPayload['lines'], isEmpty);
       expect(emptyPayload['fallbackTitle'], '');
@@ -644,7 +647,7 @@ void main() {
             track: _track(artist: artist, album: album),
             position: Duration.zero,
             playing: false,
-            style: const MusicLyricsStyle(),
+            style: const MusicDesktopLyricsStyle(),
           );
       expect(subtitleFor('歌手', '')['fallbackSubtitle'], '歌手');
       expect(subtitleFor('', '专辑')['fallbackSubtitle'], '专辑');
@@ -683,43 +686,86 @@ void main() {
       }
     });
 
-    test('font size mapping and style/update builders', () {
+    test('fullscreen font size mapping and update builder', () {
       expect(desktopLyricsFontSizeSp(MusicLyricFontSize.small), 17.0);
       expect(desktopLyricsFontSizeSp(MusicLyricFontSize.medium), 20.0);
       expect(desktopLyricsFontSizeSp(MusicLyricFontSize.large), 24.0);
-      expect(
-        buildDesktopLyricsStyle(
-          const MusicLyricsStyle(
-            fontSize: MusicLyricFontSize.small,
-            baseColor: MusicLyricColor.pink,
-            highlightColor: MusicLyricColor.cyan,
-            karaokeGradient: false,
-          ),
-        ),
-        <String, dynamic>{
-          'baseColor': 0xFFFF8FB1,
-          'highlightColor': 0xFF62E0E6,
-          'fontSize': 17.0,
-          'karaokeGradient': false,
-        },
-      );
-      expect(
-        buildDesktopLyricsStyle(
-          const MusicLyricsStyle(fontSize: MusicLyricFontSize.large),
-        ),
-        <String, dynamic>{
-          'baseColor': 0x8FFFFFFF,
-          'highlightColor': 0xFFFFFFFF,
-          'fontSize': 24.0,
-          'karaokeGradient': true,
-        },
-      );
       expect(
         buildDesktopLyricsUpdate(
           position: const Duration(milliseconds: 2500),
           playing: true,
         ),
         <String, dynamic>{'positionMs': 2500, 'playing': true},
+      );
+    });
+
+    test('desktop style builder maps independent desktop style fields', () {
+      expect(
+        buildDesktopLyricsStyle(const MusicDesktopLyricsStyle()),
+        <String, dynamic>{
+          'baseColor': 0x8FFFFFFF,
+          'highlightColor': 0xFFFFFFFF,
+          'highlightEndColor': 0xFFFFFFFF,
+          'fontSize': 20.0,
+          'karaokeGradient': true,
+          'lineCount': 2,
+          'position': 'top',
+        },
+      );
+      expect(
+        buildDesktopLyricsStyle(
+          const MusicDesktopLyricsStyle(
+            fontSize: 28,
+            baseColor: MusicLyricColor.pink,
+            highlightColor: MusicLyricColor.cyan,
+            gradientEndColor: MusicLyricColor.yellow,
+            karaokeGradient: false,
+            lineCount: 3,
+            position: MusicDesktopLyricsPosition.bottom,
+          ),
+        ),
+        <String, dynamic>{
+          'baseColor': 0xFFFF8FB1,
+          'highlightColor': 0xFF62E0E6,
+          'highlightEndColor': 0xFFFFE36E,
+          'fontSize': 28.0,
+          'karaokeGradient': false,
+          'lineCount': 3,
+          'position': 'bottom',
+        },
+      );
+      // gradientEndColor auto 跟随 highlightColor。
+      final autoEnd = buildDesktopLyricsStyle(
+        const MusicDesktopLyricsStyle(highlightColor: MusicLyricColor.green),
+      );
+      expect(autoEnd['highlightColor'], 0xFF7DE2A0);
+      expect(autoEnd['highlightEndColor'], 0xFF7DE2A0);
+      // 高亮色与结束色各自 auto 时均为不透明白。
+      final bothAuto = buildDesktopLyricsStyle(const MusicDesktopLyricsStyle());
+      expect(bothAuto['highlightColor'], 0xFFFFFFFF);
+      expect(bothAuto['highlightEndColor'], 0xFFFFFFFF);
+      // 规范化：字号夹紧取整、非有限回退 20、非法行数回退 2。
+      final normalized = buildDesktopLyricsStyle(
+        const MusicDesktopLyricsStyle(
+          fontSize: 99,
+          lineCount: 7,
+          position: MusicDesktopLyricsPosition.center,
+        ),
+      );
+      expect(normalized['fontSize'], 40.0);
+      expect(normalized['lineCount'], 2);
+      expect(normalized['position'], 'center');
+      expect(
+        buildDesktopLyricsStyle(
+          const MusicDesktopLyricsStyle(fontSize: double.nan),
+        )['fontSize'],
+        20.0,
+      );
+      expect(
+        buildDesktopLyricsStyle(
+          const MusicDesktopLyricsStyle(fontSize: 17.6),
+        )['fontSize'],
+        18.0,
       );
     });
   });
@@ -1298,7 +1344,7 @@ void main() {
     });
 
     test(
-      'style changes re-show cached lyrics with the new style without reloading',
+      'desktop style changes re-show cached lyrics with the new style without reloading',
       () async {
         final h = _harness();
         await h.controller.attach();
@@ -1308,11 +1354,14 @@ void main() {
         h.player.setCurrent(_track());
         expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.enabled);
         h.channel.calls.clear();
-        h.appearance.lyricsStyle.value = const MusicLyricsStyle(
-          fontSize: MusicLyricFontSize.small,
+        h.appearance.desktopLyricsStyle.value = const MusicDesktopLyricsStyle(
+          fontSize: 28,
           baseColor: MusicLyricColor.pink,
           highlightColor: MusicLyricColor.cyan,
+          gradientEndColor: MusicLyricColor.yellow,
           karaokeGradient: false,
+          lineCount: 3,
+          position: MusicDesktopLyricsPosition.bottom,
         );
         await _flush();
         expect(h.channel.countOf('show'), 1);
@@ -1321,15 +1370,18 @@ void main() {
         expect(payload['style'], <String, dynamic>{
           'baseColor': 0xFFFF8FB1,
           'highlightColor': 0xFF62E0E6,
-          'fontSize': 17.0,
+          'highlightEndColor': 0xFFFFE36E,
+          'fontSize': 28.0,
           'karaokeGradient': false,
+          'lineCount': 3,
+          'position': 'bottom',
         });
         expect((payload['lines'] as List<dynamic>).single['text'], '样式');
       },
     );
 
     test(
-      'in-app-only style changes do not re-show unchanged desktop payload',
+      'fullscreen lyrics style changes never trigger show and unchanged desktop payload is skipped',
       () async {
         final h = _harness();
         await h.controller.attach();
@@ -1340,26 +1392,151 @@ void main() {
         expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.enabled);
         h.channel.calls.clear();
 
-        // 字体/对齐/背景透明度只影响全屏歌词面板，原生载荷不变 → 不重发 show。
+        // 全屏歌词面板样式（字体/字号/颜色/渐变/对齐/透明度）与桌面样式独立：
+        // 修改全屏样式不得触发原生 show / update。
         h.appearance.lyricsStyle.value = const MusicLyricsStyle(
           fontFamily: MusicLyricFontFamily.serif,
+          fontSize: MusicLyricFontSize.large,
           alignment: MusicLyricAlignment.right,
           backgroundTransparency: 0.5,
+          baseColor: MusicLyricColor.pink,
+          highlightColor: MusicLyricColor.cyan,
+          karaokeGradient: false,
         );
         await _flush();
         expect(h.channel.countOf('show'), 0);
         expect(h.channel.countOf('update'), 0);
 
-        // 原生关心的颜色变化仍需重发 show 并携带新样式。
-        h.appearance.lyricsStyle.value = h.appearance.lyricsStyle.value
+        // 桌面样式通知但规范化后原生载荷相同（20.4sp → 20sp）：跳过 show。
+        h.appearance.desktopLyricsStyle.value = const MusicDesktopLyricsStyle(
+          fontSize: 20.4,
+        );
+        await _flush();
+        expect(h.channel.countOf('show'), 0);
+        expect(h.channel.countOf('update'), 0);
+
+        // 桌面样式实际变化才重发 show 并携带新样式。
+        h.appearance.desktopLyricsStyle.value = h
+            .appearance
+            .desktopLyricsStyle
+            .value
             .copyWith(baseColor: MusicLyricColor.pink);
         await _flush();
         expect(h.channel.countOf('show'), 1);
-        expect(
-          (h.channel.payloadsFor('show').single['style']
-              as Map<String, dynamic>)['baseColor'],
-          0xFFFF8FB1,
+        final style =
+            h.channel.payloadsFor('show').single['style']
+                as Map<String, dynamic>;
+        expect(style['baseColor'], 0xFFFF8FB1);
+        expect(style['fontSize'], 20.0);
+        expect(style['highlightEndColor'], 0xFFFFFFFF);
+      },
+    );
+
+    test(
+      'every desktop style field change triggers a re-show with the new style',
+      () async {
+        final h = _harness();
+        await h.controller.attach();
+        h.lyricsStore.documents['t1'] = LrcDocument(
+          lines: <LrcLine>[_line(100, '行')],
         );
+        h.player.setCurrent(_track());
+        expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.enabled);
+        h.channel.calls.clear();
+
+        const base = MusicDesktopLyricsStyle(fontSize: 24);
+        final steps = <(MusicDesktopLyricsStyle, String, Object?)>[
+          (base, 'fontSize', 24.0),
+          (
+            base.copyWith(baseColor: MusicLyricColor.pink),
+            'baseColor',
+            0xFFFF8FB1,
+          ),
+          (
+            base.copyWith(
+              baseColor: MusicLyricColor.pink,
+              highlightColor: MusicLyricColor.cyan,
+            ),
+            'highlightColor',
+            0xFF62E0E6,
+          ),
+          (
+            base.copyWith(
+              baseColor: MusicLyricColor.pink,
+              highlightColor: MusicLyricColor.cyan,
+              gradientEndColor: MusicLyricColor.yellow,
+            ),
+            'highlightEndColor',
+            0xFFFFE36E,
+          ),
+          (
+            base.copyWith(
+              baseColor: MusicLyricColor.pink,
+              highlightColor: MusicLyricColor.cyan,
+              gradientEndColor: MusicLyricColor.yellow,
+              karaokeGradient: false,
+            ),
+            'karaokeGradient',
+            false,
+          ),
+          (
+            base.copyWith(
+              baseColor: MusicLyricColor.pink,
+              highlightColor: MusicLyricColor.cyan,
+              gradientEndColor: MusicLyricColor.yellow,
+              karaokeGradient: false,
+              lineCount: 1,
+            ),
+            'lineCount',
+            1,
+          ),
+          (
+            base.copyWith(
+              baseColor: MusicLyricColor.pink,
+              highlightColor: MusicLyricColor.cyan,
+              gradientEndColor: MusicLyricColor.yellow,
+              karaokeGradient: false,
+              lineCount: 3,
+            ),
+            'lineCount',
+            3,
+          ),
+          (
+            base.copyWith(
+              baseColor: MusicLyricColor.pink,
+              highlightColor: MusicLyricColor.cyan,
+              gradientEndColor: MusicLyricColor.yellow,
+              karaokeGradient: false,
+              lineCount: 3,
+              position: MusicDesktopLyricsPosition.center,
+            ),
+            'position',
+            'center',
+          ),
+          (
+            base.copyWith(
+              baseColor: MusicLyricColor.pink,
+              highlightColor: MusicLyricColor.cyan,
+              gradientEndColor: MusicLyricColor.yellow,
+              karaokeGradient: false,
+              lineCount: 3,
+              position: MusicDesktopLyricsPosition.bottom,
+            ),
+            'position',
+            'bottom',
+          ),
+        ];
+        var expectedShows = 0;
+        for (final (style, key, value) in steps) {
+          h.appearance.desktopLyricsStyle.value = style;
+          await _flush();
+          expectedShows++;
+          expect(h.channel.countOf('show'), expectedShows, reason: key);
+          final styleMap =
+              h.channel.payloadsFor('show').last['style']
+                  as Map<String, dynamic>;
+          expect(styleMap[key], value, reason: '$key -> $value');
+        }
       },
     );
 
@@ -1410,6 +1587,9 @@ void main() {
         h.lyricsStore.changes.value++;
         h.appearance.lyricsStyle.value = const MusicLyricsStyle(
           fontSize: MusicLyricFontSize.large,
+        );
+        h.appearance.desktopLyricsStyle.value = const MusicDesktopLyricsStyle(
+          fontSize: 30,
         );
         await _flush();
         expect(h.channel.calls, isEmpty);
@@ -1550,6 +1730,9 @@ void main() {
         h.lyricsStore.changes.value++;
         h.appearance.lyricsStyle.value = const MusicLyricsStyle(
           fontSize: MusicLyricFontSize.large,
+        );
+        h.appearance.desktopLyricsStyle.value = const MusicDesktopLyricsStyle(
+          fontSize: 30,
         );
         h.events.add(<String, dynamic>{'type': 'closed'});
         await _flush();

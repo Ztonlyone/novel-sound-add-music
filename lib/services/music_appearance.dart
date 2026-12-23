@@ -240,6 +240,190 @@ class MusicLyricsStyle {
       'karaokeGradient: $karaokeGradient)';
 }
 
+/// 桌面歌词自定义字号（sp）合法区间与默认值。
+const double kMusicDesktopLyricsFontSizeMin = 12;
+const double kMusicDesktopLyricsFontSizeMax = 40;
+const double kMusicDesktopLyricsFontSizeDefault = 20;
+
+/// 桌面歌词行数（当前行 + 后续行）合法区间与默认值。
+const int kMusicDesktopLyricsLineCountMin = 1;
+const int kMusicDesktopLyricsLineCountMax = 3;
+const int kMusicDesktopLyricsLineCountDefault = 2;
+
+/// 将桌面歌词字号规范化为整数 sp。
+///
+/// 非有限值（NaN/Infinity）回退默认 20；其余夹紧到 12..40 并四舍五入取整。
+double normalizeMusicDesktopLyricsFontSize(double value) {
+  if (!value.isFinite) return kMusicDesktopLyricsFontSizeDefault;
+  return value
+      .clamp(kMusicDesktopLyricsFontSizeMin, kMusicDesktopLyricsFontSizeMax)
+      .roundToDouble();
+}
+
+/// 将桌面歌词行数规范化到 1..3；非法（越界）值回退默认 2。
+int normalizeMusicDesktopLyricsLineCount(int value) {
+  if (value < kMusicDesktopLyricsLineCountMin ||
+      value > kMusicDesktopLyricsLineCountMax) {
+    return kMusicDesktopLyricsLineCountDefault;
+  }
+  return value;
+}
+
+/// 桌面歌词悬浮窗在屏幕安全区内的位置预设。
+enum MusicDesktopLyricsPosition { top, center, bottom }
+
+/// 容错解析桌面歌词位置名称；缺失/非法值回退顶部（top）。
+MusicDesktopLyricsPosition musicDesktopLyricsPositionFromName(Object? raw) =>
+    _enumByName(
+      MusicDesktopLyricsPosition.values,
+      raw,
+      MusicDesktopLyricsPosition.top,
+    );
+
+/// 独立于全屏歌词面板的桌面歌词样式。
+///
+/// [gradientEndColor] 为 [MusicLyricColor.auto] 时表示跟随 [highlightColor]
+/// （已唱高亮层不做渐变，等同纯高亮色）。
+@immutable
+class MusicDesktopLyricsStyle {
+  const MusicDesktopLyricsStyle({
+    this.fontSize = kMusicDesktopLyricsFontSizeDefault,
+    this.baseColor = MusicLyricColor.auto,
+    this.highlightColor = MusicLyricColor.auto,
+    this.gradientEndColor = MusicLyricColor.auto,
+    this.karaokeGradient = true,
+    this.lineCount = kMusicDesktopLyricsLineCountDefault,
+    this.position = MusicDesktopLyricsPosition.top,
+  });
+
+  /// 字号（sp，12..40，整数步进）。
+  final double fontSize;
+  final MusicLyricColor baseColor;
+  final MusicLyricColor highlightColor;
+
+  /// 已唱高亮渐变的结束色；[MusicLyricColor.auto] 跟随 [highlightColor]。
+  final MusicLyricColor gradientEndColor;
+
+  /// 是否按进度逐字/逐行填充高亮；false 时当前行整行高亮。
+  final bool karaokeGradient;
+
+  /// 显示行数（当前行 + 后续最多 lineCount-1 行，1..3）。
+  final int lineCount;
+  final MusicDesktopLyricsPosition position;
+
+  MusicDesktopLyricsStyle copyWith({
+    double? fontSize,
+    MusicLyricColor? baseColor,
+    MusicLyricColor? highlightColor,
+    MusicLyricColor? gradientEndColor,
+    bool? karaokeGradient,
+    int? lineCount,
+    MusicDesktopLyricsPosition? position,
+  }) => MusicDesktopLyricsStyle(
+    fontSize: normalizeMusicDesktopLyricsFontSize(fontSize ?? this.fontSize),
+    baseColor: baseColor ?? this.baseColor,
+    highlightColor: highlightColor ?? this.highlightColor,
+    gradientEndColor: gradientEndColor ?? this.gradientEndColor,
+    karaokeGradient: karaokeGradient ?? this.karaokeGradient,
+    lineCount: normalizeMusicDesktopLyricsLineCount(
+      lineCount ?? this.lineCount,
+    ),
+    position: position ?? this.position,
+  );
+
+  /// 返回字号与行数已规范化的等价样式；用于构造/外部写入边界，
+  /// 保证通知器、持久化与原生载荷始终一致。
+  MusicDesktopLyricsStyle normalized() => MusicDesktopLyricsStyle(
+    fontSize: normalizeMusicDesktopLyricsFontSize(fontSize),
+    baseColor: baseColor,
+    highlightColor: highlightColor,
+    gradientEndColor: gradientEndColor,
+    karaokeGradient: karaokeGradient,
+    lineCount: normalizeMusicDesktopLyricsLineCount(lineCount),
+    position: position,
+  );
+
+  Map<String, dynamic> toMap() => <String, dynamic>{
+    'fontSize': normalizeMusicDesktopLyricsFontSize(fontSize),
+    'baseColor': baseColor.name,
+    'highlightColor': highlightColor.name,
+    'gradientEndColor': gradientEndColor.name,
+    'karaokeGradient': karaokeGradient,
+    'lineCount': normalizeMusicDesktopLyricsLineCount(lineCount),
+    'position': position.name,
+  };
+
+  /// 容错解析：非 Map、缺失或非法字段各自回退默认值；合法字段保留。
+  factory MusicDesktopLyricsStyle.fromMap(Object? raw) {
+    if (raw is! Map) return const MusicDesktopLyricsStyle();
+    try {
+      final rawFontSize = raw['fontSize'];
+      final fontSize = rawFontSize is num
+          ? normalizeMusicDesktopLyricsFontSize(rawFontSize.toDouble())
+          : kMusicDesktopLyricsFontSizeDefault;
+      final rawLineCount = raw['lineCount'];
+      final lineCount = rawLineCount is num && rawLineCount.isFinite
+          ? normalizeMusicDesktopLyricsLineCount(rawLineCount.toInt())
+          : kMusicDesktopLyricsLineCountDefault;
+      final rawGradient = raw['karaokeGradient'];
+      return MusicDesktopLyricsStyle(
+        fontSize: fontSize,
+        baseColor: _enumByName(
+          MusicLyricColor.values,
+          raw['baseColor'],
+          MusicLyricColor.auto,
+        ),
+        highlightColor: _enumByName(
+          MusicLyricColor.values,
+          raw['highlightColor'],
+          MusicLyricColor.auto,
+        ),
+        gradientEndColor: _enumByName(
+          MusicLyricColor.values,
+          raw['gradientEndColor'],
+          MusicLyricColor.auto,
+        ),
+        karaokeGradient: rawGradient is bool ? rawGradient : true,
+        lineCount: lineCount,
+        position: musicDesktopLyricsPositionFromName(raw['position']),
+      );
+    } catch (_) {
+      return const MusicDesktopLyricsStyle();
+    }
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MusicDesktopLyricsStyle &&
+          other.fontSize == fontSize &&
+          other.baseColor == baseColor &&
+          other.highlightColor == highlightColor &&
+          other.gradientEndColor == gradientEndColor &&
+          other.karaokeGradient == karaokeGradient &&
+          other.lineCount == lineCount &&
+          other.position == position;
+
+  @override
+  int get hashCode => Object.hash(
+    fontSize,
+    baseColor,
+    highlightColor,
+    gradientEndColor,
+    karaokeGradient,
+    lineCount,
+    position,
+  );
+
+  @override
+  String toString() =>
+      'MusicDesktopLyricsStyle(fontSize: $fontSize, '
+      'baseColor: ${baseColor.name}, highlightColor: ${highlightColor.name}, '
+      'gradientEndColor: ${gradientEndColor.name}, '
+      'karaokeGradient: $karaokeGradient, lineCount: $lineCount, '
+      'position: ${position.name})';
+}
+
 /// 播放页背景类型：内置预设 / 当前曲目封面 / 用户导入的自定义图片。
 enum MusicBackgroundKind { preset, cover, custom }
 
@@ -447,6 +631,8 @@ class MusicAppearanceStore {
     MusicBackground? initialBackground,
     MusicPlaybackStyle? initialPlaybackStyle,
     MusicSpectrumStyle? initialSpectrumStyle,
+    MusicDesktopLyricsStyle? initialDesktopLyricsStyle,
+    bool? initialVinylDisc,
   }) : lyricsStyle = ValueNotifier<MusicLyricsStyle>(
          initialStyle ?? const MusicLyricsStyle(),
        ),
@@ -458,7 +644,12 @@ class MusicAppearanceStore {
        ),
        spectrumStyle = ValueNotifier<MusicSpectrumStyle>(
          initialSpectrumStyle ?? const MusicSpectrumStyle(),
-       );
+       ),
+       desktopLyricsStyle = ValueNotifier<MusicDesktopLyricsStyle>(
+         initialDesktopLyricsStyle?.normalized() ??
+             const MusicDesktopLyricsStyle(),
+       ),
+       vinylDisc = ValueNotifier<bool>(initialVinylDisc ?? false);
 
   final MusicLibraryStore library;
 
@@ -467,43 +658,70 @@ class MusicAppearanceStore {
   final ValueNotifier<MusicPlaybackStyle> playbackStyle;
   final ValueNotifier<MusicSpectrumStyle> spectrumStyle;
 
+  /// 独立于全屏 [lyricsStyle] 的桌面歌词样式。
+  final ValueNotifier<MusicDesktopLyricsStyle> desktopLyricsStyle;
+
+  /// 全屏播放页是否默认展示黑胶唱片界面。
+  final ValueNotifier<bool> vinylDisc;
+
   bool _loaded = false;
   bool _disposed = false;
   bool _playbackStyleTouched = false;
+  bool _desktopLyricsStyleTouched = false;
+  bool _vinylDiscTouched = false;
 
   bool get loaded => _loaded;
 
-  /// 从库中加载已保存的歌词样式、背景、播放样式与频谱样式；幂等，读取/
-  /// 解析异常全部吞掉。
+  /// 从库中加载已保存的歌词样式、背景、播放样式、频谱样式、桌面歌词样式
+  /// 与黑胶唱片开关；幂等，读取/解析异常全部吞掉。
   ///
-  /// 四条记录都缺失且库尚未就绪（`isReady == false` 或读取该属性抛错）时
-  /// 不置 [loaded]，允许调用方在库就绪后重试；库就绪且确实无配置时才锁定；
-  /// 任一记录非 null 时正常加载并锁定。若用户在重试前已手动选择播放样式，
-  /// 延迟加载不会用旧记录覆盖该选择。
+  /// 六条记录都缺失且读取抛错或库尚未就绪（`isReady == false`）时不置
+  /// [loaded]，允许调用方在库就绪后重试；库就绪且确实无配置时才锁定；
+  /// 任一记录非 null 时正常加载并锁定。若用户在重试前已手动选择播放样式/
+  /// 桌面歌词样式/黑胶唱片开关，延迟加载不会用旧记录覆盖该选择。
   Future<void> load() async {
     if (_loaded || _disposed) return;
+    var readFailed = false;
     Map<String, dynamic>? rawStyle;
     try {
       rawStyle = library.lyricsStyleConfig();
     } catch (_) {
+      readFailed = true;
       // 读取失败保持当前值。
     }
     Map<String, dynamic>? rawBackground;
     try {
       rawBackground = library.playerBackgroundConfig();
     } catch (_) {
+      readFailed = true;
       // 读取失败保持当前值。
     }
     Map<String, dynamic>? rawPlaybackStyle;
     try {
       rawPlaybackStyle = library.playbackStyleConfig();
     } catch (_) {
+      readFailed = true;
       // 读取失败保持当前值。
     }
     Map<String, dynamic>? rawSpectrum;
     try {
       rawSpectrum = library.spectrumStyleConfig();
     } catch (_) {
+      readFailed = true;
+      // 读取失败保持当前值。
+    }
+    Map<String, dynamic>? rawDesktopLyricsStyle;
+    try {
+      rawDesktopLyricsStyle = library.desktopLyricsStyleConfig();
+    } catch (_) {
+      readFailed = true;
+      // 读取失败保持当前值。
+    }
+    Map<String, dynamic>? rawVinylDisc;
+    try {
+      rawVinylDisc = library.vinylDiscConfig();
+    } catch (_) {
+      readFailed = true;
       // 读取失败保持当前值。
     }
     if (rawStyle != null && !_disposed) {
@@ -536,10 +754,31 @@ class MusicAppearanceStore {
         // 解析/通知失败保持当前值。
       }
     }
+    if (rawDesktopLyricsStyle != null &&
+        !_desktopLyricsStyleTouched &&
+        !_disposed) {
+      try {
+        desktopLyricsStyle.value = MusicDesktopLyricsStyle.fromMap(
+          rawDesktopLyricsStyle,
+        );
+      } catch (_) {
+        // 解析/通知失败保持当前值。
+      }
+    }
+    if (rawVinylDisc != null && !_vinylDiscTouched && !_disposed) {
+      try {
+        vinylDisc.value = rawVinylDisc['enabled'] == true;
+      } catch (_) {
+        // 解析/通知失败保持当前值。
+      }
+    }
     if (rawStyle == null &&
         rawBackground == null &&
         rawPlaybackStyle == null &&
-        rawSpectrum == null) {
+        rawSpectrum == null &&
+        rawDesktopLyricsStyle == null &&
+        rawVinylDisc == null) {
+      if (readFailed) return;
       var ready = false;
       try {
         ready = library.isReady;
@@ -703,7 +942,43 @@ class MusicAppearanceStore {
     }
   }
 
-  /// 释放四个 notifier；重复调用安全。
+  /// 先更新 [desktopLyricsStyle]，再尽力持久化；持久化失败被吞掉。
+  /// 写入前统一规范化字号/行数，保证内存值与存储/原生载荷一致。
+  /// dispose 后为 no-op。
+  Future<void> setDesktopLyricsStyle(MusicDesktopLyricsStyle style) async {
+    if (_disposed) return;
+    final normalized = style.normalized();
+    _desktopLyricsStyleTouched = true;
+    try {
+      desktopLyricsStyle.value = normalized;
+    } catch (_) {
+      // 通知失败不阻断持久化。
+    }
+    try {
+      await library.saveDesktopLyricsStyleConfig(normalized.toMap());
+    } catch (_) {
+      // 持久化失败不影响当前会话。
+    }
+  }
+
+  /// 先更新 [vinylDisc]，再尽力持久化；持久化失败被吞掉。
+  /// dispose 后为 no-op。
+  Future<void> setVinylDisc(bool enabled) async {
+    if (_disposed) return;
+    _vinylDiscTouched = true;
+    try {
+      vinylDisc.value = enabled;
+    } catch (_) {
+      // 通知失败不阻断持久化。
+    }
+    try {
+      await library.saveVinylDiscConfig(<String, dynamic>{'enabled': enabled});
+    } catch (_) {
+      // 持久化失败不影响当前会话。
+    }
+  }
+
+  /// 释放六个 notifier；重复调用安全。
   void dispose() {
     if (_disposed) return;
     _disposed = true;
@@ -711,5 +986,7 @@ class MusicAppearanceStore {
     background.dispose();
     playbackStyle.dispose();
     spectrumStyle.dispose();
+    desktopLyricsStyle.dispose();
+    vinylDisc.dispose();
   }
 }

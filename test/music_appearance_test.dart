@@ -27,6 +27,8 @@ class _FakeLibrary extends Fake implements MusicLibraryStore {
   Map<String, dynamic>? backgroundConfig;
   Map<String, dynamic>? playbackConfig;
   Map<String, dynamic>? spectrumConfig;
+  Map<String, dynamic>? desktopStyleConfig;
+  Map<String, dynamic>? vinylDiscConfigData;
 
   bool ready = true;
   bool throwOnIsReady = false;
@@ -35,10 +37,14 @@ class _FakeLibrary extends Fake implements MusicLibraryStore {
   int backgroundReads = 0;
   int playbackReads = 0;
   int spectrumReads = 0;
+  int desktopStyleReads = 0;
+  int vinylDiscReads = 0;
   int styleSaves = 0;
   int backgroundSaves = 0;
   int playbackSaves = 0;
   int spectrumSaves = 0;
+  int desktopStyleSaves = 0;
+  int vinylDiscSaves = 0;
   int imageSaves = 0;
   final List<String> deletedBackgrounds = <String>[];
 
@@ -46,15 +52,21 @@ class _FakeLibrary extends Fake implements MusicLibraryStore {
   bool throwBackgroundRead = false;
   bool throwPlaybackRead = false;
   bool throwSpectrumRead = false;
+  bool throwDesktopStyleRead = false;
+  bool throwVinylDiscRead = false;
   bool throwStyleSave = false;
   bool throwBackgroundSave = false;
   bool throwPlaybackSave = false;
   bool throwSpectrumSave = false;
+  bool throwDesktopStyleSave = false;
+  bool throwVinylDiscSave = false;
   bool throwOnDeleteBackground = false;
 
   Completer<void>? styleSaveGate;
   Completer<void>? backgroundSaveGate;
   Completer<void>? spectrumSaveGate;
+  Completer<void>? desktopStyleSaveGate;
+  Completer<void>? vinylDiscSaveGate;
   void Function()? onStyleSave;
   void Function()? onBackgroundSave;
   void Function()? onSpectrumSave;
@@ -141,6 +153,38 @@ class _FakeLibrary extends Fake implements MusicLibraryStore {
     if (gate != null) await gate.future;
     if (throwSpectrumSave) throw StateError('spectrum save failed');
     spectrumConfig = _copyConfig(config);
+  }
+
+  @override
+  Map<String, dynamic>? desktopLyricsStyleConfig() {
+    desktopStyleReads++;
+    if (throwDesktopStyleRead) throw StateError('desktop style read failed');
+    return _copyConfig(desktopStyleConfig);
+  }
+
+  @override
+  Future<void> saveDesktopLyricsStyleConfig(Map<String, dynamic> config) async {
+    desktopStyleSaves++;
+    final gate = desktopStyleSaveGate;
+    if (gate != null) await gate.future;
+    if (throwDesktopStyleSave) throw StateError('desktop style save failed');
+    desktopStyleConfig = _copyConfig(config);
+  }
+
+  @override
+  Map<String, dynamic>? vinylDiscConfig() {
+    vinylDiscReads++;
+    if (throwVinylDiscRead) throw StateError('vinyl disc read failed');
+    return _copyConfig(vinylDiscConfigData);
+  }
+
+  @override
+  Future<void> saveVinylDiscConfig(Map<String, dynamic> config) async {
+    vinylDiscSaves++;
+    final gate = vinylDiscSaveGate;
+    if (gate != null) await gate.future;
+    if (throwVinylDiscSave) throw StateError('vinyl disc save failed');
+    vinylDiscConfigData = _copyConfig(config);
   }
 
   @override
@@ -478,6 +522,321 @@ void main() {
       expect(text, contains('pink'));
       expect(text, contains('cyan'));
       expect(text, contains('karaokeGradient: false'));
+    });
+  });
+
+  group('MusicDesktopLyricsStyle', () {
+    test('constants and defaults', () {
+      expect(kMusicDesktopLyricsFontSizeMin, 12);
+      expect(kMusicDesktopLyricsFontSizeMax, 40);
+      expect(kMusicDesktopLyricsFontSizeDefault, 20);
+      expect(kMusicDesktopLyricsLineCountMin, 1);
+      expect(kMusicDesktopLyricsLineCountMax, 3);
+      expect(kMusicDesktopLyricsLineCountDefault, 2);
+      const style = MusicDesktopLyricsStyle();
+      expect(style.fontSize, 20.0);
+      expect(style.baseColor, MusicLyricColor.auto);
+      expect(style.highlightColor, MusicLyricColor.auto);
+      expect(style.gradientEndColor, MusicLyricColor.auto);
+      expect(style.karaokeGradient, isTrue);
+      expect(style.lineCount, 2);
+      expect(style.position, MusicDesktopLyricsPosition.top);
+      expect(style.toMap(), {
+        'fontSize': 20.0,
+        'baseColor': 'auto',
+        'highlightColor': 'auto',
+        'gradientEndColor': 'auto',
+        'karaokeGradient': true,
+        'lineCount': 2,
+        'position': 'top',
+      });
+    });
+
+    test(
+      'normalize music desktop lyrics font size clamps, rounds and defaults',
+      () {
+        expect(normalizeMusicDesktopLyricsFontSize(20), 20.0);
+        expect(normalizeMusicDesktopLyricsFontSize(12), 12.0);
+        expect(normalizeMusicDesktopLyricsFontSize(40), 40.0);
+        expect(normalizeMusicDesktopLyricsFontSize(17.4), 17.0);
+        expect(normalizeMusicDesktopLyricsFontSize(17.6), 18.0);
+        expect(normalizeMusicDesktopLyricsFontSize(8), 12.0);
+        expect(normalizeMusicDesktopLyricsFontSize(-5), 12.0);
+        expect(normalizeMusicDesktopLyricsFontSize(99), 40.0);
+        expect(normalizeMusicDesktopLyricsFontSize(double.nan), 20.0);
+        expect(normalizeMusicDesktopLyricsFontSize(double.infinity), 20.0);
+        expect(
+          normalizeMusicDesktopLyricsFontSize(double.negativeInfinity),
+          20.0,
+        );
+      },
+    );
+
+    test(
+      'normalize music desktop lyrics line count falls back to 2 when illegal',
+      () {
+        expect(normalizeMusicDesktopLyricsLineCount(1), 1);
+        expect(normalizeMusicDesktopLyricsLineCount(2), 2);
+        expect(normalizeMusicDesktopLyricsLineCount(3), 3);
+        for (final bad in <int>[-5, 0, 4, 99]) {
+          expect(normalizeMusicDesktopLyricsLineCount(bad), 2, reason: '$bad');
+        }
+      },
+    );
+
+    test('musicDesktopLyricsPositionFromName parses and defaults to top', () {
+      expect(
+        musicDesktopLyricsPositionFromName('top'),
+        MusicDesktopLyricsPosition.top,
+      );
+      expect(
+        musicDesktopLyricsPositionFromName('center'),
+        MusicDesktopLyricsPosition.center,
+      );
+      expect(
+        musicDesktopLyricsPositionFromName('bottom'),
+        MusicDesktopLyricsPosition.bottom,
+      );
+      for (final raw in <Object?>[
+        null,
+        '',
+        'TOP',
+        'middle',
+        'Top',
+        42,
+        true,
+        <String, dynamic>{},
+        <Object?>[],
+      ]) {
+        expect(
+          musicDesktopLyricsPositionFromName(raw),
+          MusicDesktopLyricsPosition.top,
+          reason: '$raw',
+        );
+      }
+    });
+
+    test('copyWith replaces only requested fields and normalizes numbers', () {
+      const base = MusicDesktopLyricsStyle(
+        fontSize: 24,
+        baseColor: MusicLyricColor.pink,
+        highlightColor: MusicLyricColor.cyan,
+        gradientEndColor: MusicLyricColor.orange,
+        karaokeGradient: false,
+        lineCount: 3,
+        position: MusicDesktopLyricsPosition.bottom,
+      );
+      expect(base.copyWith(), base);
+      expect(base.copyWith(fontSize: 30.2), base.copyWith(fontSize: 30));
+      expect(base.copyWith(fontSize: 99).fontSize, 40.0);
+      expect(base.copyWith(fontSize: 6).fontSize, 12.0);
+      expect(base.copyWith(fontSize: double.nan).fontSize, 20.0);
+      expect(base.copyWith(lineCount: 1).lineCount, 1);
+      expect(base.copyWith(lineCount: 5).lineCount, 2);
+      expect(
+        base.copyWith(baseColor: MusicLyricColor.green).baseColor,
+        MusicLyricColor.green,
+      );
+      expect(
+        base.copyWith(highlightColor: MusicLyricColor.yellow).highlightColor,
+        MusicLyricColor.yellow,
+      );
+      expect(
+        base.copyWith(gradientEndColor: MusicLyricColor.red).gradientEndColor,
+        MusicLyricColor.red,
+      );
+      expect(base.copyWith(karaokeGradient: true).karaokeGradient, isTrue);
+      expect(
+        base.copyWith(position: MusicDesktopLyricsPosition.center).position,
+        MusicDesktopLyricsPosition.center,
+      );
+      final changed = base.copyWith(position: MusicDesktopLyricsPosition.top);
+      expect(changed.fontSize, base.fontSize);
+      expect(changed.baseColor, base.baseColor);
+      expect(changed.highlightColor, base.highlightColor);
+      expect(changed.gradientEndColor, base.gradientEndColor);
+      expect(changed.karaokeGradient, base.karaokeGradient);
+      expect(changed.lineCount, base.lineCount);
+    });
+
+    test('copyWith and normalized sanitize invalid constructor values', () {
+      const invalid = MusicDesktopLyricsStyle(fontSize: 99, lineCount: 9);
+      final copy = invalid.copyWith(baseColor: MusicLyricColor.green);
+      expect(copy.fontSize, 40.0);
+      expect(copy.lineCount, 2);
+      expect(copy.baseColor, MusicLyricColor.green);
+      final normalized = invalid.normalized();
+      expect(normalized.fontSize, 40.0);
+      expect(normalized.lineCount, 2);
+      expect(
+        const MusicDesktopLyricsStyle(fontSize: 3, lineCount: 0).normalized(),
+        const MusicDesktopLyricsStyle(fontSize: 12, lineCount: 2),
+      );
+    });
+
+    test('toMap normalizes invalid constructor values', () {
+      expect(
+        const MusicDesktopLyricsStyle(fontSize: 100).toMap()['fontSize'],
+        40.0,
+      );
+      expect(
+        const MusicDesktopLyricsStyle(fontSize: 2).toMap()['fontSize'],
+        12.0,
+      );
+      expect(
+        const MusicDesktopLyricsStyle(fontSize: double.nan).toMap()['fontSize'],
+        20.0,
+      );
+      expect(
+        const MusicDesktopLyricsStyle(lineCount: 9).toMap()['lineCount'],
+        2,
+      );
+      expect(
+        const MusicDesktopLyricsStyle(lineCount: 0).toMap()['lineCount'],
+        2,
+      );
+    });
+
+    test('toMap/fromMap round-trips every field', () {
+      for (final position in MusicDesktopLyricsPosition.values) {
+        for (final lineCount in <int>[1, 2, 3]) {
+          for (final gradient in <bool>[true, false]) {
+            final style = MusicDesktopLyricsStyle(
+              fontSize: 12.0 + lineCount * 4,
+              baseColor: MusicLyricColor.pink,
+              highlightColor: MusicLyricColor.cyan,
+              gradientEndColor: MusicLyricColor.yellow,
+              karaokeGradient: gradient,
+              lineCount: lineCount,
+              position: position,
+            );
+            expect(MusicDesktopLyricsStyle.fromMap(style.toMap()), style);
+          }
+        }
+      }
+      for (final base in MusicLyricColor.values) {
+        for (final highlight in MusicLyricColor.values) {
+          for (final end in MusicLyricColor.values) {
+            final style = MusicDesktopLyricsStyle(
+              baseColor: base,
+              highlightColor: highlight,
+              gradientEndColor: end,
+            );
+            expect(MusicDesktopLyricsStyle.fromMap(style.toMap()), style);
+          }
+        }
+      }
+    });
+
+    test('fromMap falls back to defaults for non-map input', () {
+      for (final raw in <Object?>[null, 'top', 42, <Object?>[], true]) {
+        expect(
+          MusicDesktopLyricsStyle.fromMap(raw),
+          const MusicDesktopLyricsStyle(),
+          reason: '$raw',
+        );
+      }
+    });
+
+    test('fromMap tolerates invalid and missing fields', () {
+      expect(
+        MusicDesktopLyricsStyle.fromMap({
+          'fontSize': 'huge',
+          'baseColor': 42,
+          'highlightColor': null,
+          'gradientEndColor': true,
+          'karaokeGradient': 'yes',
+          'lineCount': 'two',
+          'position': 'middle',
+        }),
+        const MusicDesktopLyricsStyle(),
+      );
+      expect(
+        MusicDesktopLyricsStyle.fromMap({
+          'fontSize': '30',
+          'lineCount': double.nan,
+          'position': 7,
+        }),
+        const MusicDesktopLyricsStyle(),
+      );
+      expect(
+        MusicDesktopLyricsStyle.fromMap({
+          'fontSize': 33.6,
+          'baseColor': 'pink',
+          'highlightColor': 'cyan',
+          'gradientEndColor': 'purple',
+          'karaokeGradient': false,
+          'lineCount': 3,
+          'position': 'bottom',
+        }),
+        const MusicDesktopLyricsStyle(
+          fontSize: 34,
+          baseColor: MusicLyricColor.pink,
+          highlightColor: MusicLyricColor.cyan,
+          gradientEndColor: MusicLyricColor.purple,
+          karaokeGradient: false,
+          lineCount: 3,
+          position: MusicDesktopLyricsPosition.bottom,
+        ),
+      );
+      expect(
+        MusicDesktopLyricsStyle.fromMap({'fontSize': 99, 'lineCount': 0}),
+        const MusicDesktopLyricsStyle(fontSize: 40, lineCount: 2),
+      );
+      expect(
+        MusicDesktopLyricsStyle.fromMap({'fontSize': 5, 'lineCount': 7}),
+        const MusicDesktopLyricsStyle(fontSize: 12, lineCount: 2),
+      );
+      expect(
+        MusicDesktopLyricsStyle.fromMap({'fontSize': double.infinity}),
+        const MusicDesktopLyricsStyle(),
+      );
+      expect(
+        MusicDesktopLyricsStyle.fromMap({'gradientEndColor': 'yellow'}),
+        const MusicDesktopLyricsStyle(gradientEndColor: MusicLyricColor.yellow),
+      );
+    });
+
+    test('equality, hashCode and toString reflect all fields', () {
+      const a = MusicDesktopLyricsStyle(
+        fontSize: 26,
+        baseColor: MusicLyricColor.pink,
+        highlightColor: MusicLyricColor.cyan,
+        gradientEndColor: MusicLyricColor.yellow,
+        karaokeGradient: false,
+        lineCount: 3,
+        position: MusicDesktopLyricsPosition.bottom,
+      );
+      const b = MusicDesktopLyricsStyle(
+        fontSize: 26,
+        baseColor: MusicLyricColor.pink,
+        highlightColor: MusicLyricColor.cyan,
+        gradientEndColor: MusicLyricColor.yellow,
+        karaokeGradient: false,
+        lineCount: 3,
+        position: MusicDesktopLyricsPosition.bottom,
+      );
+      expect(a, b);
+      expect(a.hashCode, b.hashCode);
+      expect(a == a.copyWith(fontSize: 27), isFalse);
+      expect(a == a.copyWith(baseColor: MusicLyricColor.red), isFalse);
+      expect(a == a.copyWith(highlightColor: MusicLyricColor.red), isFalse);
+      expect(a == a.copyWith(gradientEndColor: MusicLyricColor.red), isFalse);
+      expect(a == a.copyWith(karaokeGradient: true), isFalse);
+      expect(a == a.copyWith(lineCount: 2), isFalse);
+      expect(
+        a == a.copyWith(position: MusicDesktopLyricsPosition.top),
+        isFalse,
+      );
+      final text = a.toString();
+      expect(text, contains('MusicDesktopLyricsStyle'));
+      expect(text, contains('fontSize: 26.0'));
+      expect(text, contains('pink'));
+      expect(text, contains('cyan'));
+      expect(text, contains('yellow'));
+      expect(text, contains('karaokeGradient: false'));
+      expect(text, contains('lineCount: 3'));
+      expect(text, contains('position: bottom'));
     });
   });
 
@@ -1275,10 +1634,14 @@ void main() {
       expect(store.background.value, const MusicBackground());
       expect(store.playbackStyle.value, MusicPlaybackStyle.immersive);
       expect(store.spectrumStyle.value, const MusicSpectrumStyle());
+      expect(store.desktopLyricsStyle.value, const MusicDesktopLyricsStyle());
+      expect(store.vinylDisc.value, isFalse);
       expect(fake.styleReads, 0);
       expect(fake.backgroundReads, 0);
       expect(fake.playbackReads, 0);
       expect(fake.spectrumReads, 0);
+      expect(fake.desktopStyleReads, 0);
+      expect(fake.vinylDiscReads, 0);
 
       const style = MusicLyricsStyle(fontSize: MusicLyricFontSize.small);
       const background = MusicBackground(presetId: 'dusk');
@@ -1286,18 +1649,27 @@ void main() {
         form: SpectrumForm.flowWave,
         colorMode: SpectrumColorMode.cover,
       );
+      const desktop = MusicDesktopLyricsStyle(
+        fontSize: 28,
+        baseColor: MusicLyricColor.pink,
+        position: MusicDesktopLyricsPosition.bottom,
+      );
       final custom = MusicAppearanceStore(
         library: fake,
         initialStyle: style,
         initialBackground: background,
         initialPlaybackStyle: MusicPlaybackStyle.classic,
         initialSpectrumStyle: spectrum,
+        initialDesktopLyricsStyle: desktop,
+        initialVinylDisc: true,
       );
       addTearDown(custom.dispose);
       expect(custom.lyricsStyle.value, style);
       expect(custom.background.value, background);
       expect(custom.playbackStyle.value, MusicPlaybackStyle.classic);
       expect(custom.spectrumStyle.value, spectrum);
+      expect(custom.desktopLyricsStyle.value, desktop);
+      expect(custom.vinylDisc.value, isTrue);
       expect(custom.loaded, isFalse);
     });
 
@@ -1940,6 +2312,8 @@ void main() {
       store.lyricsStyle.addListener(() => notices++);
       store.background.addListener(() => notices++);
       store.spectrumStyle.addListener(() => notices++);
+      store.desktopLyricsStyle.addListener(() => notices++);
+      store.vinylDisc.addListener(() => notices++);
 
       store.dispose();
       expect(store.dispose, returnsNormally);
@@ -1958,6 +2332,11 @@ void main() {
         () => store.spectrumStyle.addListener(() {}),
         throwsA(disposedError),
       );
+      expect(
+        () => store.desktopLyricsStyle.addListener(() {}),
+        throwsA(disposedError),
+      );
+      expect(() => store.vinylDisc.addListener(() {}), throwsA(disposedError));
 
       await expectLater(
         store.setLyricsStyle(
@@ -1979,6 +2358,13 @@ void main() {
         ),
         completes,
       );
+      await expectLater(
+        store.setDesktopLyricsStyle(
+          const MusicDesktopLyricsStyle(fontSize: 30),
+        ),
+        completes,
+      );
+      await expectLater(store.setVinylDisc(true), completes);
       expect(
         await store.importCustomBackground(<int>[1, 2, 3], 'a.png'),
         isNull,
@@ -1987,11 +2373,15 @@ void main() {
       expect(fake.backgroundSaves, 0);
       expect(fake.playbackSaves, 0);
       expect(fake.spectrumSaves, 0);
+      expect(fake.desktopStyleSaves, 0);
+      expect(fake.vinylDiscSaves, 0);
       expect(fake.imageSaves, 0);
       expect(fake.deletedBackgrounds, isEmpty);
       expect(fake.styleConfig, isNull);
       expect(fake.backgroundConfig, isNull);
       expect(fake.spectrumConfig, isNull);
+      expect(fake.desktopStyleConfig, isNull);
+      expect(fake.vinylDiscConfigData, isNull);
     });
 
     test(
@@ -2271,6 +2661,380 @@ void main() {
       expect(fake.spectrumConfig, isNull);
       expect(store.spectrumStyle.value, next);
     });
+
+    test(
+      'load reads desktop lyrics style and vinyl disc configs and notifies',
+      () async {
+        const desktop = MusicDesktopLyricsStyle(
+          fontSize: 30,
+          baseColor: MusicLyricColor.pink,
+          highlightColor: MusicLyricColor.cyan,
+          gradientEndColor: MusicLyricColor.yellow,
+          karaokeGradient: false,
+          lineCount: 3,
+          position: MusicDesktopLyricsPosition.bottom,
+        );
+        final fake = _FakeLibrary()
+          ..desktopStyleConfig = desktop.toMap()
+          ..vinylDiscConfigData = const <String, dynamic>{'enabled': true};
+        final store = MusicAppearanceStore(library: fake);
+        addTearDown(store.dispose);
+        var desktopNotices = 0;
+        var vinylNotices = 0;
+        store.desktopLyricsStyle.addListener(() => desktopNotices++);
+        store.vinylDisc.addListener(() => vinylNotices++);
+
+        await store.load();
+
+        expect(store.loaded, isTrue);
+        expect(fake.desktopStyleReads, 1);
+        expect(fake.vinylDiscReads, 1);
+        expect(desktopNotices, 1);
+        expect(vinylNotices, 1);
+        expect(store.desktopLyricsStyle.value, desktop);
+        expect(store.vinylDisc.value, isTrue);
+        // 全屏歌词样式保持原默认值，不受桌面样式影响。
+        expect(store.lyricsStyle.value, const MusicLyricsStyle());
+      },
+    );
+
+    test(
+      'load falls back to defaults for invalid desktop style and vinyl configs',
+      () async {
+        final fake = _FakeLibrary()
+          ..desktopStyleConfig = <String, dynamic>{
+            'fontSize': 'huge',
+            'baseColor': 9,
+            'highlightColor': null,
+            'gradientEndColor': false,
+            'karaokeGradient': 'yes',
+            'lineCount': 9,
+            'position': 'middle',
+          }
+          ..vinylDiscConfigData = const <String, dynamic>{'enabled': 'yes'};
+        final store = MusicAppearanceStore(
+          library: fake,
+          initialDesktopLyricsStyle: const MusicDesktopLyricsStyle(
+            fontSize: 28,
+          ),
+          initialVinylDisc: true,
+        );
+        addTearDown(store.dispose);
+
+        await store.load();
+
+        expect(store.loaded, isTrue);
+        expect(store.desktopLyricsStyle.value, const MusicDesktopLyricsStyle());
+        expect(store.vinylDisc.value, isFalse);
+
+        fake
+          ..desktopStyleConfig = <String, dynamic>{
+            'fontSize': 33.6,
+            'baseColor': 'pink',
+            'highlightColor': 'cyan',
+            'gradientEndColor': 'purple',
+            'karaokeGradient': false,
+            'lineCount': 3,
+            'position': 'center',
+          }
+          ..vinylDiscConfigData = const <String, dynamic>{'enabled': true};
+        final partial = MusicAppearanceStore(library: fake);
+        addTearDown(partial.dispose);
+        await partial.load();
+        expect(
+          partial.desktopLyricsStyle.value,
+          const MusicDesktopLyricsStyle(
+            fontSize: 34,
+            baseColor: MusicLyricColor.pink,
+            highlightColor: MusicLyricColor.cyan,
+            gradientEndColor: MusicLyricColor.purple,
+            karaokeGradient: false,
+            lineCount: 3,
+            position: MusicDesktopLyricsPosition.center,
+          ),
+        );
+        expect(partial.vinylDisc.value, isTrue);
+      },
+    );
+
+    test(
+      'load stays retryable until ready when only new configs are missing',
+      () async {
+        final fake = _FakeLibrary()..ready = false;
+        final store = MusicAppearanceStore(library: fake);
+        addTearDown(store.dispose);
+
+        await store.load();
+        expect(store.loaded, isFalse);
+        expect(fake.desktopStyleReads, 1);
+        expect(fake.vinylDiscReads, 1);
+
+        // 仅桌面样式记录存在（库仍未就绪）→ 加载并锁定，不等待 ready。
+        fake.desktopStyleConfig = const MusicDesktopLyricsStyle(
+          fontSize: 16,
+          position: MusicDesktopLyricsPosition.center,
+        ).toMap();
+        await store.load();
+        expect(store.loaded, isTrue);
+        expect(
+          store.desktopLyricsStyle.value,
+          const MusicDesktopLyricsStyle(
+            fontSize: 16,
+            position: MusicDesktopLyricsPosition.center,
+          ),
+        );
+        expect(store.vinylDisc.value, isFalse);
+      },
+    );
+
+    test(
+      'load treats vinyl record as existing config even when library is not ready',
+      () async {
+        final fake = _FakeLibrary()
+          ..ready = false
+          ..vinylDiscConfigData = const <String, dynamic>{'enabled': true};
+        final store = MusicAppearanceStore(library: fake);
+        addTearDown(store.dispose);
+
+        await store.load();
+
+        expect(store.loaded, isTrue);
+        expect(store.vinylDisc.value, isTrue);
+      },
+    );
+
+    test(
+      'load swallows desktop style and vinyl read errors and stays retryable when nothing loads',
+      () async {
+        final fake = _FakeLibrary()
+          ..ready = false
+          ..throwDesktopStyleRead = true
+          ..throwVinylDiscRead = true;
+        final store = MusicAppearanceStore(library: fake);
+        addTearDown(store.dispose);
+
+        await store.load();
+        expect(store.loaded, isFalse);
+        expect(store.desktopLyricsStyle.value, const MusicDesktopLyricsStyle());
+        expect(store.vinylDisc.value, isFalse);
+
+        fake
+          ..throwDesktopStyleRead = false
+          ..throwVinylDiscRead = false
+          ..ready = true
+          ..desktopStyleConfig = const MusicDesktopLyricsStyle(
+            fontSize: 22,
+            lineCount: 3,
+          ).toMap()
+          ..vinylDiscConfigData = const <String, dynamic>{'enabled': true};
+        await store.load();
+        expect(store.loaded, isTrue);
+        expect(
+          store.desktopLyricsStyle.value,
+          const MusicDesktopLyricsStyle(fontSize: 22, lineCount: 3),
+        );
+        expect(store.vinylDisc.value, isTrue);
+      },
+    );
+
+    test(
+      'load swallows desktop style read errors and still loads other records',
+      () async {
+        final fake = _FakeLibrary()
+          ..throwDesktopStyleRead = true
+          ..throwVinylDiscRead = true
+          ..styleConfig = const MusicLyricsStyle(
+            fontSize: MusicLyricFontSize.large,
+          ).toMap();
+        final store = MusicAppearanceStore(library: fake);
+        addTearDown(store.dispose);
+
+        await store.load();
+
+        expect(store.loaded, isTrue);
+        expect(
+          store.lyricsStyle.value,
+          const MusicLyricsStyle(fontSize: MusicLyricFontSize.large),
+        );
+        expect(store.desktopLyricsStyle.value, const MusicDesktopLyricsStyle());
+        expect(store.vinylDisc.value, isFalse);
+      },
+    );
+
+    test(
+      'load stays retryable when all configs are missing after read errors even if ready',
+      () async {
+        final fake = _FakeLibrary()
+          ..ready = true
+          ..throwDesktopStyleRead = true
+          ..throwVinylDiscRead = true;
+        final store = MusicAppearanceStore(library: fake);
+        addTearDown(store.dispose);
+
+        await store.load();
+        expect(store.loaded, isFalse);
+        expect(store.desktopLyricsStyle.value, const MusicDesktopLyricsStyle());
+        expect(store.vinylDisc.value, isFalse);
+
+        fake
+          ..throwDesktopStyleRead = false
+          ..throwVinylDiscRead = false
+          ..desktopStyleConfig = const MusicDesktopLyricsStyle(
+            fontSize: 26,
+            lineCount: 3,
+          ).toMap()
+          ..vinylDiscConfigData = const <String, dynamic>{'enabled': true};
+        await store.load();
+        expect(store.loaded, isTrue);
+        expect(
+          store.desktopLyricsStyle.value,
+          const MusicDesktopLyricsStyle(fontSize: 26, lineCount: 3),
+        );
+        expect(store.vinylDisc.value, isTrue);
+      },
+    );
+
+    test(
+      'delayed load does not overwrite locally selected desktop style and vinyl disc',
+      () async {
+        final fake = _FakeLibrary()
+          ..ready = false
+          ..throwDesktopStyleSave = true
+          ..throwVinylDiscSave = true;
+        final store = MusicAppearanceStore(library: fake);
+        addTearDown(store.dispose);
+        await store.load();
+        expect(store.loaded, isFalse);
+
+        const localDesktop = MusicDesktopLyricsStyle(
+          fontSize: 32,
+          baseColor: MusicLyricColor.pink,
+          lineCount: 3,
+          position: MusicDesktopLyricsPosition.bottom,
+        );
+        await store.setDesktopLyricsStyle(localDesktop);
+        await store.setVinylDisc(true);
+        expect(store.desktopLyricsStyle.value, localDesktop);
+        expect(store.vinylDisc.value, isTrue);
+        expect(fake.desktopStyleConfig, isNull);
+        expect(fake.vinylDiscConfigData, isNull);
+
+        fake
+          ..ready = true
+          ..throwDesktopStyleSave = false
+          ..throwVinylDiscSave = false
+          ..desktopStyleConfig = const MusicDesktopLyricsStyle(
+            fontSize: 14,
+            baseColor: MusicLyricColor.green,
+          ).toMap()
+          ..vinylDiscConfigData = const <String, dynamic>{'enabled': false};
+        await store.load();
+        expect(store.loaded, isTrue);
+        expect(store.desktopLyricsStyle.value, localDesktop);
+        expect(store.vinylDisc.value, isTrue);
+      },
+    );
+
+    test(
+      'setDesktopLyricsStyle updates notifier before persistence finishes',
+      () async {
+        final fake = _FakeLibrary()..desktopStyleSaveGate = Completer<void>();
+        final store = MusicAppearanceStore(library: fake);
+        addTearDown(store.dispose);
+        var notices = 0;
+        store.desktopLyricsStyle.addListener(() => notices++);
+        const next = MusicDesktopLyricsStyle(
+          fontSize: 28,
+          baseColor: MusicLyricColor.pink,
+          highlightColor: MusicLyricColor.yellow,
+          gradientEndColor: MusicLyricColor.red,
+          karaokeGradient: false,
+          lineCount: 3,
+          position: MusicDesktopLyricsPosition.bottom,
+        );
+
+        final future = store.setDesktopLyricsStyle(next);
+
+        expect(store.desktopLyricsStyle.value, next);
+        expect(notices, 1);
+        expect(fake.desktopStyleSaves, 1);
+        expect(fake.desktopStyleConfig, isNull);
+
+        fake.desktopStyleSaveGate!.complete();
+        await future;
+        expect(fake.desktopStyleConfig, next.toMap());
+        expect(store.desktopLyricsStyle.value, next);
+      },
+    );
+
+    test('setDesktopLyricsStyle swallows persistence failures', () async {
+      final fake = _FakeLibrary()..throwDesktopStyleSave = true;
+      final store = MusicAppearanceStore(library: fake);
+      addTearDown(store.dispose);
+      const next = MusicDesktopLyricsStyle(
+        fontSize: 30,
+        baseColor: MusicLyricColor.green,
+      );
+
+      await expectLater(store.setDesktopLyricsStyle(next), completes);
+
+      expect(fake.desktopStyleSaves, 1);
+      expect(fake.desktopStyleConfig, isNull);
+      expect(store.desktopLyricsStyle.value, next);
+    });
+
+    test(
+      'setDesktopLyricsStyle normalizes before notifying and persisting',
+      () async {
+        final fake = _FakeLibrary();
+        final store = MusicAppearanceStore(library: fake);
+        addTearDown(store.dispose);
+        var notices = 0;
+        store.desktopLyricsStyle.addListener(() => notices++);
+        const invalid = MusicDesktopLyricsStyle(fontSize: 99, lineCount: 9);
+        const normalized = MusicDesktopLyricsStyle(fontSize: 40, lineCount: 2);
+
+        await store.setDesktopLyricsStyle(invalid);
+
+        expect(notices, 1);
+        expect(store.desktopLyricsStyle.value, normalized);
+        expect(fake.desktopStyleConfig, normalized.toMap());
+      },
+    );
+
+    test('setVinylDisc updates notifier before persistence finishes', () async {
+      final fake = _FakeLibrary()..vinylDiscSaveGate = Completer<void>();
+      final store = MusicAppearanceStore(library: fake);
+      addTearDown(store.dispose);
+      var notices = 0;
+      store.vinylDisc.addListener(() => notices++);
+
+      final future = store.setVinylDisc(true);
+
+      expect(store.vinylDisc.value, isTrue);
+      expect(notices, 1);
+      expect(fake.vinylDiscSaves, 1);
+      expect(fake.vinylDiscConfigData, isNull);
+
+      fake.vinylDiscSaveGate!.complete();
+      await future;
+      expect(fake.vinylDiscConfigData, const <String, dynamic>{
+        'enabled': true,
+      });
+      expect(store.vinylDisc.value, isTrue);
+    });
+
+    test('setVinylDisc swallows persistence failures', () async {
+      final fake = _FakeLibrary()..throwVinylDiscSave = true;
+      final store = MusicAppearanceStore(library: fake);
+      addTearDown(store.dispose);
+
+      await expectLater(store.setVinylDisc(true), completes);
+
+      expect(fake.vinylDiscSaves, 1);
+      expect(fake.vinylDiscConfigData, isNull);
+      expect(store.vinylDisc.value, isTrue);
+    });
   });
 
   group('MusicAppearanceStore (real library)', () {
@@ -2375,6 +3139,66 @@ void main() {
       expect(second.loaded, isTrue);
       expect(second.spectrumStyle.value, style);
     });
+
+    test(
+      'persists desktop lyrics style and vinyl disc and restores on a new store',
+      () async {
+        final first = MusicAppearanceStore(library: library);
+        addTearDown(first.dispose);
+        await first.load();
+        expect(first.loaded, isTrue);
+        const desktop = MusicDesktopLyricsStyle(
+          fontSize: 31,
+          baseColor: MusicLyricColor.pink,
+          highlightColor: MusicLyricColor.cyan,
+          gradientEndColor: MusicLyricColor.yellow,
+          karaokeGradient: false,
+          lineCount: 3,
+          position: MusicDesktopLyricsPosition.center,
+        );
+        final changesBefore = library.changes.value;
+        final schemaBefore = Hive.box<dynamic>(
+          MusicLibraryStore.boxName,
+        ).get('meta:schemaVersion');
+
+        await first.setDesktopLyricsStyle(desktop);
+        await first.setVinylDisc(true);
+
+        expect(library.desktopLyricsStyleConfig(), desktop.toMap());
+        expect(library.vinylDiscConfig(), const <String, dynamic>{
+          'enabled': true,
+        });
+        expect(library.changes.value, changesBefore);
+        expect(
+          Hive.box<dynamic>(
+            MusicLibraryStore.boxName,
+          ).get('meta:schemaVersion'),
+          schemaBefore,
+        );
+        // 读取返回独立副本：修改副本不影响已存记录。
+        final copy = library.desktopLyricsStyleConfig()!;
+        copy['fontSize'] = 12.0;
+        expect(library.desktopLyricsStyleConfig(), desktop.toMap());
+
+        final second = MusicAppearanceStore(library: library);
+        addTearDown(second.dispose);
+        await second.load();
+        expect(second.loaded, isTrue);
+        expect(second.desktopLyricsStyle.value, desktop);
+        expect(second.vinylDisc.value, isTrue);
+        expect(second.lyricsStyle.value, const MusicLyricsStyle());
+
+        await second.setVinylDisc(false);
+        expect(library.vinylDiscConfig(), const <String, dynamic>{
+          'enabled': false,
+        });
+        final third = MusicAppearanceStore(library: library);
+        addTearDown(third.dispose);
+        await third.load();
+        expect(third.vinylDisc.value, isFalse);
+        expect(third.desktopLyricsStyle.value, desktop);
+      },
+    );
 
     test('importCustomBackground writes a real file and restores it', () async {
       final appearance = MusicAppearanceStore(library: library);

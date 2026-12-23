@@ -267,6 +267,8 @@ class MusicLibraryStore {
   static const _recentPlayedKey = 'state:recent_played';
   static const _desktopLyricsKey = 'state:desktop_lyrics';
   static const _spectrumStyleKey = 'state:spectrum_style';
+  static const _desktopLyricsStyleKey = 'state:desktop_lyrics_style';
+  static const _vinylDiscKey = 'state:vinyl_disc';
   static const _playbackSettingsKey = 'state:playback_settings';
   static const _playlistPrefix = 'playlist:';
   static const _schemaVersionKey = 'meta:schemaVersion';
@@ -1292,6 +1294,25 @@ class MusicLibraryStore {
   /// `StateError('音乐库存储不可用')`，写失败原样抛出；不 bump [changes]。
   Future<void> saveSpectrumStyleConfig(Map<String, dynamic> config) =>
       _saveConfigMap(_spectrumStyleKey, config);
+
+  /// 读取 `state:desktop_lyrics_style` 的原始配置 map（box 不可用/非 Map →
+  /// null）。返回独立副本，调用方修改不会影响已存储记录。
+  Map<String, dynamic>? desktopLyricsStyleConfig() =>
+      _readConfigMap(_desktopLyricsStyleKey);
+
+  /// 经 `_serialize` 写 `state:desktop_lyrics_style`；box 不可用抛
+  /// `StateError('音乐库存储不可用')`，写失败原样抛出；不 bump [changes]。
+  Future<void> saveDesktopLyricsStyleConfig(Map<String, dynamic> config) =>
+      _saveConfigMap(_desktopLyricsStyleKey, config);
+
+  /// 读取 `state:vinyl_disc` 的原始配置 map（box 不可用/非 Map → null）。
+  /// 返回独立副本，调用方修改不会影响已存储记录。
+  Map<String, dynamic>? vinylDiscConfig() => _readConfigMap(_vinylDiscKey);
+
+  /// 经 `_serialize` 写 `state:vinyl_disc`；box 不可用抛
+  /// `StateError('音乐库存储不可用')`，写失败原样抛出；不 bump [changes]。
+  Future<void> saveVinylDiscConfig(Map<String, dynamic> config) =>
+      _saveConfigMap(_vinylDiscKey, config);
 
   Map<String, dynamic>? _readConfigMap(String key) {
     final box = _box;

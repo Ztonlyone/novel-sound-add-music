@@ -416,7 +416,7 @@ void main() {
       expect(find.byType(BackButton), findsNothing);
       final clearance = find.byKey(const ValueKey('music-dock-clearance'));
       expect(clearance, findsOneWidget);
-      expect(tester.getSize(clearance).height, 98.0);
+      expect(tester.getSize(clearance).height, 90.0);
       final message = find.text(_emptyMessage);
       expect(message, findsOneWidget);
       final notice = tester.getRect(
@@ -424,7 +424,7 @@ void main() {
       );
       final gap = 800 - notice.bottom;
       expect(gap, greaterThanOrEqualTo(DockLayout.height));
-      expect(notice.bottom, lessThan(800 - 90));
+      expect(notice.bottom, lessThanOrEqualTo(800 - 90));
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     });

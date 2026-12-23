@@ -77,7 +77,11 @@ int desktopLyricsColorArgb(MusicLyricColor color, {bool highlight = false}) {
   }
 }
 
-/// Logical font size (sp) for the native overlay; matches fullscreen page.
+/// Logical font size (sp) for the fullscreen lyrics font-size preset.
+///
+/// Desktop lyrics now carry their own [MusicDesktopLyricsStyle.fontSize]
+/// (default 20sp) and no longer derive their size from this mapping; kept as
+/// the reference scale shared with the fullscreen page.
 double desktopLyricsFontSizeSp(MusicLyricFontSize size) {
   switch (size) {
     case MusicLyricFontSize.small:
@@ -89,17 +93,30 @@ double desktopLyricsFontSizeSp(MusicLyricFontSize size) {
   }
 }
 
-/// Builds the `style` map of the native `show` payload.
-Map<String, dynamic> buildDesktopLyricsStyle(MusicLyricsStyle style) =>
-    <String, dynamic>{
-      'baseColor': desktopLyricsColorArgb(style.baseColor),
-      'highlightColor': desktopLyricsColorArgb(
-        style.highlightColor,
-        highlight: true,
-      ),
-      'fontSize': desktopLyricsFontSizeSp(style.fontSize),
-      'karaokeGradient': style.karaokeGradient,
-    };
+/// Builds the `style` map of the native `show` payload from the independent
+/// desktop lyrics style.
+///
+/// [MusicDesktopLyricsStyle.gradientEndColor] == [MusicLyricColor.auto]
+/// follows [MusicDesktopLyricsStyle.highlightColor] so the native side sees
+/// identical start/end colors and paints a solid highlight.
+Map<String, dynamic> buildDesktopLyricsStyle(MusicDesktopLyricsStyle style) {
+  final highlightColor = desktopLyricsColorArgb(
+    style.highlightColor,
+    highlight: true,
+  );
+  final highlightEndColor = style.gradientEndColor == MusicLyricColor.auto
+      ? highlightColor
+      : desktopLyricsColorArgb(style.gradientEndColor, highlight: true);
+  return <String, dynamic>{
+    'baseColor': desktopLyricsColorArgb(style.baseColor),
+    'highlightColor': highlightColor,
+    'highlightEndColor': highlightEndColor,
+    'fontSize': normalizeMusicDesktopLyricsFontSize(style.fontSize),
+    'karaokeGradient': style.karaokeGradient,
+    'lineCount': normalizeMusicDesktopLyricsLineCount(style.lineCount),
+    'position': style.position.name,
+  };
+}
 
 int _lineFallbackEndMs(LrcLine line, Duration? trackDuration) {
   final startMs = line.timestamp.inMilliseconds;
@@ -121,7 +138,7 @@ Map<String, dynamic> buildDesktopLyricsPayload({
   required MusicTrack? track,
   required Duration position,
   required bool playing,
-  required MusicLyricsStyle style,
+  required MusicDesktopLyricsStyle style,
 }) {
   final nonEmpty = <LrcLine>[
     if (document != null && document.synced)
@@ -241,8 +258,8 @@ class MusicDesktopLyricsController implements MusicDesktopLyrics {
   bool _supported = false;
   bool _shown = false;
 
-  /// 最近一次成功 `show` 的原生样式载荷；用于跳过仅涉及应用内歌词面板
-  /// （字体/对齐/背景透明度）的样式变更，避免无意义地重发 `show`。
+  /// 最近一次成功 `show` 的原生样式载荷；用于跳过规范化后未变的桌面样式
+  /// 重发（例如字号取整后相同），避免无意义的 `show`。
   Map<String, dynamic>? _shownStyle;
   String? _loadingTrackId;
   String? _loadedTrackId;
@@ -348,7 +365,9 @@ class MusicDesktopLyricsController implements MusicDesktopLyrics {
         // 监听注册失败不影响其他能力。
       }
       try {
-        _appearance.lyricsStyle.addListener(_onStyleChanged);
+        // 仅监听独立的桌面歌词样式；全屏歌词面板样式（字体/字号/颜色/对齐/
+        // 背景透明度）变化不会触发原生 show。
+        _appearance.desktopLyricsStyle.addListener(_onStyleChanged);
         _styleListenerAdded = true;
       } catch (_) {
         // 监听注册失败不影响其他能力。
@@ -469,11 +488,11 @@ class MusicDesktopLyricsController implements MusicDesktopLyrics {
     }
   }
 
-  MusicLyricsStyle _safeStyle() {
+  MusicDesktopLyricsStyle _safeStyle() {
     try {
-      return _appearance.lyricsStyle.value;
+      return _appearance.desktopLyricsStyle.value;
     } catch (_) {
-      return const MusicLyricsStyle();
+      return const MusicDesktopLyricsStyle();
     }
   }
 
@@ -727,7 +746,7 @@ class MusicDesktopLyricsController implements MusicDesktopLyrics {
     if (_styleListenerAdded) {
       _styleListenerAdded = false;
       try {
-        _appearance.lyricsStyle.removeListener(_onStyleChanged);
+        _appearance.desktopLyricsStyle.removeListener(_onStyleChanged);
       } catch (_) {}
     }
     final subscription = _eventSubscription;
@@ -851,7 +870,7 @@ class MusicDesktopLyricsController implements MusicDesktopLyrics {
       if (_shown &&
           shownStyle != null &&
           mapEquals(shownStyle, buildDesktopLyricsStyle(_safeStyle()))) {
-        // 仅应用内歌词面板使用的字段变化：原生载荷未变，不重发 show。
+        // 规范化后的原生桌面载荷未变（例如字号取整后相同）：不重发 show。
         return;
       }
       final status = await _showTrackPayload(track, _document);

@@ -400,6 +400,40 @@ class AppLocalizations {
   String get musicDesktopLyricsUnsupported =>
       lookup('musicDesktopLyricsUnsupported');
   String get musicDesktopLyricsFailed => lookup('musicDesktopLyricsFailed');
+  String get musicDesktopLyricsStyleTitle =>
+      lookup('musicDesktopLyricsStyleTitle');
+  String get musicDesktopLyricsStyleOpen =>
+      lookup('musicDesktopLyricsStyleOpen');
+  String get musicDesktopLyricsStyleHint =>
+      lookup('musicDesktopLyricsStyleHint');
+  String get musicDesktopLyricsFontSize => lookup('musicDesktopLyricsFontSize');
+  String musicDesktopLyricsFontSizeValue(String size) =>
+      _formatMessage('musicDesktopLyricsFontSizeValue', {'size': size});
+  String get musicDesktopLyricsGradientEndColor =>
+      lookup('musicDesktopLyricsGradientEndColor');
+  String get musicDesktopLyricsGradientHint =>
+      lookup('musicDesktopLyricsGradientHint');
+  String get musicDesktopLyricsKaraoke => lookup('musicDesktopLyricsKaraoke');
+  String get musicDesktopLyricsKaraokeHint =>
+      lookup('musicDesktopLyricsKaraokeHint');
+  String get musicDesktopLyricsLineCount =>
+      lookup('musicDesktopLyricsLineCount');
+  String musicDesktopLyricsLineCountValue(int count) =>
+      _formatMessage('musicDesktopLyricsLineCountValue', {'count': '$count'});
+  String get musicDesktopLyricsPosition => lookup('musicDesktopLyricsPosition');
+  String get musicDesktopLyricsPositionTop =>
+      lookup('musicDesktopLyricsPositionTop');
+  String get musicDesktopLyricsPositionCenter =>
+      lookup('musicDesktopLyricsPositionCenter');
+  String get musicDesktopLyricsPositionBottom =>
+      lookup('musicDesktopLyricsPositionBottom');
+  String get musicDesktopLyricsPositionHint =>
+      lookup('musicDesktopLyricsPositionHint');
+  String get musicDesktopLyricsReset => lookup('musicDesktopLyricsReset');
+  String get musicVinylDiscTitle => lookup('musicVinylDiscTitle');
+  String get musicVinylDiscHint => lookup('musicVinylDiscHint');
+  String get musicVinylShowLyrics => lookup('musicVinylShowLyrics');
+  String get musicVinylShowRecord => lookup('musicVinylShowRecord');
 
   String get musicSpectrumFormLabel => lookup('musicSpectrumFormLabel');
   String get musicSpectrumFormNeonBars => lookup('musicSpectrumFormNeonBars');
@@ -662,6 +696,27 @@ class AppLocalizations {
     'musicSpectrumColorRainbow': '彩虹',
     'musicSpectrumColorAurora': '极光',
     'musicSpectrumColorCover': '封面取色',
+    'musicDesktopLyricsStyleTitle': '桌面歌词样式',
+    'musicDesktopLyricsStyleOpen': '桌面歌词样式…',
+    'musicDesktopLyricsStyleHint': '桌面悬浮歌词独立设置：字号、颜色、行数和位置，不影响全屏歌词样式',
+    'musicDesktopLyricsFontSize': '字号',
+    'musicDesktopLyricsFontSizeValue': '{size} sp',
+    'musicDesktopLyricsGradientEndColor': '渐变结束色',
+    'musicDesktopLyricsGradientHint': '渐变结束色默认跟随高亮颜色；选择其他颜色后，已唱部分呈卡拉OK式渐变',
+    'musicDesktopLyricsKaraoke': '卡拉OK逐字填充',
+    'musicDesktopLyricsKaraokeHint': '已唱部分从左到右填充；关闭后当前整行显示高亮颜色',
+    'musicDesktopLyricsLineCount': '歌词行数',
+    'musicDesktopLyricsLineCountValue': '{count} 行',
+    'musicDesktopLyricsPosition': '位置',
+    'musicDesktopLyricsPositionTop': '顶部',
+    'musicDesktopLyricsPositionCenter': '中部',
+    'musicDesktopLyricsPositionBottom': '底部',
+    'musicDesktopLyricsPositionHint': '选择位置后悬浮歌词会重新定位，仍可拖动微调',
+    'musicDesktopLyricsReset': '恢复默认',
+    'musicVinylDiscTitle': '黑胶唱片界面',
+    'musicVinylDiscHint': '全屏播放显示旋转唱片，轻触唱片或空白区域切换到歌词',
+    'musicVinylShowLyrics': '切换到歌词',
+    'musicVinylShowRecord': '切换到唱片',
   };
 
   static const Map<String, String> _zhHantMessages = <String, String>{
@@ -910,6 +965,27 @@ class AppLocalizations {
     'musicSpectrumColorRainbow': '彩虹',
     'musicSpectrumColorAurora': '極光',
     'musicSpectrumColorCover': '封面取色',
+    'musicDesktopLyricsStyleTitle': '桌面歌詞樣式',
+    'musicDesktopLyricsStyleOpen': '桌面歌詞樣式…',
+    'musicDesktopLyricsStyleHint': '桌面懸浮歌詞獨立設定：字號、顏色、行數與位置，不影響全螢幕歌詞樣式',
+    'musicDesktopLyricsFontSize': '字號',
+    'musicDesktopLyricsFontSizeValue': '{size} sp',
+    'musicDesktopLyricsGradientEndColor': '漸層結束色',
+    'musicDesktopLyricsGradientHint': '漸層結束色預設跟隨高亮顏色；選擇其他顏色後，已唱部分呈卡拉OK式漸層',
+    'musicDesktopLyricsKaraoke': '卡拉OK逐字填充',
+    'musicDesktopLyricsKaraokeHint': '已唱部分由左至右填充；關閉後目前整行顯示高亮顏色',
+    'musicDesktopLyricsLineCount': '歌詞行數',
+    'musicDesktopLyricsLineCountValue': '{count} 行',
+    'musicDesktopLyricsPosition': '位置',
+    'musicDesktopLyricsPositionTop': '頂部',
+    'musicDesktopLyricsPositionCenter': '中部',
+    'musicDesktopLyricsPositionBottom': '底部',
+    'musicDesktopLyricsPositionHint': '選擇位置後懸浮歌詞會重新定位，仍可拖動微調',
+    'musicDesktopLyricsReset': '恢復預設',
+    'musicVinylDiscTitle': '黑膠唱片介面',
+    'musicVinylDiscHint': '全螢幕播放顯示旋轉唱片，輕觸唱片或空白區域切換至歌詞',
+    'musicVinylShowLyrics': '切換至歌詞',
+    'musicVinylShowRecord': '切換至唱片',
   };
 
   static const Map<String, String> _enMessages = <String, String>{
@@ -1179,6 +1255,32 @@ class AppLocalizations {
     'musicSpectrumColorRainbow': 'Rainbow',
     'musicSpectrumColorAurora': 'Aurora',
     'musicSpectrumColorCover': 'Cover',
+    'musicDesktopLyricsStyleTitle': 'Desktop lyrics style',
+    'musicDesktopLyricsStyleOpen': 'Desktop lyrics style…',
+    'musicDesktopLyricsStyleHint':
+        'Customize the desktop overlay separately from fullscreen lyrics: size, colors, lines and position',
+    'musicDesktopLyricsFontSize': 'Font size',
+    'musicDesktopLyricsFontSizeValue': '{size} sp',
+    'musicDesktopLyricsGradientEndColor': 'Gradient end color',
+    'musicDesktopLyricsGradientHint':
+        'Defaults to the highlight color; choose another color for a karaoke gradient fill',
+    'musicDesktopLyricsKaraoke': 'Karaoke fill',
+    'musicDesktopLyricsKaraokeHint':
+        'Fills the current line from left to right; when off, the whole line uses the highlight color',
+    'musicDesktopLyricsLineCount': 'Lyric lines',
+    'musicDesktopLyricsLineCountValue': '{count} line(s)',
+    'musicDesktopLyricsPosition': 'Position',
+    'musicDesktopLyricsPositionTop': 'Top',
+    'musicDesktopLyricsPositionCenter': 'Center',
+    'musicDesktopLyricsPositionBottom': 'Bottom',
+    'musicDesktopLyricsPositionHint':
+        'Changing position re-anchors the overlay; you can still drag to fine-tune',
+    'musicDesktopLyricsReset': 'Reset',
+    'musicVinylDiscTitle': 'Vinyl record view',
+    'musicVinylDiscHint':
+        'Shows a spinning record on fullscreen playback; tap the record or empty area to switch to lyrics',
+    'musicVinylShowLyrics': 'Show lyrics',
+    'musicVinylShowRecord': 'Show record',
   };
 }
 

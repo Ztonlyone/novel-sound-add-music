@@ -1194,6 +1194,8 @@ void main() {
     bool embeddedInShell = false,
     EdgeInsets? mediaPadding,
     EdgeInsets? mediaViewPadding,
+    EdgeInsets? mediaViewInsets,
+    bool consumeViewInsets = false,
     double textScale = 1.0,
     Locale? locale,
   }) async {
@@ -1211,13 +1213,27 @@ void main() {
       dockHidden: dockHidden,
     );
     Widget home = page;
-    if (mediaPadding != null || mediaViewPadding != null) {
+    if (mediaPadding != null ||
+        mediaViewPadding != null ||
+        mediaViewInsets != null) {
       final inner = home;
       home = Builder(
         builder: (context) => MediaQuery(
-          data: MediaQuery.of(
-            context,
-          ).copyWith(padding: mediaPadding, viewPadding: mediaViewPadding),
+          data: MediaQuery.of(context).copyWith(
+            padding: mediaPadding,
+            viewPadding: mediaViewPadding,
+            viewInsets: mediaViewInsets,
+          ),
+          child: inner,
+        ),
+      );
+    }
+    if (consumeViewInsets) {
+      final inner = home;
+      home = Builder(
+        builder: (context) => MediaQuery.removeViewInsets(
+          context: context,
+          removeBottom: true,
           child: inner,
         ),
       );
@@ -3651,7 +3667,7 @@ void main() {
     });
 
     testWidgets(
-      'embeddedInShell + dockHidden：clearance 初始 98，隐藏折叠为系统安全区 34，恢复后再回到 98',
+      'embeddedInShell + dockHidden：clearance 初始 90，隐藏折叠为系统安全区 34，恢复后再回到 90',
       (tester) async {
         await tester.binding.setSurfaceSize(const Size(360, 800));
         addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -3669,7 +3685,7 @@ void main() {
         );
         final clearance = find.byKey(const ValueKey('music-dock-clearance'));
         expect(clearance, findsOneWidget);
-        expect(tester.getSize(clearance).height, 98.0);
+        expect(tester.getSize(clearance).height, 90.0);
         expect(find.byType(BackButton), findsNothing);
 
         dockHidden.value = true;
@@ -3678,7 +3694,7 @@ void main() {
 
         dockHidden.value = false;
         await tester.pumpAndSettle();
-        expect(tester.getSize(clearance).height, 98.0);
+        expect(tester.getSize(clearance).height, 90.0);
 
         // 未注入 dockHidden 时回退全局 shellDockHidden。
         await unmountPage(tester);
@@ -3691,13 +3707,13 @@ void main() {
         final fallbackClearance = find.byKey(
           const ValueKey('music-dock-clearance'),
         );
-        expect(tester.getSize(fallbackClearance).height, 98.0);
+        expect(tester.getSize(fallbackClearance).height, 90.0);
         shellDockHidden.value = true;
         await tester.pumpAndSettle();
         expect(tester.getSize(fallbackClearance).height, 0.0);
         shellDockHidden.value = false;
         await tester.pumpAndSettle();
-        expect(tester.getSize(fallbackClearance).height, 98.0);
+        expect(tester.getSize(fallbackClearance).height, 90.0);
         expect(tester.takeException(), isNull);
       },
     );
@@ -3736,58 +3752,115 @@ void main() {
           expect(layer, findsOneWidget);
           expect(spectrum.state.value.active, isTrue);
 
+          // inactive：不停止，仍显示频谱层。
           tester.binding.handleAppLifecycleStateChanged(
             AppLifecycleState.inactive,
           );
           await tester.pump();
           expect(spectrum.stopCalls, 0);
+          expect(spectrum.state.value.active, isTrue);
           expect(layer, findsOneWidget);
+
+          // 真实时序 inactive → hidden → paused：hidden 与 paused 都会停止。
+          // （页面含搜索输入框后需遵循框架 AppLifecycleListener 的合法转移。）
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.hidden,
+          );
+          await tester.pump();
+          expect(spectrum.stopCalls, 1);
+          expect(spectrum.state.value.active, isFalse);
 
           tester.binding.handleAppLifecycleStateChanged(
             AppLifecycleState.paused,
           );
           await tester.pump();
-          expect(spectrum.stopCalls, 1);
-          expect(spectrum.state.value.active, isFalse);
+          expect(spectrum.stopCalls, 2);
 
-          // 后台期间帧被暂停，恢复前台后画布随 inactive state 移除。
+          // 恢复前台 paused → hidden → inactive → resumed：不重启频谱，
+          // 画布随 inactive state 移除。
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.hidden,
+          );
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.inactive,
+          );
           tester.binding.handleAppLifecycleStateChanged(
             AppLifecycleState.resumed,
           );
           await tester.pump();
-          expect(spectrum.stopCalls, 1);
+          expect(spectrum.stopCalls, 3);
           expect(spectrum.startCalls, 0);
           expect(spectrum.state.value.active, isFalse);
           expect(layer, findsNothing);
 
-          for (final lifecycle in const <AppLifecycleState>[
+          // hidden：从 resumed 经 inactive 进入 hidden，停止并移除频谱层，
+          // 回前台（hidden → inactive → resumed）不重启。
+          spectrum.state.value = MusicSpectrumState(
+            active: true,
+            bars: List<double>.filled(kSpectrumBarCount, 0.5),
+          );
+          await tester.pump();
+          expect(layer, findsOneWidget);
+          var stopsBefore = spectrum.stopCalls;
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.inactive,
+          );
+          tester.binding.handleAppLifecycleStateChanged(
             AppLifecycleState.hidden,
-            AppLifecycleState.detached,
-          ]) {
-            spectrum.state.value = MusicSpectrumState(
-              active: true,
-              bars: List<double>.filled(kSpectrumBarCount, 0.5),
-            );
-            await tester.pump();
-            expect(layer, findsOneWidget, reason: '$lifecycle');
-            final stopsBefore = spectrum.stopCalls;
-            tester.binding.handleAppLifecycleStateChanged(lifecycle);
-            await tester.pump();
-            expect(spectrum.stopCalls, stopsBefore + 1, reason: '$lifecycle');
-            expect(spectrum.state.value.active, isFalse, reason: '$lifecycle');
-            tester.binding.handleAppLifecycleStateChanged(
-              AppLifecycleState.resumed,
-            );
-            await tester.pump();
-            expect(layer, findsNothing, reason: '$lifecycle');
-          }
+          );
+          await tester.pump();
+          expect(spectrum.stopCalls, stopsBefore + 1);
+          expect(spectrum.state.value.active, isFalse);
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.inactive,
+          );
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.resumed,
+          );
+          await tester.pump();
+          expect(spectrum.stopCalls, stopsBefore + 1);
           expect(spectrum.startCalls, 0);
+          expect(layer, findsNothing);
+
+          // detached：需经 paused 到达；paused 与 detached 都会停止。
+          spectrum.state.value = MusicSpectrumState(
+            active: true,
+            bars: List<double>.filled(kSpectrumBarCount, 0.5),
+          );
+          await tester.pump();
+          expect(layer, findsOneWidget);
+          stopsBefore = spectrum.stopCalls;
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.inactive,
+          );
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.hidden,
+          );
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.paused,
+          );
+          await tester.pump();
+          expect(spectrum.stopCalls, stopsBefore + 2);
+          expect(spectrum.state.value.active, isFalse);
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.detached,
+          );
+          await tester.pump();
+          expect(spectrum.stopCalls, stopsBefore + 3);
+          // detached 后可直接回 resumed，不重启频谱；恢复帧后画布移除。
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.resumed,
+          );
+          await tester.pump();
+          expect(spectrum.stopCalls, stopsBefore + 3);
+          expect(spectrum.startCalls, 0);
+          expect(layer, findsNothing);
           expect(tester.takeException(), isNull);
 
           // 页面卸载也停止频谱。
-          final stopsBefore = spectrum.stopCalls;
+          final stopsBeforeUnmount = spectrum.stopCalls;
           await unmountPage(tester);
-          expect(spectrum.stopCalls, stopsBefore + 1);
+          expect(spectrum.stopCalls, stopsBeforeUnmount + 1);
         } finally {
           await unmountPage(tester);
         }
@@ -3969,7 +4042,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       final clearance = find.byKey(const ValueKey('music-dock-clearance'));
-      expect(tester.getSize(clearance).height, 98.0);
+      expect(tester.getSize(clearance).height, 90.0);
       first.value = true;
       await tester.pumpAndSettle();
       expect(tester.getSize(clearance).height, 34.0);
@@ -3977,16 +4050,16 @@ void main() {
       // 父级重建换成第二个 notifier：ValueListenableBuilder 重新绑定。
       setHostState(() => active = second);
       await tester.pumpAndSettle();
-      expect(tester.getSize(clearance).height, 98.0);
+      expect(tester.getSize(clearance).height, 90.0);
       first.value = false;
       await tester.pump();
-      expect(tester.getSize(clearance).height, 98.0);
+      expect(tester.getSize(clearance).height, 90.0);
       second.value = true;
       await tester.pumpAndSettle();
       expect(tester.getSize(clearance).height, 34.0);
       second.value = false;
       await tester.pumpAndSettle();
-      expect(tester.getSize(clearance).height, 98.0);
+      expect(tester.getSize(clearance).height, 90.0);
       expect(tester.takeException(), isNull);
     });
 
@@ -4993,7 +5066,10 @@ void main() {
     expect(tester.widget<ChoiceChip>(customFinder).selected, isFalse);
 
     // 预设 1× 恢复默认。
-    await tester.tap(find.byKey(const ValueKey('music-playback-rate-1')));
+    final rateOne = find.byKey(const ValueKey('music-playback-rate-1'));
+    await tester.ensureVisible(rateOne);
+    await tester.pumpAndSettle();
+    await tester.tap(rateOne);
     await tester.pump();
     expect(player.playbackSettings.playbackRate, 1.0);
     expect(rateValue(), '1×');
@@ -5448,5 +5524,1442 @@ void main() {
     expect(find.byKey(const ValueKey('music-recent-empty')), findsOneWidget);
     expect(find.text('已清空播放记录'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  group('曲库歌曲搜索（§21）', () {
+    MusicTrack searchTrack(
+      String id, {
+      required String title,
+      String artist = '',
+      String album = '',
+      int addedAt = 0,
+      int durationMs = 60000,
+    }) {
+      final file = audioFile('$id.mp3');
+      return trackFromMap(
+        trackMap(
+          id: id,
+          title: title,
+          artist: artist,
+          album: album,
+          filePath: file.path,
+          addedAt: addedAt,
+          durationMs: durationMs,
+        ),
+      );
+    }
+
+    testWidgets('歌曲分段常驻搜索栏：中英文/多词/全角/标点过滤、计数与清空', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      store = _FakeStore(
+        tracks: [
+          searchTrack(
+            'sr1',
+            title: '晴天',
+            artist: '周杰伦',
+            album: '叶惠美',
+            addedAt: 1,
+          ),
+          searchTrack(
+            'sr2',
+            title: 'Shape of You',
+            artist: 'Ed Sheeran',
+            album: 'Divide',
+            addedAt: 2,
+          ),
+          searchTrack(
+            'sr3',
+            title: '稻香',
+            artist: '周杰伦',
+            album: '魔杰座',
+            addedAt: 3,
+          ),
+        ],
+      );
+      await mountPage(tester);
+      final field = find.byKey(const ValueKey('music-library-search-field'));
+      expect(field, findsOneWidget);
+      expect(find.text('搜索歌曲、歌手或专辑'), findsOneWidget);
+      expect(
+        find.descendant(of: field, matching: find.byIcon(LucideIcons.search)),
+        findsOneWidget,
+      );
+      for (final id in const ['sr1', 'sr2', 'sr3']) {
+        expect(find.byKey(ValueKey('music-track-$id')), findsOneWidget);
+      }
+      expect(
+        find.byKey(const ValueKey('music-library-search-count')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('music-library-search-clear')),
+        findsNothing,
+      );
+      expect(
+        tester.getTopLeft(find.byKey(const ValueKey('music-track-sr1'))).dy,
+        lessThan(
+          tester.getTopLeft(find.byKey(const ValueKey('music-track-sr2'))).dy,
+        ),
+      );
+      expect(
+        tester.getTopLeft(find.byKey(const ValueKey('music-track-sr2'))).dy,
+        lessThan(
+          tester.getTopLeft(find.byKey(const ValueKey('music-track-sr3'))).dy,
+        ),
+      );
+
+      // 中文标题/歌手。
+      await tester.enterText(field, '晴天');
+      await tester.pump();
+      expect(find.byKey(const ValueKey('music-track-sr1')), findsOneWidget);
+      expect(find.byKey(const ValueKey('music-track-sr2')), findsNothing);
+      expect(find.byKey(const ValueKey('music-track-sr3')), findsNothing);
+      expect(find.text('找到 1 首歌曲'), findsOneWidget);
+      final clear = find.byKey(const ValueKey('music-library-search-clear'));
+      expect(clear, findsOneWidget);
+      expect(find.byTooltip('清空搜索'), findsOneWidget);
+
+      // 英文大小写、多词 AND 与全角 ASCII/全角空格。
+      for (final query in const [
+        'shape',
+        'SHAPE OF',
+        'ed sheeran',
+        'divide',
+        'ｓｈａｐｅ　ｏｆ',
+      ]) {
+        await tester.enterText(field, query);
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey('music-track-sr2')),
+          findsOneWidget,
+          reason: query,
+        );
+        expect(
+          find.byKey(const ValueKey('music-track-sr1')),
+          findsNothing,
+          reason: query,
+        );
+        expect(
+          find.byKey(const ValueKey('music-track-sr3')),
+          findsNothing,
+          reason: query,
+        );
+        expect(find.text('找到 1 首歌曲'), findsOneWidget, reason: query);
+      }
+
+      // 多关键词跨字段 AND（歌手 + 标题/专辑），中英文标点作分隔。
+      await tester.enterText(field, '周杰伦');
+      await tester.pump();
+      expect(find.byKey(const ValueKey('music-track-sr1')), findsOneWidget);
+      expect(find.byKey(const ValueKey('music-track-sr2')), findsNothing);
+      expect(find.byKey(const ValueKey('music-track-sr3')), findsOneWidget);
+      expect(find.text('找到 2 首歌曲'), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.byKey(const ValueKey('music-track-sr1'))).dy,
+        lessThan(
+          tester.getTopLeft(find.byKey(const ValueKey('music-track-sr3'))).dy,
+        ),
+      );
+      for (final query in const ['周杰伦 稻香', '周杰伦·稻香', '稻香，周杰伦。']) {
+        await tester.enterText(field, query);
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey('music-track-sr3')),
+          findsOneWidget,
+          reason: query,
+        );
+        expect(
+          find.byKey(const ValueKey('music-track-sr1')),
+          findsNothing,
+          reason: query,
+        );
+        expect(find.text('找到 1 首歌曲'), findsOneWidget, reason: query);
+      }
+      await tester.enterText(field, '周杰伦 叶惠美');
+      await tester.pump();
+      expect(find.byKey(const ValueKey('music-track-sr1')), findsOneWidget);
+      expect(find.byKey(const ValueKey('music-track-sr3')), findsNothing);
+      expect(find.text('找到 1 首歌曲'), findsOneWidget);
+
+      // 空白/纯标点查询视为无搜索：全部显示，不计数也不显示清空按钮。
+      for (final query in const ['   ', '·', '，。', '  ·  ']) {
+        await tester.enterText(field, query);
+        await tester.pump();
+        for (final id in const ['sr1', 'sr2', 'sr3']) {
+          expect(
+            find.byKey(ValueKey('music-track-$id')),
+            findsOneWidget,
+            reason: query,
+          );
+        }
+        expect(
+          find.byKey(const ValueKey('music-library-search-count')),
+          findsNothing,
+          reason: query,
+        );
+        expect(
+          find.byKey(const ValueKey('music-library-search-clear')),
+          findsNothing,
+          reason: query,
+        );
+      }
+
+      // 清空按钮恢复完整列表与初始状态。
+      await tester.enterText(field, '晴天');
+      await tester.pump();
+      expect(clear, findsOneWidget);
+      await tester.tap(clear);
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(field).controller?.text, isEmpty);
+      for (final id in const ['sr1', 'sr2', 'sr3']) {
+        expect(find.byKey(ValueKey('music-track-$id')), findsOneWidget);
+      }
+      expect(
+        find.byKey(const ValueKey('music-library-search-count')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('music-library-search-clear')),
+        findsNothing,
+      );
+      expect(tester.takeException(), isNull);
+      await unmountPage(tester);
+    });
+
+    testWidgets('歌曲搜索无结果：空态、计数 0、提示与空态清空恢复', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      store = _FakeStore(
+        tracks: [
+          searchTrack('nr1', title: '晴天', addedAt: 1),
+          searchTrack('nr2', title: '稻香', addedAt: 2),
+        ],
+      );
+      await mountPage(tester);
+      final field = find.byKey(const ValueKey('music-library-search-field'));
+      await tester.enterText(field, '不存在');
+      await tester.pump();
+      expect(find.byKey(const ValueKey('music-track-nr1')), findsNothing);
+      expect(find.byKey(const ValueKey('music-track-nr2')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('music-library-search-empty')),
+        findsOneWidget,
+      );
+      expect(find.text('没有找到匹配的歌曲'), findsOneWidget);
+      expect(find.text('换个关键词试试，中英文均可搜索'), findsOneWidget);
+      expect(find.text('找到 0 首歌曲'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('music-library-search-count')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('music-library-search-clear')),
+        findsOneWidget,
+      );
+      final emptyClear = find.byKey(
+        const ValueKey('music-library-search-empty-clear'),
+      );
+      expect(emptyClear, findsOneWidget);
+      expect(
+        find.ancestor(
+          of: emptyClear,
+          matching: find.byType(SingleChildScrollView),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: emptyClear, matching: find.text('清空搜索')),
+        findsOneWidget,
+      );
+      await tester.tap(emptyClear);
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(field).controller?.text, isEmpty);
+      expect(
+        find.byKey(const ValueKey('music-library-search-empty')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('music-library-search-count')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('music-library-search-clear')),
+        findsNothing,
+      );
+      expect(find.byKey(const ValueKey('music-track-nr1')), findsOneWidget);
+      expect(find.byKey(const ValueKey('music-track-nr2')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await unmountPage(tester);
+    });
+
+    testWidgets('无结果空态可滚动并预留底部 viewPadding 安全区', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      store = _FakeStore(tracks: [searchTrack('bi1', title: '晴天', addedAt: 1)]);
+      await mountPage(
+        tester,
+        mediaPadding: const EdgeInsets.only(bottom: 48),
+        mediaViewPadding: const EdgeInsets.only(bottom: 48),
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('music-library-search-field')),
+        '不存在',
+      );
+      await tester.pump();
+      final clear = find.byKey(
+        const ValueKey('music-library-search-empty-clear'),
+      );
+      expect(clear, findsOneWidget);
+      expect(tester.getRect(clear).bottom, lessThanOrEqualTo(844 - 48));
+      final scroll = find.ancestor(
+        of: find.byKey(const ValueKey('music-library-search-empty')),
+        matching: find.byType(SingleChildScrollView),
+      );
+      expect(scroll, findsOneWidget);
+      expect(
+        tester
+            .widget<SingleChildScrollView>(scroll)
+            .padding
+            ?.resolve(TextDirection.ltr)
+            .bottom,
+        72.0,
+      );
+      expect(tester.takeException(), isNull);
+      await unmountPage(tester);
+    });
+
+    testWidgets('点击过滤结果以当前可见列表为播放队列并重定位索引', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      store = _FakeStore(
+        tracks: [
+          searchTrack('q1', title: '晴天', artist: '周杰伦', addedAt: 1),
+          searchTrack(
+            'q2',
+            title: 'Shape of You',
+            artist: 'Ed Sheeran',
+            addedAt: 2,
+          ),
+          searchTrack('q3', title: '稻香', artist: '周杰伦', addedAt: 3),
+        ],
+      );
+      final player = _FakePlayer(const <MusicTrack>[]);
+      await mountPage(tester, player: player);
+      final field = find.byKey(const ValueKey('music-library-search-field'));
+      await tester.enterText(field, '周杰伦');
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('music-track-q3')));
+      await tester.pump();
+      expect(player.queue.map((t) => t.id).toList(), ['q1', 'q3']);
+      expect(player.current?.id, 'q3');
+
+      await tester.enterText(field, 'shape');
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('music-track-q2')));
+      await tester.pump();
+      expect(player.queue.map((t) => t.id).toList(), ['q2']);
+      expect(player.current?.id, 'q2');
+
+      await tester.tap(
+        find.byKey(const ValueKey('music-library-search-clear')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('music-track-q1')));
+      await tester.pump();
+      expect(player.queue.map((t) => t.id).toList(), ['q1', 'q2', 'q3']);
+      expect(player.current?.id, 'q1');
+      expect(tester.takeException(), isNull);
+      await unmountPage(tester);
+    });
+
+    testWidgets('搜索中收藏、长按加入歌单与删除仍作用于真实曲目且保留查询', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      store = _FakeStore(
+        tracks: [
+          searchTrack('act1', title: '晴天', artist: '周杰伦', addedAt: 1),
+          searchTrack(
+            'act2',
+            title: 'Shape of You',
+            artist: 'Ed Sheeran',
+            addedAt: 2,
+          ),
+          searchTrack('act3', title: '稻香', artist: '周杰伦', addedAt: 3),
+        ],
+      );
+      final commute = await store.createPlaylist('通勤');
+      final player = _FakePlayer(const <MusicTrack>[]);
+      await mountPage(tester, player: player);
+      final field = find.byKey(const ValueKey('music-library-search-field'));
+      await tester.enterText(field, '周杰伦');
+      await tester.pump();
+      expect(find.byKey(const ValueKey('music-track-act1')), findsOneWidget);
+      expect(find.byKey(const ValueKey('music-track-act2')), findsNothing);
+      expect(find.byKey(const ValueKey('music-track-act3')), findsOneWidget);
+
+      // 收藏真实曲目后查询保留、过滤结果与计数刷新。
+      await tester.tap(find.byKey(const ValueKey('music-favorite-act1')));
+      await tester.pumpAndSettle();
+      expect(store.isFavorite('act1'), isTrue);
+      expect(tester.widget<TextField>(field).controller?.text, '周杰伦');
+      expect(find.text('找到 2 首歌曲'), findsOneWidget);
+
+      // 长按过滤结果仍加入真实曲目。
+      await tester.longPress(find.byKey(const ValueKey('music-track-act3')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('music-add-to-playlist-sheet')),
+        findsOneWidget,
+      );
+      await tester.tap(
+        find.byKey(ValueKey('music-add-to-playlist-${commute.id}')),
+      );
+      await tester.pumpAndSettle();
+      expect(store.playlistById(commute.id)?.trackIds, ['act3']);
+      expect(
+        find.byKey(const ValueKey('music-add-to-playlist-sheet')),
+        findsNothing,
+      );
+      expect(tester.widget<TextField>(field).controller?.text, '周杰伦');
+      expect(find.text('找到 2 首歌曲'), findsOneWidget);
+
+      // 删除真实曲目后按查询重新过滤/计数。
+      await tester.tap(find.byKey(const ValueKey('music-delete-act3')));
+      await tester.pumpAndSettle();
+      expect(find.text('删除歌曲'), findsOneWidget);
+      await tester.tap(find.widgetWithText(TextButton, '删除'));
+      await tester.pumpAndSettle();
+      expect(store.removeCalls, 1);
+      expect(find.byKey(const ValueKey('music-track-act3')), findsNothing);
+      expect(find.byKey(const ValueKey('music-track-act1')), findsOneWidget);
+      expect(find.text('找到 1 首歌曲'), findsOneWidget);
+      expect(tester.widget<TextField>(field).controller?.text, '周杰伦');
+      expect(
+        find.byKey(const ValueKey('music-library-search-clear')),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+      await unmountPage(tester);
+    });
+
+    testWidgets('store 变更刷新后保留查询并重新过滤（新增/移除/全部不匹配）', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      store = _FakeStore(
+        tracks: [
+          searchTrack('rf1', title: '晴天', artist: '周杰伦', addedAt: 1),
+          searchTrack('rf2', title: '稻香', artist: '周杰伦', addedAt: 2),
+        ],
+      );
+      await mountPage(tester);
+      final field = find.byKey(const ValueKey('music-library-search-field'));
+      await tester.enterText(field, '周杰伦');
+      await tester.pump();
+      expect(find.text('找到 2 首歌曲'), findsOneWidget);
+
+      // 外部新增匹配曲目。
+      store._tracks.add(
+        searchTrack('rf3', title: '晴天娃娃', artist: '周杰伦', addedAt: 3),
+      );
+      store.changes.value++;
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(field).controller?.text, '周杰伦');
+      expect(find.byKey(const ValueKey('music-track-rf3')), findsOneWidget);
+      expect(find.text('找到 3 首歌曲'), findsOneWidget);
+
+      // 外部移除一条匹配曲目。
+      store._tracks.removeWhere((track) => track.id == 'rf1');
+      store.changes.value++;
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('music-track-rf1')), findsNothing);
+      expect(find.text('找到 2 首歌曲'), findsOneWidget);
+
+      // 仅剩不匹配曲目 → 0 结果空态仍保留查询。
+      store._tracks.add(
+        searchTrack(
+          'rf4',
+          title: 'Shape of You',
+          artist: 'Ed Sheeran',
+          addedAt: 4,
+        ),
+      );
+      store._tracks.removeWhere(
+        (track) => track.id == 'rf2' || track.id == 'rf3',
+      );
+      store.changes.value++;
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('music-library-search-empty')),
+        findsOneWidget,
+      );
+      expect(find.text('找到 0 首歌曲'), findsOneWidget);
+      expect(tester.widget<TextField>(field).controller?.text, '周杰伦');
+
+      // 新增匹配曲目 → 空态消失并直接显示过滤结果。
+      store._tracks.add(
+        searchTrack('rf5', title: '晴天', artist: '周杰伦', addedAt: 5),
+      );
+      store.changes.value++;
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('music-library-search-empty')),
+        findsNothing,
+      );
+      expect(find.byKey(const ValueKey('music-track-rf5')), findsOneWidget);
+      expect(find.byKey(const ValueKey('music-track-rf4')), findsNothing);
+      expect(find.text('找到 1 首歌曲'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await unmountPage(tester);
+    });
+
+    testWidgets('切换分段保留查询但非歌曲分段不显示搜索栏', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      store = _FakeStore(
+        tracks: [
+          searchTrack('sw1', title: '晴天', addedAt: 1),
+          searchTrack('sw2', title: '稻香', addedAt: 2),
+        ],
+      );
+      await mountPage(tester);
+      final field = find.byKey(const ValueKey('music-library-search-field'));
+      await tester.enterText(field, '稻香');
+      await tester.pump();
+      expect(find.byKey(const ValueKey('music-track-sw2')), findsOneWidget);
+      expect(find.byKey(const ValueKey('music-track-sw1')), findsNothing);
+
+      await tester.tap(find.byKey(const ValueKey('music-section-playlists')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('music-library-search-field')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('music-library-search-count')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('music-playlist-create')),
+        findsOneWidget,
+      );
+      expect(find.text('找到 1 首歌曲'), findsNothing);
+
+      await tester.tap(find.byKey(const ValueKey('music-section-recent')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('music-library-search-field')),
+        findsNothing,
+      );
+      expect(find.byKey(const ValueKey('music-recent-empty')), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('music-section-songs')));
+      await tester.pumpAndSettle();
+      final restored = find.byKey(const ValueKey('music-library-search-field'));
+      expect(restored, findsOneWidget);
+      expect(tester.widget<TextField>(restored).controller?.text, '稻香');
+      expect(find.byKey(const ValueKey('music-track-sw2')), findsOneWidget);
+      expect(find.byKey(const ValueKey('music-track-sw1')), findsNothing);
+      expect(find.text('找到 1 首歌曲'), findsOneWidget);
+      await tester.tap(
+        find.byKey(const ValueKey('music-library-search-clear')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('music-track-sw1')), findsOneWidget);
+      expect(find.byKey(const ValueKey('music-track-sw2')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await unmountPage(tester);
+    });
+
+    testWidgets('输入法组词中暂缓过滤，上屏后再应用查询', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      store = _FakeStore(
+        tracks: [
+          searchTrack('ime1', title: '晴天', addedAt: 1),
+          searchTrack('ime2', title: '稻香', addedAt: 2),
+        ],
+      );
+      await mountPage(tester);
+      final field = find.byKey(const ValueKey('music-library-search-field'));
+      await tester.tap(field);
+      await tester.pump();
+      tester.testTextInput.updateEditingValue(
+        const TextEditingValue(
+          text: '晴天',
+          selection: TextSelection.collapsed(offset: 2),
+          composing: TextRange.empty,
+        ),
+      );
+      await tester.pump();
+      expect(find.byKey(const ValueKey('music-track-ime1')), findsOneWidget);
+      expect(find.byKey(const ValueKey('music-track-ime2')), findsNothing);
+      expect(find.text('找到 1 首歌曲'), findsOneWidget);
+
+      // 组词中：暂缓过滤，保持上一次结果与计数，不闪烁空态。
+      tester.testTextInput.updateEditingValue(
+        const TextEditingValue(
+          text: 'dao',
+          selection: TextSelection.collapsed(offset: 3),
+          composing: TextRange(start: 0, end: 3),
+        ),
+      );
+      await tester.pump();
+      expect(find.byKey(const ValueKey('music-track-ime1')), findsOneWidget);
+      expect(find.byKey(const ValueKey('music-track-ime2')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('music-library-search-empty')),
+        findsNothing,
+      );
+      expect(find.text('找到 1 首歌曲'), findsOneWidget);
+
+      // 上屏（composing 收起）后应用新查询。
+      tester.testTextInput.updateEditingValue(
+        const TextEditingValue(
+          text: '稻香',
+          selection: TextSelection.collapsed(offset: 2),
+          composing: TextRange.empty,
+        ),
+      );
+      await tester.pump();
+      expect(find.byKey(const ValueKey('music-track-ime1')), findsNothing);
+      expect(find.byKey(const ValueKey('music-track-ime2')), findsOneWidget);
+      expect(find.text('找到 1 首歌曲'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await unmountPage(tester);
+    });
+
+    testWidgets('空曲库保持原空态且不显示搜索栏；清空曲库后也收起搜索栏', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      store = _FakeStore();
+      await mountPage(tester);
+      expect(find.text(_emptyMessage), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('music-library-search-field')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('music-library-search-empty')),
+        findsNothing,
+      );
+      await unmountPage(tester);
+
+      store = _FakeStore(tracks: [searchTrack('em1', title: '晴天', addedAt: 1)]);
+      await mountPage(tester);
+      final field = find.byKey(const ValueKey('music-library-search-field'));
+      await tester.enterText(field, '晴天');
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey('music-library-search-count')),
+        findsOneWidget,
+      );
+      store._tracks.clear();
+      store.changes.value++;
+      await tester.pumpAndSettle();
+      expect(find.text(_emptyMessage), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('music-library-search-field')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('music-library-search-count')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('music-library-search-empty')),
+        findsNothing,
+      );
+      expect(tester.takeException(), isNull);
+      await unmountPage(tester);
+    });
+
+    testWidgets('搜索栏语义标签与清空提示', (tester) async {
+      final handle = tester.ensureSemantics();
+      try {
+        await tester.binding.setSurfaceSize(const Size(390, 844));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        store = _FakeStore(
+          tracks: [searchTrack('sm1', title: '晴天', addedAt: 1)],
+        );
+        await mountPage(tester);
+        final field = find.byKey(const ValueKey('music-library-search-field'));
+        final editable = find.descendant(
+          of: field,
+          matching: find.byType(EditableText),
+        );
+        final node = tester.getSemantics(editable);
+        expect(node.label, '搜索歌曲、歌手或专辑');
+        await tester.enterText(field, '晴天');
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey('music-library-search-clear')),
+          findsOneWidget,
+        );
+        expect(find.byTooltip('清空搜索'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      } finally {
+        handle.dispose();
+      }
+      await unmountPage(tester);
+    });
+
+    testWidgets('320dp 短屏 + 2.0/3.0 字号：搜索栏、计数与无结果空态不溢出（中英文）', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(320, 360));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      for (final config in const <(Locale, double)>[
+        (Locale('zh', 'CN'), 2.0),
+        (Locale('zh', 'CN'), 3.0),
+        (Locale('en', 'US'), 2.0),
+      ]) {
+        final (locale, scale) = config;
+        final id = 'srch-tiny-${locale.languageCode}-$scale';
+        final file = audioFile('$id.mp3');
+        final track = trackFromMap(
+          trackMap(
+            id: id,
+            title: '很长的歌曲标题' * 4,
+            artist: '很长的歌手名' * 3,
+            album: '专辑',
+            filePath: file.path,
+            addedAt: 1,
+            durationMs: 60000,
+          ),
+        );
+        store = _FakeStore(tracks: [track]);
+        final player = _FakePlayer([track]);
+        await mountPage(
+          tester,
+          player: player,
+          textScale: scale,
+          locale: locale,
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull, reason: '$locale $scale');
+        final field = find.byKey(const ValueKey('music-library-search-field'));
+        expect(field, findsOneWidget, reason: '$locale $scale');
+        expect(
+          find.byKey(const ValueKey('music-player-bar')),
+          findsOneWidget,
+          reason: '$locale $scale',
+        );
+
+        await tester.enterText(field, '不存在');
+        await tester.pump();
+        expect(
+          find.byKey(
+            const ValueKey('music-library-search-empty'),
+            skipOffstage: false,
+          ),
+          findsOneWidget,
+          reason: '$locale $scale',
+        );
+        expect(
+          find.byKey(const ValueKey('music-library-search-count')),
+          findsOneWidget,
+          reason: '$locale $scale',
+        );
+        expect(tester.takeException(), isNull, reason: '$locale $scale');
+
+        final emptyClear = find.byKey(
+          const ValueKey('music-library-search-empty-clear'),
+          skipOffstage: false,
+        );
+        await tester.ensureVisible(emptyClear);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('music-library-search-empty')),
+          findsOneWidget,
+          reason: '$locale $scale',
+        );
+        // 极短屏可视高度可能小于按钮高度：点击按钮与滚动视口交集中心。
+        final scrollRect = tester.getRect(find.byType(CustomScrollView));
+        final clearRect = tester.getRect(emptyClear);
+        final visibleTop = clearRect.top > scrollRect.top
+            ? clearRect.top
+            : scrollRect.top;
+        final visibleBottom = clearRect.bottom < scrollRect.bottom
+            ? clearRect.bottom
+            : scrollRect.bottom;
+        expect(
+          visibleBottom,
+          greaterThan(visibleTop),
+          reason: '$locale $scale',
+        );
+        await tester.tapAt(
+          Offset(clearRect.center.dx, (visibleTop + visibleBottom) / 2),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull, reason: '$locale $scale');
+        // 清空后回到完整列表；极短屏可滚动分支中头部可能已滚出视口，按在树判断。
+        expect(
+          tester
+              .widget<TextField>(
+                find.byKey(
+                  const ValueKey('music-library-search-field'),
+                  skipOffstage: false,
+                ),
+              )
+              .controller
+              ?.text,
+          isEmpty,
+          reason: '$locale $scale',
+        );
+        expect(
+          find.byKey(
+            const ValueKey('music-library-search-empty'),
+            skipOffstage: false,
+          ),
+          findsNothing,
+          reason: '$locale $scale',
+        );
+        expect(
+          find.byKey(
+            const ValueKey('music-library-search-count'),
+            skipOffstage: false,
+          ),
+          findsNothing,
+          reason: '$locale $scale',
+        );
+        await unmountPage(tester);
+      }
+    });
+
+    testWidgets('搜索聚焦后键盘抬起：固定栏隐藏但搜索框不重建、焦点保持且可继续输入', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(320, 360));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final sunny = searchTrack('kbtr1', title: '晴天', addedAt: 1);
+      final rainy = searchTrack('kbtr2', title: '雨天', addedAt: 2);
+      store = _FakeStore(tracks: [sunny, rainy]);
+      await mountPage(
+        tester,
+        player: _FakePlayer([sunny, rainy]),
+        textScale: 2.0,
+      );
+      final field = find.byKey(const ValueKey('music-library-search-field'));
+      expect(field, findsOneWidget);
+      expect(find.byKey(const ValueKey('music-section-songs')), findsOneWidget);
+      expect(find.byKey(const ValueKey('music-player-bar')), findsOneWidget);
+
+      await tester.tap(field);
+      await tester.pump();
+      final editable = find.descendant(
+        of: field,
+        matching: find.byType(EditableText),
+      );
+      final stateBefore = tester.state<EditableTextState>(editable);
+      expect(tester.widget<EditableText>(editable).focusNode.hasFocus, isTrue);
+
+      // 模拟软键盘弹出：页面改为隐藏固定栏并收缩，搜索框必须保持同一 State。
+      tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      final fieldAfter = find.byKey(
+        const ValueKey('music-library-search-field'),
+      );
+      expect(fieldAfter, findsOneWidget);
+      expect(find.byKey(const ValueKey('music-section-songs')), findsNothing);
+      expect(find.byKey(const ValueKey('music-player-bar')), findsNothing);
+      final editableAfter = find.descendant(
+        of: fieldAfter,
+        matching: find.byType(EditableText),
+      );
+      final stateAfter = tester.state<EditableTextState>(editableAfter);
+      expect(identical(stateAfter, stateBefore), isTrue);
+      expect(
+        tester.widget<EditableText>(editableAfter).focusNode.hasFocus,
+        isTrue,
+      );
+
+      await tester.enterText(fieldAfter, '晴天');
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey('music-library-search-count')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('music-track-kbtr1')), findsOneWidget);
+      expect(find.byKey(const ValueKey('music-track-kbtr2')), findsNothing);
+
+      // 键盘收起后固定栏恢复，搜索框仍在并保持焦点。
+      tester.view.resetViewInsets();
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('music-section-songs')), findsOneWidget);
+      expect(find.byKey(const ValueKey('music-player-bar')), findsOneWidget);
+      expect(
+        tester
+            .widget<EditableText>(
+              find.descendant(
+                of: find.byKey(const ValueKey('music-library-search-field')),
+                matching: find.byType(EditableText),
+              ),
+            )
+            .focusNode
+            .hasFocus,
+        isTrue,
+      );
+      await unmountPage(tester);
+    });
+
+    testWidgets('320×360 搜索键盘占用不溢出，隐藏分段/迷你条且搜索框状态与焦点保持', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(320, 360));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final sunny = searchTrack('kb1', title: '晴天', addedAt: 1);
+      final rainy = searchTrack('kb2', title: '雨天', addedAt: 2);
+      store = _FakeStore(tracks: [sunny, rainy]);
+      await mountPage(
+        tester,
+        player: _FakePlayer([sunny, rainy]),
+        textScale: 2.0,
+        mediaViewInsets: const EdgeInsets.only(bottom: 140),
+      );
+      expect(tester.takeException(), isNull);
+      final field = find.byKey(const ValueKey('music-library-search-field'));
+      expect(field, findsOneWidget);
+      expect(find.byKey(const ValueKey('music-section-songs')), findsNothing);
+      expect(find.byKey(const ValueKey('music-player-bar')), findsNothing);
+      expect(find.byType(CustomScrollView), findsOneWidget);
+      final editableFinder = find.descendant(
+        of: field,
+        matching: find.byType(EditableText),
+      );
+      final stateBefore = tester.state<EditableTextState>(editableFinder);
+
+      await tester.tap(field);
+      await tester.pump();
+      expect(
+        tester
+            .widget<EditableText>(
+              find.descendant(of: field, matching: find.byType(EditableText)),
+            )
+            .focusNode
+            .hasFocus,
+        isTrue,
+      );
+      await tester.enterText(field, '晴天');
+      await tester.pump();
+
+      expect(tester.takeException(), isNull);
+      final stateAfter = tester.state<EditableTextState>(
+        find.descendant(
+          of: find.byKey(const ValueKey('music-library-search-field')),
+          matching: find.byType(EditableText),
+        ),
+      );
+      expect(identical(stateAfter, stateBefore), isTrue);
+      expect(stateAfter.widget.focusNode.hasFocus, isTrue);
+      expect(
+        find.byKey(const ValueKey('music-library-search-count')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('music-track-kb1')), findsOneWidget);
+      expect(find.byKey(const ValueKey('music-track-kb2')), findsNothing);
+      await unmountPage(tester);
+    });
+
+    testWidgets('壳层消费 MediaQuery.viewInsets 时仍按 FlutterView 原始键盘区隐藏固定栏', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(320, 360));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+      addTearDown(tester.view.resetViewInsets);
+      final sunny = searchTrack('rawkb1', title: '晴天', addedAt: 1);
+      store = _FakeStore(tracks: [sunny]);
+      await mountPage(
+        tester,
+        player: _FakePlayer([sunny]),
+        textScale: 2.0,
+        consumeViewInsets: true,
+      );
+      expect(tester.takeException(), isNull);
+      expect(
+        find.byKey(const ValueKey('music-library-search-field')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('music-section-songs')), findsNothing);
+      expect(find.byKey(const ValueKey('music-player-bar')), findsNothing);
+      await unmountPage(tester);
+    });
+
+    testWidgets('搜索输入控制器随页面 dispose 释放（含非空查询）', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      store = _FakeStore(tracks: [searchTrack('dp1', title: '晴天', addedAt: 1)]);
+      await mountPage(tester);
+      final field = find.byKey(const ValueKey('music-library-search-field'));
+      await tester.enterText(field, '晴天');
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey('music-library-search-clear')),
+        findsOneWidget,
+      );
+      final controller = tester.widget<TextField>(field).controller!;
+      await unmountPage(tester);
+      expect(() => controller.addListener(() {}), throwsFlutterError);
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('迷你播放条胶囊化（§22）', () {
+    const coverPngBase64 =
+        'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAF0lEQVR4nGN4pqHxHxlrBDxDwQwjQwEAEA2SQVp+RvMAAAAASUVORK5CYII=';
+
+    MusicTrack barTrack(
+      String id, {
+      String? title,
+      String? artist,
+      String? coverPath,
+      int durationMs = 60000,
+    }) {
+      final file = audioFile('$id.mp3');
+      return trackFromMap(<String, dynamic>{
+        ...trackMap(
+          id: id,
+          title: title ?? '胶囊曲',
+          artist: artist ?? '歌手',
+          album: '专辑',
+          filePath: file.path,
+          addedAt: 1,
+          durationMs: durationMs,
+        ),
+        'coverPath': ?coverPath,
+      });
+    }
+
+    testWidgets('胶囊外观：外边距、圆角 28、surface 底色、hairline 边框、轻阴影与子 key 保留', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final track = barTrack('cap1');
+      store = _FakeStore(tracks: [track]);
+      final player = _FakePlayer([track]);
+      await mountPage(tester, player: player);
+      final palette = HomePalette.of(
+        tester.element(find.byType(MusicLibraryPage)),
+      );
+      final bar = find.byKey(const ValueKey('music-player-bar'));
+      expect(bar, findsOneWidget);
+      final rect = tester.getRect(bar);
+      expect(rect.left, 12.0);
+      expect(rect.right, 390.0 - 12.0);
+      expect(rect.bottom, 844.0 - 8.0);
+      expect(rect.width, 366.0);
+      final box = tester.widget<DecoratedBox>(bar).decoration as BoxDecoration;
+      expect(box.color, palette.surface);
+      expect(box.borderRadius, BorderRadius.circular(28));
+      final border = box.border! as Border;
+      expect(border.top.color, palette.line);
+      expect(border.top.width, 0.8);
+      expect(box.boxShadow, isNotNull);
+      expect(box.boxShadow, hasLength(1));
+      expect(box.boxShadow!.single.blurRadius, greaterThan(0));
+      final capsuleClips = tester
+          .widgetList<ClipRRect>(
+            find.descendant(of: bar, matching: find.byType(ClipRRect)),
+          )
+          .where((clip) => clip.borderRadius == BorderRadius.circular(28))
+          .toList();
+      expect(capsuleClips, hasLength(1));
+      for (final key in const [
+        'music-open-now-playing',
+        'music-play-mode',
+        'music-previous',
+        'music-play-toggle',
+        'music-next',
+      ]) {
+        expect(find.byKey(ValueKey(key)), findsOneWidget, reason: key);
+      }
+      expect(
+        find.descendant(of: bar, matching: find.byType(Slider)),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: bar, matching: find.text('00:00')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: bar, matching: find.text('01:00')),
+        findsOneWidget,
+      );
+      expect(find.byTooltip('打开播放页'), findsOneWidget);
+      expect(find.byTooltip('播放模式：列表播放'), findsOneWidget);
+      expect(find.byTooltip('上一首'), findsOneWidget);
+      expect(find.byTooltip('播放'), findsOneWidget);
+      expect(find.byTooltip('下一首'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await unmountPage(tester);
+    });
+
+    testWidgets('频谱层仍被胶囊 ClipRRect 裁切且不拦截点击', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final track = barTrack('capSpec');
+      store = _FakeStore(tracks: [track]);
+      final player = _FakePlayer([track]);
+      final spectrum = _FakeSpectrum(
+        initial: MusicSpectrumState(
+          active: true,
+          bars: List<double>.filled(kSpectrumBarCount, 0.5),
+        ),
+      );
+      await mountPage(tester, player: player, spectrum: spectrum);
+      final palette = HomePalette.of(
+        tester.element(find.byType(MusicLibraryPage)),
+      );
+      final bar = find.byKey(const ValueKey('music-player-bar'));
+      final layer = find.byKey(const ValueKey('music-player-spectrum'));
+      expect(layer, findsOneWidget);
+      expect(tester.widget<IgnorePointer>(layer).ignoring, isTrue);
+      final barRect = tester.getRect(bar);
+      final layerRect = tester.getRect(layer);
+      expect(layerRect.left, closeTo(barRect.left, 0.01));
+      expect(layerRect.top, closeTo(barRect.top, 0.01));
+      expect(layerRect.right, closeTo(barRect.right, 0.01));
+      expect(layerRect.bottom, closeTo(barRect.bottom, 0.01));
+      final ancestorClips = tester
+          .widgetList<ClipRRect>(
+            find.ancestor(of: layer, matching: find.byType(ClipRRect)),
+          )
+          .where((clip) => clip.borderRadius == BorderRadius.circular(28))
+          .toList();
+      expect(ancestorClips, isNotEmpty);
+      final paint = tester.widget<CustomPaint>(
+        find.descendant(of: layer, matching: find.byType(CustomPaint)),
+      );
+      final painter = paint.painter! as SpectrumVisualizerPainter;
+      expect(painter.bars, spectrum.state.value.bars);
+      expect(painter.opacity, 0.20);
+      expect(
+        painter.colors,
+        resolveSpectrumColors(SpectrumColorMode.neon, palette),
+      );
+      // 频谱层不拦截点击：播放按钮仍可切换并同步提示。
+      expect(player.playing, isFalse);
+      await tester.tap(find.byKey(const ValueKey('music-play-toggle')));
+      await tester.pump();
+      expect(player.playing, isTrue);
+      expect(find.byTooltip('暂停'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await unmountPage(tester);
+    });
+
+    testWidgets('播放条封面圆形裁切，列表缩略图保持圆角方形', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final coverFile = File(p.join(hiveDir.path, 'cap-cover.png'))
+        ..writeAsBytesSync(base64Decode(coverPngBase64));
+      final track = barTrack('capCover', coverPath: coverFile.path);
+      store = _FakeStore(tracks: [track]);
+      final player = _FakePlayer([track]);
+      await mountPage(tester, player: player);
+      await tester.pumpAndSettle();
+      final barCover = find.descendant(
+        of: find.byKey(const ValueKey('music-open-now-playing')),
+        matching: find.byType(ClipRRect),
+      );
+      expect(barCover, findsOneWidget);
+      expect(
+        tester.widget<ClipRRect>(barCover).borderRadius,
+        BorderRadius.circular(20),
+      );
+      expect(tester.getSize(barCover), const Size(40, 40));
+      final rowCover = find.descendant(
+        of: find.byKey(const ValueKey('music-track-capCover')),
+        matching: find.byType(ClipRRect),
+      );
+      expect(rowCover, findsOneWidget);
+      expect(
+        tester.widget<ClipRRect>(rowCover).borderRadius,
+        BorderRadius.circular(6),
+      );
+      expect(tester.getSize(rowCover), const Size(44, 44));
+      expect(tester.takeException(), isNull);
+      await unmountPage(tester);
+    });
+
+    testWidgets('播放条进度与时间随位置更新，Slider 可 seek，播放/暂停按钮同步', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final track = barTrack('capProg', durationMs: 60000);
+      store = _FakeStore(tracks: [track]);
+      final player = _FakePlayer([track]);
+      await mountPage(tester, player: player);
+      final bar = find.byKey(const ValueKey('music-player-bar'));
+      final sliderFinder = find.descendant(
+        of: bar,
+        matching: find.byType(Slider),
+      );
+      expect(sliderFinder, findsOneWidget);
+      expect(tester.widget<Slider>(sliderFinder).value, 0.0);
+      expect(tester.widget<Slider>(sliderFinder).onChanged, isNotNull);
+      expect(
+        find.descendant(of: bar, matching: find.text('00:00')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: bar, matching: find.text('01:00')),
+        findsOneWidget,
+      );
+
+      await player.seek(const Duration(seconds: 30));
+      await tester.pump();
+      expect(tester.widget<Slider>(sliderFinder).value, closeTo(0.5, 1e-6));
+      expect(
+        find.descendant(of: bar, matching: find.text('00:30')),
+        findsOneWidget,
+      );
+
+      tester.widget<Slider>(sliderFinder).onChanged!(0.25);
+      await tester.pump();
+      expect(player.position, const Duration(seconds: 15));
+      expect(tester.widget<Slider>(sliderFinder).value, closeTo(0.25, 1e-6));
+      expect(
+        find.descendant(of: bar, matching: find.text('00:15')),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byKey(const ValueKey('music-play-toggle')));
+      await tester.pump();
+      expect(player.playing, isTrue);
+      expect(find.byTooltip('暂停'), findsOneWidget);
+      expect(
+        tester
+            .widget<Icon>(
+              find.descendant(
+                of: find.byKey(const ValueKey('music-play-toggle')),
+                matching: find.byType(Icon),
+              ),
+            )
+            .icon,
+        LucideIcons.pause,
+      );
+      await tester.tap(find.byKey(const ValueKey('music-play-toggle')));
+      await tester.pump();
+      expect(player.playing, isFalse);
+      expect(find.byTooltip('播放'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await unmountPage(tester);
+    });
+
+    testWidgets('上一首/下一首按钮可用态随队列更新并切换曲目', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final first = barTrack('capT1', title: '第一首');
+      final secondFile = audioFile('capT2.mp3');
+      final second = trackFromMap(
+        trackMap(
+          id: 'capT2',
+          title: '第二首',
+          filePath: secondFile.path,
+          addedAt: 2,
+          durationMs: 90000,
+        ),
+      );
+      store = _FakeStore(tracks: [first, second]);
+      final player = _FakePlayer([first, second]);
+      await mountPage(tester, player: player);
+      final bar = find.byKey(const ValueKey('music-player-bar'));
+      final previous = find.byKey(const ValueKey('music-previous'));
+      final next = find.byKey(const ValueKey('music-next'));
+      expect(tester.widget<IconButton>(previous).onPressed, isNull);
+      expect(tester.widget<IconButton>(next).onPressed, isNotNull);
+      expect(
+        find.descendant(of: bar, matching: find.text('第一首')),
+        findsOneWidget,
+      );
+      await tester.tap(next);
+      await tester.pump();
+      expect(player.current?.id, 'capT2');
+      expect(tester.widget<IconButton>(previous).onPressed, isNotNull);
+      expect(tester.widget<IconButton>(next).onPressed, isNull);
+      expect(
+        find.descendant(of: bar, matching: find.text('第二首')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: bar, matching: find.text('01:30')),
+        findsOneWidget,
+      );
+      await tester.tap(previous);
+      await tester.pump();
+      expect(player.current?.id, 'capT1');
+      expect(tester.takeException(), isNull);
+      await unmountPage(tester);
+    });
+
+    testWidgets('墨水屏下胶囊无阴影、黑色高对比描边、白色表面且不构建频谱层', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      einkModeNotifier.value = true;
+      addTearDown(() => einkModeNotifier.value = false);
+      final track = barTrack('capEink');
+      store = _FakeStore(tracks: [track]);
+      final player = _FakePlayer([track]);
+      final spectrum = _FakeSpectrum(
+        initial: MusicSpectrumState(
+          active: true,
+          bars: List<double>.filled(kSpectrumBarCount, 0.5),
+        ),
+      );
+      await mountPage(tester, player: player, spectrum: spectrum);
+      final bar = find.byKey(const ValueKey('music-player-bar'));
+      final box = tester.widget<DecoratedBox>(bar).decoration as BoxDecoration;
+      expect(box.color, Colors.white);
+      expect(box.boxShadow, isEmpty);
+      final border = box.border! as Border;
+      expect(border.top.color, Colors.black);
+      expect(border.top.width, 1.2);
+      expect(box.borderRadius, BorderRadius.circular(28));
+      expect(find.byKey(const ValueKey('music-player-spectrum')), findsNothing);
+      expect(find.byKey(const ValueKey('music-play-toggle')), findsOneWidget);
+      final playIcon = tester.widget<Icon>(
+        find.descendant(
+          of: find.byKey(const ValueKey('music-play-toggle')),
+          matching: find.byType(Icon),
+        ),
+      );
+      expect(playIcon.color, Colors.black);
+      expect(tester.takeException(), isNull);
+      await unmountPage(tester);
+    });
+
+    testWidgets('320dp 窄屏 + 大字号下胶囊播放条不溢出，文本按 1.5 倍 clamp', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(320, 360));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final longTitle = '很长的歌曲标题' * 5;
+      final track = barTrack(
+        'capNarrow',
+        title: longTitle,
+        artist: '很长的歌手名' * 4,
+      );
+      store = _FakeStore(tracks: [track]);
+      for (final scale in const [2.0, 3.0]) {
+        final player = _FakePlayer([track]);
+        await mountPage(tester, player: player, textScale: scale);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull, reason: '$scale');
+        final bar = find.byKey(const ValueKey('music-player-bar'));
+        expect(bar, findsOneWidget);
+        final rect = tester.getRect(bar);
+        expect(rect.left, 12.0, reason: '$scale');
+        expect(rect.right, 308.0, reason: '$scale');
+        expect(rect.bottom, 360.0 - 8.0, reason: '$scale');
+        expect(rect.width, 296.0, reason: '$scale');
+        for (final key in const [
+          'music-open-now-playing',
+          'music-play-mode',
+          'music-previous',
+          'music-play-toggle',
+          'music-next',
+        ]) {
+          expect(
+            find.byKey(ValueKey(key)),
+            findsOneWidget,
+            reason: '$scale $key',
+          );
+        }
+        expect(
+          find.descendant(of: bar, matching: find.byType(Slider)),
+          findsOneWidget,
+          reason: '$scale',
+        );
+        final titleFinder = find.descendant(
+          of: bar,
+          matching: find.text(longTitle),
+        );
+        expect(titleFinder, findsOneWidget, reason: '$scale');
+        final title = tester.widget<Text>(titleFinder);
+        expect(title.maxLines, 1);
+        expect(title.overflow, TextOverflow.ellipsis);
+        final titleContext = tester.element(titleFinder);
+        expect(
+          MediaQuery.textScalerOf(titleContext).scale(10),
+          closeTo(15.0, 0.001),
+          reason: '$scale',
+        );
+        final toggleSize = tester.getSize(
+          find.byKey(const ValueKey('music-play-toggle')),
+        );
+        expect(toggleSize.width, greaterThanOrEqualTo(48.0), reason: '$scale');
+        expect(toggleSize.height, greaterThanOrEqualTo(48.0), reason: '$scale');
+        await unmountPage(tester);
+      }
+    });
+
+    testWidgets('胶囊安全区：系统底部 inset 与嵌入 dock clearance 协作不重叠', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final track = barTrack('capSafe');
+      store = _FakeStore(tracks: [track]);
+      await mountPage(
+        tester,
+        player: _FakePlayer([track]),
+        mediaPadding: const EdgeInsets.only(bottom: 34),
+        mediaViewPadding: const EdgeInsets.only(bottom: 34),
+      );
+      final bar = find.byKey(const ValueKey('music-player-bar'));
+      expect(tester.getRect(bar).bottom, 844.0 - 8.0 - 34.0);
+      expect(tester.getRect(bar).left, 12.0);
+      expect(tester.getRect(bar).right, 390.0 - 12.0);
+      await unmountPage(tester);
+
+      // 嵌入式：底部 padding 由 dock 占用，页面 removePadding 后 SafeArea 不再叠加，
+      // clearance 折叠/展开时胶囊跟随上移/下移且始终保留 8dp 外边距。
+      await tester.binding.setSurfaceSize(const Size(360, 800));
+      final dockHidden = ValueNotifier<bool>(false);
+      addTearDown(dockHidden.dispose);
+      store = _FakeStore(tracks: [track]);
+      await mountPage(
+        tester,
+        player: _FakePlayer([track]),
+        embeddedInShell: true,
+        dockHidden: dockHidden,
+        mediaPadding: const EdgeInsets.only(bottom: 90),
+        mediaViewPadding: const EdgeInsets.only(bottom: 34),
+      );
+      final clearance = find.byKey(const ValueKey('music-dock-clearance'));
+      expect(tester.getSize(clearance).height, 90.0);
+      final embeddedBar = find.byKey(const ValueKey('music-player-bar'));
+      expect(tester.getRect(embeddedBar).bottom, 800.0 - 90.0 - 8.0);
+      expect(tester.getRect(embeddedBar).left, 12.0);
+      expect(tester.getRect(embeddedBar).right, 348.0);
+      dockHidden.value = true;
+      await tester.pumpAndSettle();
+      expect(tester.getSize(clearance).height, 34.0);
+      expect(tester.getRect(embeddedBar).bottom, 800.0 - 34.0 - 8.0);
+      expect(tester.takeException(), isNull);
+      await unmountPage(tester);
+    });
+
+    testWidgets('胶囊播放条语义与提示：打开播放页按钮/播放模式/播放按钮', (tester) async {
+      final handle = tester.ensureSemantics();
+      try {
+        await tester.binding.setSurfaceSize(const Size(390, 844));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final track = barTrack('capSem');
+        store = _FakeStore(tracks: [track]);
+        final player = _FakePlayer([track]);
+        await mountPage(tester, player: player);
+        final openFinder = find.byKey(const ValueKey('music-open-now-playing'));
+        final openNode = tester.getSemantics(openFinder);
+        expect(openNode.label, contains('打开播放页'));
+        expect(openNode.flagsCollection.isButton, isTrue);
+        expect(find.byTooltip('播放模式：列表播放'), findsOneWidget);
+        expect(find.byTooltip('播放'), findsOneWidget);
+        // 点击标题区仍进入全屏播放页并可返回。
+        await tester.tap(openFinder);
+        await tester.pumpAndSettle();
+        expect(find.byType(MusicNowPlayingPage), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('music-now-playing-close')));
+        await tester.pumpAndSettle();
+        expect(find.byType(MusicLibraryPage), findsOneWidget);
+        expect(find.byKey(const ValueKey('music-player-bar')), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      } finally {
+        handle.dispose();
+      }
+      await unmountPage(tester);
+    });
   });
 }

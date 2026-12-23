@@ -4,9 +4,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Canvas
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
@@ -46,13 +48,21 @@ private const val CLOSE_RESERVE_DP = 40f
 private const val MIN_VISIBLE_DP = 48f
 private const val MIN_CURRENT_FONT_SP = 12f
 private const val NEXT_FONT_SCALE = 0.68f
+private const val THIRD_FONT_SCALE = 0.58f
 private const val DEFAULT_FONT_SIZE = 20f
 private const val MIN_FONT_SP = 8f
 private const val MAX_FONT_SP = 48f
 private const val MAX_PANEL_HEIGHT_RATIO = 0.6f
 private const val DEFAULT_KARAOKE_GRADIENT = true
-private const val INITIAL_X_DP = 16f
-private const val INITIAL_Y_DP = 120f
+private const val DEFAULT_LINE_COUNT = 2
+private const val MIN_LINE_COUNT = 1
+private const val MAX_LINE_COUNT = 3
+private const val DEFAULT_POSITION = "top"
+private const val POSITION_TOP = "top"
+private const val POSITION_CENTER = "center"
+private const val POSITION_BOTTOM = "bottom"
+private const val POSITION_TOP_MARGIN_DP = 8f
+private const val POSITION_BOTTOM_MARGIN_DP = 12f
 private const val PANEL_MARGIN_DP = 32f
 private const val FRAME_INTERVAL_MS = 33L
 private const val MAX_HEIGHT_SCALE_ATTEMPTS = 3
@@ -158,6 +168,47 @@ private fun computeOverlaySafeArea(context: Context, windowManager: WindowManage
     }
 }
 
+/** 把窗口坐标 clamp 回安全区（允许部分贴边但保留最小可见面积）。 */
+internal fun clampOverlayPosition(
+    safe: OverlaySafeArea,
+    x: Int,
+    y: Int,
+    viewWidth: Int,
+    viewHeight: Int,
+): Pair<Int, Int> {
+    val w = viewWidth.coerceAtLeast(1)
+    val h = viewHeight.coerceAtLeast(1)
+    val minX = safe.left
+    val maxX = (safe.right - w).coerceAtLeast(minX)
+    val minY = safe.top
+    val maxY = (safe.bottom - h).coerceAtLeast(minY)
+    return Pair(x.coerceIn(minX, maxX), y.coerceIn(minY, maxY))
+}
+
+/**
+ * 位置预设锚定安全区：水平居中；top 距安全区顶约 8dp、bottom 距安全区底约
+ * 12dp、center 在安全区内垂直居中；结果始终 clamp 在安全区内。
+ */
+internal fun computeAnchoredPosition(
+    safe: OverlaySafeArea,
+    density: Float,
+    position: String,
+    viewWidth: Int,
+    viewHeight: Int,
+): Pair<Int, Int> {
+    val w = viewWidth.coerceAtLeast(1)
+    val h = viewHeight.coerceAtLeast(1)
+    val centerX = safe.left + (safe.width - w) / 2
+    val topMargin = (POSITION_TOP_MARGIN_DP * density).roundToInt()
+    val bottomMargin = (POSITION_BOTTOM_MARGIN_DP * density).roundToInt()
+    val rawY = when (position) {
+        POSITION_CENTER -> safe.top + (safe.height - h) / 2
+        POSITION_BOTTOM -> safe.bottom - bottomMargin - h
+        else -> safe.top + topMargin
+    }
+    return clampOverlayPosition(safe, centerX, rawY, w, h)
+}
+
 internal data class DesktopWord(
     val startMs: Long,
     val endMs: Long,
@@ -174,8 +225,11 @@ internal data class DesktopLine(
 internal data class DesktopStyle(
     val baseColor: Int = DEFAULT_BASE_COLOR,
     val highlightColor: Int = DEFAULT_HIGHLIGHT_COLOR,
+    val highlightEndColor: Int = DEFAULT_HIGHLIGHT_COLOR,
     val fontSize: Float = DEFAULT_FONT_SIZE,
     val karaokeGradient: Boolean = DEFAULT_KARAOKE_GRADIENT,
+    val lineCount: Int = DEFAULT_LINE_COUNT,
+    val position: String = DEFAULT_POSITION,
 )
 
 internal data class DesktopLyricsPayload(
@@ -225,6 +279,8 @@ internal class MusicDesktopLyricsPlugin :
     private var lastY: Int = 0
     private var lastPanelWidth: Int = 0
     private var lastPanelHeight: Int = 0
+    private var lastPosition: String? = null
+    private var lastPositionWasUser: Boolean = false
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         try {
@@ -386,18 +442,24 @@ internal class MusicDesktopLyricsPlugin :
             return
         }
         try {
-            val view = ensureOverlay()
+            val existingAttached = overlayView?.takeIf { it.isAttachedToWindow }
+            val view = ensureOverlay(payload)
             if (view == null) {
                 lyricsLogWarn("show failed: overlay view unavailable")
                 result.success(false)
                 return
             }
-            view.updatePayload(payload)
+            if (view === existingAttached) {
+                // 复用已挂载 view：更新负载；位置预设变化时由 view 重新锚定。
+                view.updatePayload(payload)
+            }
+            lastPosition = payload.style.position
             view.updateClock(payload.positionMs, payload.playing)
             lyricsLogInfo(
                 "show ok lines=${payload.lines.size} positionMs=${payload.positionMs} " +
                     "playing=${payload.playing} gradient=${payload.style.karaokeGradient} " +
-                    "fontSize=${payload.style.fontSize}",
+                    "fontSize=${payload.style.fontSize} lineCount=${payload.style.lineCount} " +
+                    "position=${payload.style.position}",
             )
             result.success(true)
         } catch (error: Throwable) {
@@ -426,7 +488,7 @@ internal class MusicDesktopLyricsPlugin :
         result.success(true)
     }
 
-    private fun ensureOverlay(): OverlayLyricsView? {
+    private fun ensureOverlay(payload: DesktopLyricsPayload): OverlayLyricsView? {
         val existing = overlayView
         if (existing != null) {
             if (existing.isAttachedToWindow) return existing
@@ -445,18 +507,45 @@ internal class MusicDesktopLyricsPlugin :
                 hasLastPosition = true
             },
         )
+        val position = payload.style.position
+        // 同一位置预设且上次由用户拖动 → 保留拖动坐标；否则按预设锚定。
+        val reuseUserPosition = hasLastPosition &&
+            lastPosition == position &&
+            lastPositionWasUser
         val params = createLayoutParams()
         val safe = computeOverlaySafeArea(context, wm)
-        val fallbackInset = dpToPx(context, MIN_VISIBLE_DP)
-        val initialX = if (hasLastPosition) lastX else dpToPx(context, INITIAL_X_DP)
-        val initialY = if (hasLastPosition) lastY else dpToPx(context, INITIAL_Y_DP)
-        val widthForClamp = if (lastPanelWidth > 0) lastPanelWidth else fallbackInset
-        val heightForClamp = if (lastPanelHeight > 0) lastPanelHeight else fallbackInset
-        val maxX = (safe.right - widthForClamp).coerceAtLeast(safe.left)
-        val maxY = (safe.bottom - heightForClamp).coerceAtLeast(safe.top)
-        params.x = initialX.coerceIn(safe.left, maxX)
-        params.y = initialY.coerceIn(safe.top, maxY)
-        view.bindWindow(wm, params)
+        val density = context.resources.displayMetrics.density
+        val fallbackSize = dpToPx(context, MIN_VISIBLE_DP)
+        val estWidth = if (lastPanelWidth > 0) lastPanelWidth else fallbackSize
+        val estHeight = if (lastPanelHeight > 0) lastPanelHeight else fallbackSize
+        val initial = if (reuseUserPosition) {
+            clampOverlayPosition(safe, lastX, lastY, estWidth, estHeight)
+        } else {
+            computeAnchoredPosition(safe, density, position, estWidth, estHeight)
+        }
+        params.x = initial.first
+        params.y = initial.second
+        view.bindWindow(wm, params, position, anchor = !reuseUserPosition)
+        view.updatePayload(payload)
+        // 预测量前先应用播放进度，确保按当前活动行而不是第 0 行计算面板尺寸。
+        view.updateClock(payload.positionMs, payload.playing)
+        if (!reuseUserPosition) {
+            // 加入窗口前先测量真实面板尺寸，再按位置预设精确锚定（避免首帧跳动）。
+            try {
+                val unrestricted = View.MeasureSpec.makeMeasureSpec(
+                    0,
+                    View.MeasureSpec.UNSPECIFIED,
+                )
+                view.measure(unrestricted, unrestricted)
+                val measuredW = view.measuredWidth.coerceAtLeast(1)
+                val measuredH = view.measuredHeight.coerceAtLeast(1)
+                val anchored = computeAnchoredPosition(safe, density, position, measuredW, measuredH)
+                params.x = anchored.first
+                params.y = anchored.second
+            } catch (error: Throwable) {
+                lyricsLogWarn("pre-measure failed: ${error.javaClass.simpleName}", error)
+            }
+        }
         return try {
             wm.addView(view, params)
             overlayView = view
@@ -464,7 +553,12 @@ internal class MusicDesktopLyricsPlugin :
             lastX = params.x
             lastY = params.y
             hasLastPosition = true
-            lyricsLogInfo("overlay added x=${params.x} y=${params.y}")
+            lastPosition = position
+            lastPositionWasUser = reuseUserPosition
+            lyricsLogInfo(
+                "overlay added x=${params.x} y=${params.y} position=$position " +
+                    "anchor=${!reuseUserPosition}",
+            )
             view
         } catch (error: Throwable) {
             // BadTokenException / 厂商拒绝 / 权限被回收等：只记日志并降级失败。
@@ -521,6 +615,7 @@ internal class MusicDesktopLyricsPlugin :
         }
         if (view.width > 0) lastPanelWidth = view.width
         if (view.height > 0) lastPanelHeight = view.height
+        lastPositionWasUser = view.isUserPositioned()
         overlayView = null
         overlayParams = null
         try {
@@ -666,13 +761,32 @@ private fun parseDesktopLyricsPayload(args: Map<*, *>): DesktopLyricsPayload {
     } else {
         DEFAULT_FONT_SIZE
     }
+    val highlightColor = (styleMap?.get("highlightColor") as? Number)?.toInt()
+        ?: DEFAULT_HIGHLIGHT_COLOR
+    val highlightEndColor = (styleMap?.get("highlightEndColor") as? Number)?.toInt()
+        ?: highlightColor
+    val rawLineCount = styleMap?.get("lineCount") as? Number
+    val lineCount = if (rawLineCount != null && rawLineCount.toDouble().isFinite()) {
+        rawLineCount.toInt().coerceIn(MIN_LINE_COUNT, MAX_LINE_COUNT)
+    } else {
+        DEFAULT_LINE_COUNT
+    }
+    val rawPosition = (styleMap?.get("position") as? String)?.trim()?.lowercase()
+    val position = when (rawPosition) {
+        POSITION_TOP -> POSITION_TOP
+        POSITION_CENTER -> POSITION_CENTER
+        POSITION_BOTTOM -> POSITION_BOTTOM
+        else -> DEFAULT_POSITION
+    }
     val style = DesktopStyle(
         baseColor = (styleMap?.get("baseColor") as? Number)?.toInt() ?: DEFAULT_BASE_COLOR,
-        highlightColor = (styleMap?.get("highlightColor") as? Number)?.toInt()
-            ?: DEFAULT_HIGHLIGHT_COLOR,
+        highlightColor = highlightColor,
+        highlightEndColor = highlightEndColor,
         fontSize = fontSize,
         karaokeGradient = (styleMap?.get("karaokeGradient") as? Boolean)
             ?: DEFAULT_KARAOKE_GRADIENT,
+        lineCount = lineCount,
+        position = position,
     )
     return DesktopLyricsPayload(
         lines = lines,
@@ -745,6 +859,8 @@ internal class OverlayLyricsView(
 
     private var windowManagerRef: WindowManager? = null
     private var layoutParamsRef: WindowManager.LayoutParams? = null
+    private var currentPosition: String = DEFAULT_POSITION
+    private var userPositioned: Boolean = false
 
     private var cachedSafeArea: OverlaySafeArea? = null
     private var cachedPlan: OverlayPlan? = null
@@ -785,20 +901,39 @@ internal class OverlayLyricsView(
     }
     private val panelRect = RectF()
 
-    fun bindWindow(windowManager: WindowManager, params: WindowManager.LayoutParams) {
+    fun bindWindow(
+        windowManager: WindowManager,
+        params: WindowManager.LayoutParams,
+        position: String = DEFAULT_POSITION,
+        anchor: Boolean = true,
+    ) {
         windowManagerRef = windowManager
         layoutParamsRef = params
+        currentPosition = position
+        userPositioned = !anchor
         cachedSafeArea = null
         cachedPlan = null
         cachedPlanKey = null
     }
 
+    /** 当前位置是否由用户拖动决定（false = 仍按位置预设锚定）。 */
+    fun isUserPositioned(): Boolean = userPositioned
+
     fun updatePayload(newPayload: DesktopLyricsPayload) {
         if (released) return
+        val positionChanged = newPayload.style.position != currentPosition
         payload = newPayload
         payloadVersion += 1
         cachedPlan = null
         cachedPlanKey = null
+        if (positionChanged) {
+            // 位置预设切换：重新锚定并清除拖动状态（之后再次拖动仍生效）。
+            currentPosition = newPayload.style.position
+            userPositioned = false
+            if (isAttachedToWindow) {
+                anchorParams()
+            }
+        }
         requestLayout()
         invalidate()
     }
@@ -831,6 +966,8 @@ internal class OverlayLyricsView(
         cachedSafeArea = null
         windowManagerRef = null
         layoutParamsRef = null
+        userPositioned = false
+        currentPosition = DEFAULT_POSITION
         try {
             removeCallbacks(frameRunnable)
         } catch (_: Throwable) {
@@ -850,7 +987,7 @@ internal class OverlayLyricsView(
         if (!released) {
             invalidate()
         }
-        post { clampPositionAndUpdate() }
+        post { settlePosition() }
     }
 
     override fun onDetachedFromWindow() {
@@ -864,7 +1001,7 @@ internal class OverlayLyricsView(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        post { clampPositionAndUpdate() }
+        post { settlePosition() }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration?) {
@@ -873,7 +1010,51 @@ internal class OverlayLyricsView(
         cachedPlan = null
         cachedPlanKey = null
         requestLayout()
-        post { clampPositionAndUpdate() }
+        post { settlePosition() }
+    }
+
+    /** 未拖动时按预设锚定（面板尺寸/旋转/切位置后）；已拖动时只 clamp 回安全区。 */
+    private fun settlePosition() {
+        try {
+            if (released || !isAttachedToWindow) return
+            if (!userPositioned) {
+                anchorParams()
+            } else {
+                clampPositionAndUpdate()
+            }
+        } catch (error: Throwable) {
+            lyricsLogWarn("settlePosition failed: ${error.javaClass.simpleName}", error)
+        }
+    }
+
+    /** 按 [currentPosition] 预设把窗口锚定到安全区（水平居中）；返回是否已定位。 */
+    private fun anchorParams(): Boolean {
+        val wm = windowManagerRef ?: return false
+        val lp = layoutParamsRef ?: return false
+        val viewW = when {
+            width > 0 -> width
+            measuredWidth > 0 -> measuredWidth
+            else -> return false
+        }
+        val viewH = when {
+            height > 0 -> height
+            measuredHeight > 0 -> measuredHeight
+            else -> return false
+        }
+        val safe = currentSafeArea()
+        val density = resources.displayMetrics.density
+        val target = computeAnchoredPosition(safe, density, currentPosition, viewW, viewH)
+        if (lp.x == target.first && lp.y == target.second) return true
+        lp.x = target.first
+        lp.y = target.second
+        try {
+            wm.updateViewLayout(this, lp)
+            onMoved(lp.x, lp.y)
+        } catch (error: Throwable) {
+            lyricsLogWarn("anchor updateViewLayout failed: ${error.javaClass.simpleName}", error)
+            return false
+        }
+        return true
     }
 
     private fun currentSafeArea(): OverlaySafeArea {
@@ -945,6 +1126,7 @@ internal class OverlayLyricsView(
                     val dy = event.rawY - downRawY
                     if (!dragging && (dx * dx + dy * dy) > (touchSlop * touchSlop)) {
                         dragging = true
+                        userPositioned = true
                         downOnClose = false
                     }
                     if (dragging) {
@@ -1093,6 +1275,8 @@ internal class OverlayLyricsView(
         val style = payload?.style
         textPaint.textSize = row.fontPx
         textPaint.typeface = if (row.bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        // 非当前行始终纯色绘制：清除上一行可能残留的高亮渐变 shader。
+        textPaint.shader = null
         textPaint.color = if (row.role == RowRole.FALLBACK_TITLE) {
             style?.highlightColor ?: DEFAULT_HIGHLIGHT_COLOR
         } else {
@@ -1114,16 +1298,20 @@ internal class OverlayLyricsView(
         val style = payload?.style
         val baseColor = style?.baseColor ?: DEFAULT_BASE_COLOR
         val highlightColor = style?.highlightColor ?: DEFAULT_HIGHLIGHT_COLOR
+        val highlightEndColor = style?.highlightEndColor ?: highlightColor
         val karaokeGradient = style?.karaokeGradient ?: DEFAULT_KARAOKE_GRADIENT
         textPaint.textSize = row.fontPx
         textPaint.typeface = Typeface.DEFAULT_BOLD
         applyTextShadow(textPaint)
         if (!karaokeGradient) {
-            // karaokeGradient=false：整行直接用高亮色，不做填充裁剪。
+            // karaokeGradient=false：整行直接用高亮纯色，不做填充裁剪/渐变。
+            textPaint.shader = null
             textPaint.color = highlightColor
             canvas.drawText(row.text, left, baseline, textPaint)
             return
         }
+        // 基础未唱层：纯 baseColor。
+        textPaint.shader = null
         textPaint.color = baseColor
         if (row.words.isNotEmpty()) {
             // 基础层同样按 WordSpan.x 逐词绘制，避免跨词 kerning 与高亮层错位。
@@ -1137,7 +1325,22 @@ internal class OverlayLyricsView(
         val shadowPad = 6f * resources.displayMetrics.density
         val clipTop = rowTop - shadowPad
         val clipBottom = rowBottom + shadowPad
+        // 已唱高亮层：高亮色 == 结束色用纯色；否则整行范围（left..left+width）
+        // 从左到右 LinearGradient，逐词/整行裁剪后共享同一行坐标渐变。
         textPaint.color = highlightColor
+        textPaint.shader = if (highlightEndColor != highlightColor && row.widthPx > 0f) {
+            LinearGradient(
+                left,
+                0f,
+                left + row.widthPx,
+                0f,
+                highlightColor,
+                highlightEndColor,
+                Shader.TileMode.CLAMP,
+            )
+        } else {
+            null
+        }
         if (row.words.isNotEmpty()) {
             for (word in row.words) {
                 val progress = progressBetween(positionMs, word.startMs, word.endMs)
@@ -1164,6 +1367,7 @@ internal class OverlayLyricsView(
                 }
             }
         }
+        textPaint.shader = null
     }
 
     private fun drawCloseGlyph(canvas: Canvas, viewW: Float, viewH: Float) {
@@ -1254,17 +1458,19 @@ internal class OverlayLyricsView(
         val baseCurrentPx = baseFontSp * density
         val widthFloorPx = minOf(MIN_CURRENT_FONT_SP * density, baseCurrentPx)
         val lines = current?.lines ?: emptyList()
+        val lineCount = (current?.style?.lineCount ?: DEFAULT_LINE_COUNT)
+            .coerceIn(MIN_LINE_COUNT, MAX_LINE_COUNT)
 
-        // 下一行字号 = 当前行实际字号（含自动缩小后）* 0.68，保证次行始终小于主行。
+        // 后续行字号 = 当前行实际字号（含自动缩小后）× 0.68（第二行）/ 0.58（第三行）。
         fun buildRows(fontScale: Float): List<RowPlan> {
             val scaledBasePx = baseCurrentPx * fontScale
             val scaledFloorPx = minOf(widthFloorPx, scaledBasePx)
-            val rows = ArrayList<RowPlan>(2)
+            val rows = ArrayList<RowPlan>(lineCount)
             var currentFontPx = scaledBasePx
             if (lines.isEmpty()) {
                 val title = current?.fallbackTitle ?: ""
                 val subtitle = current?.fallbackSubtitle ?: ""
-                if (title.isNotEmpty()) {
+                if (title.isNotEmpty() && lineCount >= 1) {
                     val titleRow = layoutRow(
                         RawRow(
                             text = title,
@@ -1281,7 +1487,7 @@ internal class OverlayLyricsView(
                     rows.add(titleRow)
                     currentFontPx = titleRow.fontPx
                 }
-                if (subtitle.isNotEmpty()) {
+                if (subtitle.isNotEmpty() && lineCount >= 2) {
                     val subtitleBase = currentFontPx * NEXT_FONT_SCALE
                     rows.add(
                         layoutRow(
@@ -1326,29 +1532,42 @@ internal class OverlayLyricsView(
                         currentFontPx = currentRow.fontPx
                     }
                 }
-                val next = lines.getOrNull(activeIndex + 1)
-                if (next != null) {
+                // 当前活动行 + 后续最多 lineCount-1 行（非当前行用 baseColor）。
+                // 后续行以上一行实际字号（含窄屏自动缩小结果）为基准，避免
+                // 长第二行缩小后第三行反而更大。
+                var previousNextFontPx = currentFontPx
+                for (offset in 1 until lineCount) {
+                    val next = lines.getOrNull(activeIndex + offset) ?: break
                     val nextText = next.text.ifEmpty {
                         if (next.words.isNotEmpty()) next.words.joinToString("") { it.text } else ""
                     }
-                    if (nextText.isNotBlank()) {
-                        val nextBase = currentFontPx * NEXT_FONT_SCALE
-                        rows.add(
-                            layoutRow(
-                                RawRow(
-                                    text = nextText,
-                                    baseFontPx = nextBase,
-                                    minFontPx = minOf(scaledFloorPx * NEXT_FONT_SCALE, nextBase),
-                                    bold = false,
-                                    role = RowRole.NEXT,
-                                    words = emptyList(),
-                                    lineStartMs = next.timeMs,
-                                    lineEndMs = next.endMs,
-                                ),
-                                maxTextWidth,
-                            ),
-                        )
+                    if (nextText.isBlank()) continue
+                    val ratio = if (offset == 1) {
+                        NEXT_FONT_SCALE
+                    } else {
+                        THIRD_FONT_SCALE / NEXT_FONT_SCALE
                     }
+                    val nextBase = previousNextFontPx * ratio
+                    val nextMin = if (offset == 1) {
+                        scaledFloorPx * NEXT_FONT_SCALE
+                    } else {
+                        scaledFloorPx * THIRD_FONT_SCALE
+                    }
+                    val nextRow = layoutRow(
+                        RawRow(
+                            text = nextText,
+                            baseFontPx = nextBase,
+                            minFontPx = minOf(nextMin, nextBase),
+                            bold = false,
+                            role = RowRole.NEXT,
+                            words = emptyList(),
+                            lineStartMs = next.timeMs,
+                            lineEndMs = next.endMs,
+                        ),
+                        maxTextWidth,
+                    )
+                    rows.add(nextRow)
+                    previousNextFontPx = nextRow.fontPx
                 }
             }
             return rows

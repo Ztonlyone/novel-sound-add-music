@@ -5,6 +5,57 @@
 
 ---
 
+## 2026-12-24（凌晨）实机反馈 5 项优化：桌面歌词独立样式 / 曲库搜索入口 / 胶囊播放条 / 黑胶唱片界面 + 状态栏/灵动岛歌词调研（计划 §20–§24）
+
+### 结论 / 决策
+
+- 用户实机测试后提出 5 项反馈，并明确每个功能/变更需详细规划、拆分给子代理、定时回报、主对话监督整合，且更新开发日志/交接记录/新增功能记录。本轮按计划 §20–§25 执行：主对话冻结 21 个三语 l10n key（各 **263 message keys**）与契约 `D:/flutter-install/verify/round4-ui-fixes-contract.md`，并行启动子代理 A（桌面歌词内核/原生）、B（曲库页搜索+胶囊条）、R（状态栏/灵动岛调研），A/B 完成后启动 C（全屏唱片+设置面板）；主对话集成库页 `appearance`、补测试、门禁、APK、模拟器、2 维只读审查与修复、文档提交。
+- **§20 桌面歌词独立样式**：新增 `MusicDesktopLyricsStyle`（字号 12–40sp 整数默认 20；base/highlight/gradientEnd 色复用 `MusicLyricColor`，auto 结束色=跟随高亮色；卡拉OK逐字填充默认开；行数 1–3 默认 2；位置 top/center/bottom 默认 top）与 `state:desktop_lyrics_style` 持久化；`MusicAppearanceStore.desktopLyricsStyle`/`vinylDisc` 通知器与 `setDesktopLyricsStyle`/`setVinylDisc`；控制器只监听桌面样式（全屏 `lyricsStyle` 不再影响原生 `show`）；原生 `DesktopStyle` 支持渐变高亮（行坐标 LinearGradient，相同则纯色）、关闭逐字时整行高亮、当前+后续最多 3 行（0.68×/约0.58×，按上一行实际字号递减）、位置锚定/切换重锚/同位置保留拖动/安全区 clamp/首帧预测量前应用时钟。独立 `MusicDesktopLyricsStyleSheet`（字号滑杆+读数、三色板、卡拉OK开关、行数/位置芯片、恢复默认；触控热区≥48dp）从播放设置面板「桌面歌词」区进入；播放设置新增可选 `appearance`，曲库页与全屏页传入。
+- **§21 曲库歌曲列表搜索入口**：解决「歌曲列表没看到搜索入口」；「歌曲」分段非空时顶部常驻搜索栏，复用 `filterMusicTracks` 双语规范化/多词 AND，IME 组词暂缓，有效查询显示计数 `music-library-search-count` 与清空，无结果显示可滚动空态 `music-library-search-empty`/`music-library-search-empty-clear` + 底部安全区；以当前可见列表为播放队列，收藏/删除/长按不变，空曲库隐藏，切分段保留会话查询。页面统一单一 `CustomScrollView`（不再按高度切换树），搜索栏 `GlobalKey` 槽位保留焦点/IME；键盘弹出（`MediaQuery.viewInsets` 或 `FlutterView.viewInsets` 兜底）以固定占位槽隐藏分段栏/迷你条/dock 预留且不移动 Expanded 索引；打开全屏/均衡器/播放设置前 unfocus；移除重复语义标签。
+- **§22 迷你播放条胶囊化**：`_MusicPlayerBar` 改为底部浮动胶囊（外边距 12/8、圆角 28、surface+hairline+轻阴影/e-ink 白底黑边 1.2 无阴影、`ClipRRect` 裁切频谱、圆形 40dp 封面、48dp 传输按钮、1.5 文本 clamp），保留全部既有 key/tooltip/语义/Slider/时间/模式切换；嵌入 dock clearance 由 `dockFootprint+8` 改 `dockFootprint`（配合胶囊 8dp 底边距，总间隙 8dp 而非 16dp）。
+- **§23 全屏黑胶唱片界面**：`state:vinyl_disc` 默认关闭；「播放外观」面板 `music-vinyl-disc-toggle` + 播放设置 `music-playback-settings-vinyl-toggle`（e-ink 顶栏隐藏外观按钮时仍可达）；开启后全屏默认唱片视图：自绘黑胶（纹路/高光/标签环）、中心圆形封面（`cacheWidth:384`，空/错误回退图标；e-ink 回退黑白占位不显示彩色封面）、静态外层阴影不随旋转、18s 匀速旋转（仅播放中+可见+非 e-ink/disableAnimations；暂停/切歌词停住保角度；dispose 释放）；背景/模糊/遮罩/极简纯黑/频谱沿用页面级逻辑，经典样式在唱片模式隐藏封面卡；显示区外层手势 + 语义切换（点击唱片或非控件空白切歌词并可切回，顶栏/底部控件/歌词行 seek 不误触）。
+- **§24 状态栏/灵动岛歌词**：只读调研完成，输出 `../状态栏与灵动岛歌词可行性分析-2026-12-23.md`。结论：Android 无公开第三方系统状态栏/真 OEM 灵动岛歌词接口；MediaSession/MediaStyle 仅歌名/歌手/封面/进度，改标题会污染歌曲信息且受刷新/厂商限制；OEM 超级岛/流体云/原子岛依赖白名单/私有协议（不可作交付路线）；无障碍覆盖状态栏侵入/合规成本高不推荐。推荐 MVP：复用现有 `SYSTEM_ALERT_WINDOW` 与桌面歌词插件/控制器，新增顶部居中黑色「仿灵动岛」胶囊歌词（单行卡拉OK、点击展开两行、×关闭、与桌面歌词互斥、默认关闭、复用现有权限/入口），约 1–1.8 人日；待用户决策 3 个问题（接受仿灵动岛悬浮层而非真系统状态栏；是否必须跨应用；互斥与默认关闭策略）。本轮未改产品代码。
+
+### 审查修复（2 个独立只读代理：核心/原生 + UI/交互）
+
+1. 原生首帧预测量在 `updateClock` 之前读取 positionMs=0，中段开启按第 0 行测尺寸导致偏移 → 预测量前先 `view.updateClock(payload.positionMs, payload.playing)`。
+2. `lineCount=3` 窄屏第二行自动缩小后第三行可能更大 → 后续行基准改为上一行实际 `fontPx`（第三行 0.58/0.68 比例）。
+3. 桌面样式外部写入非法字号/行数未规范化 → 新增 `normalized()`，`copyWith`/store 构造/`setDesktopLyricsStyle` 全路径规范化并补测试。
+4. 英文行数 `1 lines` → `{count} line(s)`（ARB/映射同步）。
+5. `load()` 在 ready=true 且配置读取抛错时误锁定 → `readFailed` 标记保持可重试并补测试。
+6. **键盘弹出短屏溢出 + 输入框焦点丢失（高）**：根因有三——`resizeToAvoidBottomInset` 收缩 + 固定子项未隐藏；`Column/CustomScrollView` 条件树与 `Expanded` 索引变化重建搜索框；嵌入式壳层 Scaffold 消费 MediaQuery viewInsets 导致页面读不到键盘。修复：单一 CustomScrollView + 固定占位槽隐藏固定栏 + `GlobalKey` 槽位 + MediaQuery/FlutterView 双重键盘检测；新增聚焦后键盘抬起保持同一 EditableTextState/焦点/可输入/收起恢复、原始 viewInsets 消费等回归测试；实机复验 `LARGE` 输入与固定栏显隐。
+7. e-ink 无法进入播放外观面板导致唱片开关不可达 → 播放设置面板新增开关；e-ink 唱片封面改占位；阴影移出旋转层。
+8. 桌面样式面板芯片/色块触控热区不足 48dp → 调整 padding/默认 tap 目标并加断言；嵌入 dock 间距 16dp → clearance 90；返回音乐页自动弹键盘 → 打开全屏/面板前 unfocus；搜索框重复语义 → 依赖 TextField 自身语义；dispose 测试强化；主题/导航/倍速测试适配新布局（ListView→CustomScrollView、98→90、98→90/≤710、确保可见 rate 芯片）。
+
+### 完成
+
+1. 服务/原生：`lib/services/music_appearance.dart`、`music_library_store.dart`、`music_desktop_lyrics.dart`、`android/.../MusicDesktopLyricsPlugin.kt`。
+2. 页面：新 `lib/pages/music_desktop_lyrics_style_sheet.dart`；改 `music_playback_settings_sheet.dart`、`music_now_playing_page.dart`、`music_library_page.dart`。
+3. l10n：三份 ARB + `app_localizations.dart` +21 key，共 **263 message keys**。
+4. 测试：`music_appearance_test` 102→103、`music_desktop_lyrics_test` 55、`music_library_page_test` 84→86、`music_now_playing_page_test` 122→123（及阶段中新增后合计）；更新 `music_lyrics_store_test` 桩、`music_tab_navigation_test`、`music_page_theme_test`；全量 **31 文件 1194 项全过**。
+5. 文档：计划 §20–§26；`../交接文档-2026-12-24-桌面歌词独立样式.md`、`../交接文档-2026-12-24-曲库列表搜索入口与胶囊播放条.md`、`../交接文档-2026-12-24-全屏黑胶唱片界面.md`、`../状态栏与灵动岛歌词可行性分析-2026-12-23.md`；`../新增功能记录.md`；`D:/flutter-install/verify/RUNBOOK.md` §26；契约 `round4-ui-fixes-contract.md`。
+
+### 验证结果
+
+- `flutter analyze --no-pub`：**No issues found**；`dart format --output=none --set-exit-if-changed lib test` 0 changed；`git diff --check` 干净；`./gradlew :app:compileDebugKotlin` 通过；全量 **31 文件 1194 项全过**。
+- 最终 APK（2026-12-24）：
+  - 普通包 `novel-sound-music-debug-arm64-1.0.207-round4-20261224.apk`（109,619,858 B，sha1 `c0b86e557517e6e9881bcce35a5f150482436587`，`com.fqapp.fqapp`）。
+  - 共存包 `novel-sound-music-coexist-debug-arm64-1.0.207-round4-20261224.apk`（109,619,858 B，sha1 `6fd95659579ed13de52f933c890eb9908dbb0560`，`com.fqapp.fqapp.mod`）。
+- 模拟器 `music_verify2`（证据 `ly_r4_*`/`ly_r4_final_*`）：
+  - 音乐页搜索栏+胶囊条外观（`ly_r4_final_05_music.png`）；搜索 `LARGE`→「找到 1 首歌曲」、`zzz`→0 首+空态+清空；键盘弹出时固定栏隐藏且 `LARGE` 正常输入（`ly_r4_final_41_keyboard_on.png`）、键盘收起恢复（`ly_r4_final_42/43`）；从全屏页返回不自动弹键盘；
+  - 桌面歌词样式面板改字号 20→29、颜色/渐变结束色、3 行、顶部/底部并持久化；原生日志 `show ok lines=9 positionMs=18302 playing=false gradient=true fontSize=29.0 lineCount=3 position=top`，`overlay added x=82 y=149 position=top anchor=true`（window frame `[82,149][998,357]`），底部锚定 frame 在安全区底部上方；悬浮窗截图显示卡拉OK高亮/渐变、后续行 3 行配置/顶部位置与持久化；
+  - 黑胶唱片开关持久化（冷启/重装保留），开启后默认旋转唱片、有封面显示圆形封面（`ly_r4_27_disc_a.png`）/无封面占位（`ly_r4_18`）、点击唱片/空白切歌词与切回、语义切换正常（`ly_r4_19/20`）；e-ink 静止/黑白占位/播放设置入口由 123 项页面测试覆盖；
+  - 标准最终 logcat 5,099 行 0 命中（FATAL/E flutter/Unhandled/RenderFlex overflow/AndroidRuntime FATAL），app.log 11,688 行 `[E]` 0；共存最终包启动/空库正常，logcat 2,060 行 0 命中、app.log 10,849 行 `[E]` 0；模拟器已关闭。
+
+### 遗留 / 注意
+
+- 桌面歌词默认样式/独立配置；不做字体家族/对齐/透明度/自定义十六进制色；不显示上一行；位置预设切换重锚、拖动不持久化。
+- 曲库搜索不做拼音反查/模糊匹配/跨分段，不持久化查询；搜索栏随长列表滚动（单一稳定树换取焦点/短屏可用）。
+- 黑胶默认关闭（在播放外观或播放设置开启），不持久化当前唱片/歌词子视图，无拖动旋盘/3D 翻转。
+- 状态栏/灵动岛歌词尚未实现，等待用户在 §24 调研文档的 3 个决策问题（仿灵动岛悬浮层/跨应用/互斥与默认关闭）上确认后再立项；真机未验证。
+
+---
+
 ## 2026-12-23（晚上·再续）歌单内歌曲搜索（中英双语）+ 歌曲排序（计划 §19，用户确认）
 
 ### 结论 / 决策

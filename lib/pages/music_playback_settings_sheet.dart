@@ -6,11 +6,13 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../l10n/app_localizations.dart';
+import '../services/music_appearance.dart';
 import '../services/music_playback_settings.dart';
 import '../services/playback_format.dart';
 import '../services/music_sleep_timer.dart';
 import '../services/music_player.dart';
 import '../widgets/home/home_design.dart';
+import 'music_desktop_lyrics_style_sheet.dart';
 
 /// 播放模式显示名称（列表播放 / 单曲循环 / 随机播放）。
 String musicPlaybackModeLabel(AppLocalizations l10n, MusicPlaybackMode mode) {
@@ -37,10 +39,34 @@ IconData musicPlaybackModeIcon(MusicPlaybackMode mode) {
 }
 
 /// 播放设置底部面板：播放模式、歌曲渐入渐出、音量渐入渐出与应用内音量。
+///
+/// 传入 [appearance] 时额外显示「桌面歌词」区，可打开独立的桌面歌词样式面板；
+/// 为空时完全省略该区以兼容旧调用方。
 class MusicPlaybackSettingsSheet extends StatelessWidget {
-  const MusicPlaybackSettingsSheet({super.key, required this.player});
+  const MusicPlaybackSettingsSheet({
+    super.key,
+    required this.player,
+    this.appearance,
+  });
 
   final MusicPlayer player;
+
+  /// 外观门面；为空时不显示桌面歌词样式入口。
+  final MusicAppearanceStore? appearance;
+
+  Future<void> _openDesktopLyricsStyleSheet(BuildContext context) {
+    final appearance = this.appearance;
+    if (appearance == null) return Future<void>.value();
+    return showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: false,
+      backgroundColor: Colors.transparent,
+      elevation: 0,
+      builder: (_) => MusicDesktopLyricsStyleSheet(appearance: appearance),
+    );
+  }
 
   Widget _choiceChip({
     required HomePalette palette,
@@ -362,6 +388,7 @@ class MusicPlaybackSettingsSheet extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
     final l10n = AppLocalizations.of(context);
+    final appearanceStore = appearance;
     return Align(
       alignment: Alignment.bottomCenter,
       heightFactor: 1.0,
@@ -614,6 +641,94 @@ class MusicPlaybackSettingsSheet extends StatelessWidget {
                                         timer,
                                       ),
                                 ),
+                                if (appearanceStore != null) ...[
+                                  const SizedBox(height: 16),
+                                  _sectionTitle(
+                                    l10n.musicDesktopLyricsStyleTitle,
+                                    palette,
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    l10n.musicDesktopLyricsStyleHint,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      height: 1.35,
+                                      color: palette.muted,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Align(
+                                    alignment: Alignment.centerLeft,
+                                    child: OutlinedButton.icon(
+                                      key: const ValueKey(
+                                        'music-desktop-lyrics-settings-open',
+                                      ),
+                                      onPressed: () => unawaited(
+                                        _openDesktopLyricsStyleSheet(context),
+                                      ),
+                                      style: OutlinedButton.styleFrom(
+                                        foregroundColor: palette.ink,
+                                        side: BorderSide(
+                                          color: palette.eink
+                                              ? Colors.black
+                                              : palette.line,
+                                        ),
+                                      ),
+                                      icon: const Icon(
+                                        LucideIcons.captions,
+                                        size: 18,
+                                      ),
+                                      label: Text(
+                                        l10n.musicDesktopLyricsStyleOpen,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 12),
+                                  ValueListenableBuilder<bool>(
+                                    valueListenable: appearanceStore.vinylDisc,
+                                    builder: (context, vinylEnabled, _) =>
+                                        SwitchListTile(
+                                          key: const ValueKey(
+                                            'music-playback-settings-vinyl-toggle',
+                                          ),
+                                          contentPadding: EdgeInsets.zero,
+                                          value: vinylEnabled,
+                                          // 与其它开关一致：墨水屏开=黑轨白滑块，
+                                          // 关=白轨黑描边黑滑块；普通主题用强调色。
+                                          activeThumbColor: palette.onAccent,
+                                          activeTrackColor: palette.accentFill,
+                                          inactiveThumbColor: palette.eink
+                                              ? palette.ink
+                                              : palette.surface,
+                                          inactiveTrackColor: palette.eink
+                                              ? palette.surface
+                                              : palette.line,
+                                          trackOutlineColor:
+                                              WidgetStatePropertyAll<Color>(
+                                                palette.line,
+                                              ),
+                                          onChanged: (value) => unawaited(
+                                            appearanceStore.setVinylDisc(value),
+                                          ),
+                                          title: Text(
+                                            l10n.musicVinylDiscTitle,
+                                            style: TextStyle(
+                                              fontSize: 14,
+                                              fontWeight: FontWeight.w600,
+                                              color: palette.ink,
+                                            ),
+                                          ),
+                                          subtitle: Text(
+                                            l10n.musicVinylDiscHint,
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              height: 1.3,
+                                              color: palette.muted,
+                                            ),
+                                          ),
+                                        ),
+                                  ),
+                                ],
                               ],
                             ),
                           ),
