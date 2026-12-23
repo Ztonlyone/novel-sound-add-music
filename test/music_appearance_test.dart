@@ -25,6 +25,7 @@ Map<String, dynamic>? _copyConfig(Map<String, dynamic>? source) {
 class _FakeLibrary extends Fake implements MusicLibraryStore {
   Map<String, dynamic>? styleConfig;
   Map<String, dynamic>? backgroundConfig;
+  Map<String, dynamic>? playbackConfig;
   Map<String, dynamic>? spectrumConfig;
 
   bool ready = true;
@@ -32,18 +33,22 @@ class _FakeLibrary extends Fake implements MusicLibraryStore {
 
   int styleReads = 0;
   int backgroundReads = 0;
+  int playbackReads = 0;
   int spectrumReads = 0;
   int styleSaves = 0;
   int backgroundSaves = 0;
+  int playbackSaves = 0;
   int spectrumSaves = 0;
   int imageSaves = 0;
   final List<String> deletedBackgrounds = <String>[];
 
   bool throwStyleRead = false;
   bool throwBackgroundRead = false;
+  bool throwPlaybackRead = false;
   bool throwSpectrumRead = false;
   bool throwStyleSave = false;
   bool throwBackgroundSave = false;
+  bool throwPlaybackSave = false;
   bool throwSpectrumSave = false;
   bool throwOnDeleteBackground = false;
 
@@ -105,6 +110,20 @@ class _FakeLibrary extends Fake implements MusicLibraryStore {
     if (gate != null) await gate.future;
     if (throwBackgroundSave) throw StateError('background save failed');
     backgroundConfig = _copyConfig(config);
+  }
+
+  @override
+  Map<String, dynamic>? playbackStyleConfig() {
+    playbackReads++;
+    if (throwPlaybackRead) throw StateError('playback style read failed');
+    return _copyConfig(playbackConfig);
+  }
+
+  @override
+  Future<void> savePlaybackStyleConfig(Map<String, dynamic> config) async {
+    playbackSaves++;
+    if (throwPlaybackSave) throw StateError('playback style save failed');
+    playbackConfig = _copyConfig(config);
   }
 
   @override
@@ -462,11 +481,35 @@ void main() {
     });
   });
 
+  test(
+    'musicPlaybackStyleFromName parses known names and defaults invalid',
+    () {
+      expect(
+        musicPlaybackStyleFromName('immersive'),
+        MusicPlaybackStyle.immersive,
+      );
+      expect(musicPlaybackStyleFromName('classic'), MusicPlaybackStyle.classic);
+      expect(musicPlaybackStyleFromName('minimal'), MusicPlaybackStyle.minimal);
+      for (final raw in <Object?>[null, 42, 'bogus', <String, String>{}]) {
+        expect(musicPlaybackStyleFromName(raw), MusicPlaybackStyle.immersive);
+      }
+    },
+  );
+
   group('MusicBackground', () {
     test('defaults, preset constants and toMap', () {
       const background = MusicBackground();
       expect(MusicBackground.defaultPresetId, 'aurora');
-      expect(MusicBackground.presetIds, ['aurora', 'dusk', 'ocean']);
+      expect(MusicBackground.presetIds, [
+        'aurora',
+        'dusk',
+        'ocean',
+        'forest',
+        'sunset',
+        'midnight',
+        'sakura',
+        'mist',
+      ]);
       expect(background.kind, MusicBackgroundKind.preset);
       expect(background.presetId, 'aurora');
       expect(background.customPath, '');
@@ -475,6 +518,16 @@ void main() {
         'presetId': 'aurora',
         'customPath': '',
       });
+    });
+
+    test('every preset id has a real bundled JPEG asset', () {
+      for (final id in MusicBackground.presetIds) {
+        final file = File('assets/music/backgrounds/$id.jpg');
+        expect(file.existsSync(), isTrue, reason: id);
+        final bytes = file.readAsBytesSync();
+        expect(bytes.length, greaterThan(1000), reason: id);
+        expect(bytes.sublist(0, 3), [0xFF, 0xD8, 0xFF], reason: id);
+      }
     });
 
     test('toMap/fromMap round-trips preset, cover and custom', () {
@@ -1220,9 +1273,11 @@ void main() {
       expect(store.loaded, isFalse);
       expect(store.lyricsStyle.value, const MusicLyricsStyle());
       expect(store.background.value, const MusicBackground());
+      expect(store.playbackStyle.value, MusicPlaybackStyle.immersive);
       expect(store.spectrumStyle.value, const MusicSpectrumStyle());
       expect(fake.styleReads, 0);
       expect(fake.backgroundReads, 0);
+      expect(fake.playbackReads, 0);
       expect(fake.spectrumReads, 0);
 
       const style = MusicLyricsStyle(fontSize: MusicLyricFontSize.small);
@@ -1235,11 +1290,13 @@ void main() {
         library: fake,
         initialStyle: style,
         initialBackground: background,
+        initialPlaybackStyle: MusicPlaybackStyle.classic,
         initialSpectrumStyle: spectrum,
       );
       addTearDown(custom.dispose);
       expect(custom.lyricsStyle.value, style);
       expect(custom.background.value, background);
+      expect(custom.playbackStyle.value, MusicPlaybackStyle.classic);
       expect(custom.spectrumStyle.value, spectrum);
       expect(custom.loaded, isFalse);
     });
@@ -1254,19 +1311,25 @@ void main() {
           ).toMap()
           ..backgroundConfig = const MusicBackground(
             kind: MusicBackgroundKind.cover,
-          ).toMap();
+          ).toMap()
+          ..playbackConfig = const <String, dynamic>{'style': 'minimal'};
         final store = MusicAppearanceStore(library: fake);
         addTearDown(store.dispose);
         var styleNotices = 0;
         var backgroundNotices = 0;
+        var playbackNotices = 0;
         store.lyricsStyle.addListener(() => styleNotices++);
         store.background.addListener(() => backgroundNotices++);
+        store.playbackStyle.addListener(() => playbackNotices++);
 
         await store.load();
 
         expect(store.loaded, isTrue);
         expect(fake.styleReads, 1);
         expect(fake.backgroundReads, 1);
+        expect(fake.playbackReads, 1);
+        expect(store.playbackStyle.value, MusicPlaybackStyle.minimal);
+        expect(playbackNotices, 1);
         expect(
           store.lyricsStyle.value,
           const MusicLyricsStyle(
@@ -1888,6 +1951,10 @@ void main() {
       );
       expect(() => store.background.addListener(() {}), throwsA(disposedError));
       expect(
+        () => store.playbackStyle.addListener(() {}),
+        throwsA(disposedError),
+      );
+      expect(
         () => store.spectrumStyle.addListener(() {}),
         throwsA(disposedError),
       );
@@ -1903,6 +1970,10 @@ void main() {
         completes,
       );
       await expectLater(
+        store.setPlaybackStyle(MusicPlaybackStyle.classic),
+        completes,
+      );
+      await expectLater(
         store.setSpectrumStyle(
           const MusicSpectrumStyle(form: SpectrumForm.radialAurora),
         ),
@@ -1914,6 +1985,7 @@ void main() {
       );
       expect(fake.styleSaves, 0);
       expect(fake.backgroundSaves, 0);
+      expect(fake.playbackSaves, 0);
       expect(fake.spectrumSaves, 0);
       expect(fake.imageSaves, 0);
       expect(fake.deletedBackgrounds, isEmpty);
@@ -2075,6 +2147,89 @@ void main() {
     );
 
     test(
+      'load restores playback style and falls back on invalid config',
+      () async {
+        final fake = _FakeLibrary()
+          ..playbackConfig = const <String, dynamic>{'style': 'classic'};
+        final store = MusicAppearanceStore(library: fake);
+        addTearDown(store.dispose);
+        await store.load();
+        expect(store.playbackStyle.value, MusicPlaybackStyle.classic);
+
+        fake.playbackConfig = const <String, dynamic>{'style': 'bogus'};
+        final fallback = MusicAppearanceStore(
+          library: fake,
+          initialPlaybackStyle: MusicPlaybackStyle.minimal,
+        );
+        addTearDown(fallback.dispose);
+        await fallback.load();
+        expect(fallback.playbackStyle.value, MusicPlaybackStyle.immersive);
+      },
+    );
+
+    test(
+      'delayed load retry does not overwrite locally selected playback style',
+      () async {
+        final fake = _FakeLibrary()
+          ..ready = false
+          ..throwPlaybackSave = true;
+        final store = MusicAppearanceStore(library: fake);
+        addTearDown(store.dispose);
+        await store.load();
+        expect(store.loaded, isFalse);
+        await store.setPlaybackStyle(MusicPlaybackStyle.classic);
+        expect(store.playbackStyle.value, MusicPlaybackStyle.classic);
+        expect(fake.playbackConfig, isNull);
+
+        fake
+          ..ready = true
+          ..throwPlaybackSave = false
+          ..playbackConfig = const <String, dynamic>{'style': 'minimal'};
+        await store.load();
+        expect(store.loaded, isTrue);
+        expect(store.playbackStyle.value, MusicPlaybackStyle.classic);
+      },
+    );
+
+    test('setPlaybackStyle updates notifier and persists', () async {
+      final fake = _FakeLibrary();
+      final store = MusicAppearanceStore(library: fake);
+      addTearDown(store.dispose);
+      var notices = 0;
+      store.playbackStyle.addListener(() => notices++);
+
+      await store.setPlaybackStyle(MusicPlaybackStyle.classic);
+
+      expect(store.playbackStyle.value, MusicPlaybackStyle.classic);
+      expect(notices, 1);
+      expect(fake.playbackSaves, 1);
+      expect(fake.playbackConfig, const <String, dynamic>{'style': 'classic'});
+    });
+
+    test(
+      'setPlaybackStyle swallows persistence failures and no-ops after dispose',
+      () async {
+        final fake = _FakeLibrary()..throwPlaybackSave = true;
+        final store = MusicAppearanceStore(library: fake);
+        addTearDown(store.dispose);
+        await expectLater(
+          store.setPlaybackStyle(MusicPlaybackStyle.minimal),
+          completes,
+        );
+        expect(store.playbackStyle.value, MusicPlaybackStyle.minimal);
+        expect(fake.playbackConfig, isNull);
+
+        final disposed = MusicAppearanceStore(library: fake);
+        disposed.dispose();
+        await expectLater(
+          disposed.setPlaybackStyle(MusicPlaybackStyle.classic),
+          completes,
+        );
+        expect(fake.playbackSaves, 1);
+      },
+    );
+
+    test(
       'setSpectrumStyle updates notifier before persistence finishes',
       () async {
         final fake = _FakeLibrary()..spectrumSaveGate = Completer<void>();
@@ -2174,6 +2329,21 @@ void main() {
       expect(second.loaded, isTrue);
       expect(second.lyricsStyle.value, style);
       expect(second.background.value, background);
+    });
+
+    test('persists playback style and restores it on a new store', () async {
+      final first = MusicAppearanceStore(library: library);
+      addTearDown(first.dispose);
+      await first.load();
+      await first.setPlaybackStyle(MusicPlaybackStyle.classic);
+      expect(library.playbackStyleConfig(), const <String, dynamic>{
+        'style': 'classic',
+      });
+      expect(library.changes.value, 0);
+      final second = MusicAppearanceStore(library: library);
+      addTearDown(second.dispose);
+      await second.load();
+      expect(second.playbackStyle.value, MusicPlaybackStyle.classic);
     });
 
     test('persists spectrum style and restores it on a new store', () async {

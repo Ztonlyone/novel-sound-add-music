@@ -254,8 +254,11 @@ class _FakeLibraryStore extends MusicLibraryStore {
 
   Map<String, dynamic>? styleConfig;
   Map<String, dynamic>? backgroundConfig;
+  Map<String, dynamic>? playbackStyleConfigData;
   final List<Map<String, dynamic>> savedStyles = <Map<String, dynamic>>[];
   final List<Map<String, dynamic>> savedBackgrounds = <Map<String, dynamic>>[];
+  final List<Map<String, dynamic>> savedPlaybackStyles =
+      <Map<String, dynamic>>[];
   final List<({List<int> bytes, String extension})> savedImages =
       <({List<int> bytes, String extension})>[];
   String? nextSavedPath;
@@ -303,6 +306,17 @@ class _FakeLibraryStore extends MusicLibraryStore {
   Future<void> savePlayerBackgroundConfig(Map<String, dynamic> config) async {
     savedBackgrounds.add(Map<String, dynamic>.of(config));
     backgroundConfig = Map<String, dynamic>.of(config);
+  }
+
+  @override
+  Map<String, dynamic>? playbackStyleConfig() => playbackStyleConfigData == null
+      ? null
+      : Map<String, dynamic>.of(playbackStyleConfigData!);
+
+  @override
+  Future<void> savePlaybackStyleConfig(Map<String, dynamic> config) async {
+    savedPlaybackStyles.add(Map<String, dynamic>.of(config));
+    playbackStyleConfigData = Map<String, dynamic>.of(config);
   }
 
   @override
@@ -777,7 +791,7 @@ void main() {
             find.byKey(const ValueKey('music-now-playing-background')),
           )
           .tooltip,
-      '播放背景',
+      '播放外观',
     );
     expect(
       tester
@@ -3247,12 +3261,54 @@ void main() {
     );
     await _openBackgroundSheet(tester);
 
-    expect(find.text('选择播放背景'), findsOneWidget);
+    expect(find.text('播放外观'), findsOneWidget);
+    expect(find.text('播放样式'), findsOneWidget);
+    expect(find.text('沉浸带背景与频谱，经典显示封面，极简纯黑'), findsOneWidget);
+    expect(find.text('沉浸'), findsOneWidget);
+    expect(find.text('经典封面'), findsOneWidget);
+    expect(find.text('极简纯黑'), findsOneWidget);
+    expect(find.text('播放背景'), findsOneWidget);
     expect(find.text('极光'), findsOneWidget);
     expect(find.text('暮色'), findsOneWidget);
     expect(find.text('海洋'), findsOneWidget);
+    expect(find.text('森野'), findsOneWidget);
+    expect(find.text('落日'), findsOneWidget);
+    expect(find.text('午夜'), findsOneWidget);
+    expect(find.text('樱雾'), findsOneWidget);
+    expect(find.text('晨雾'), findsOneWidget);
     expect(find.text('歌曲封面'), findsOneWidget);
     expect(find.text('从相册选择…'), findsOneWidget);
+    expect(
+      tester
+          .widget<ChoiceChip>(
+            find.byKey(const ValueKey('music-playback-style-immersive')),
+          )
+          .selected,
+      isTrue,
+    );
+    expect(
+      tester
+          .widget<ChoiceChip>(
+            find.byKey(const ValueKey('music-playback-style-classic')),
+          )
+          .selected,
+      isFalse,
+    );
+    expect(
+      tester
+          .widget<ChoiceChip>(
+            find.byKey(const ValueKey('music-playback-style-minimal')),
+          )
+          .selected,
+      isFalse,
+    );
+    for (final id in const ['forest', 'sunset', 'midnight', 'sakura', 'mist']) {
+      expect(
+        find.byKey(ValueKey('music-background-preset-$id')),
+        findsOneWidget,
+        reason: id,
+      );
+    }
     expect(
       find.byKey(const ValueKey('music-background-blur-note')),
       findsNothing,
@@ -4431,6 +4487,361 @@ void main() {
     } finally {
       handle.dispose();
     }
+  });
+
+  testWidgets('更多默认播放背景可切换、渲染并持久化', (tester) async {
+    final track = _track('bg-more', title: '更多背景');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore();
+    final appearance = MusicAppearanceStore(library: store);
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: appearance,
+    );
+    await _openBackgroundSheet(tester);
+
+    final forest = find.byKey(const ValueKey('music-background-preset-forest'));
+    await tester.ensureVisible(forest);
+    await tester.pumpAndSettle();
+    await tester.tap(forest);
+    await tester.pumpAndSettle();
+    expect(
+      appearance.background.value,
+      const MusicBackground(
+        kind: MusicBackgroundKind.preset,
+        presetId: 'forest',
+      ),
+    );
+    expect(store.savedBackgrounds.last, <String, dynamic>{
+      'kind': 'preset',
+      'presetId': 'forest',
+      'customPath': '',
+    });
+    expect(find.byKey(const ValueKey('music-background-sheet')), findsNothing);
+    expect(
+      (_backgroundAssetImage(tester)!.image as AssetImage).assetName,
+      'assets/music/backgrounds/forest.jpg',
+    );
+
+    await _openBackgroundSheet(tester);
+    expect(_inPreset('forest', find.byIcon(Icons.check)), findsOneWidget);
+    final midnight = find.byKey(
+      const ValueKey('music-background-preset-midnight'),
+    );
+    await tester.ensureVisible(midnight);
+    await tester.pumpAndSettle();
+    await tester.tap(midnight);
+    await tester.pumpAndSettle();
+    expect(appearance.background.value.presetId, 'midnight');
+    expect(store.savedBackgrounds.last['presetId'], 'midnight');
+    expect(
+      (_backgroundAssetImage(tester)!.image as AssetImage).assetName,
+      'assets/music/backgrounds/midnight.jpg',
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('播放样式：沉浸/经典封面/极简纯黑切换、渲染与持久化', (tester) async {
+    final dir = _tempDir('fqapp-np-style-');
+    final cover = _tempPng(dir, 'cover.png');
+    final track = _track('style-1', title: '样式测试', coverPath: cover.path);
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()
+      ..documents[track.id] = LrcParser.parse(
+        '[00:00.00]第一行歌词\n[00:02.00]第二行歌词',
+      );
+    final appearance = MusicAppearanceStore(library: store);
+    final spectrum = _FakeSpectrum(
+      initial: MusicSpectrumState(
+        active: true,
+        bars: List<double>.filled(kSpectrumBarCount, 0.4),
+        samplingRate: 44100,
+      ),
+    );
+    addTearDown(spectrum.dispose);
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: appearance,
+      spectrum: spectrum,
+    );
+    expect(_backgroundAssetImage(tester), isNotNull);
+    expect(
+      find.byKey(const ValueKey('music-now-playing-scrim')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('music-now-playing-spectrum')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('music-now-playing-classic-cover')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey('music-now-playing-minimal-backdrop')),
+      findsNothing,
+    );
+
+    await _openBackgroundSheet(tester);
+    final classicNode = tester.getSemantics(
+      find.byKey(const ValueKey('music-playback-style-classic')),
+    );
+    expect(classicNode.label, '经典封面');
+    expect(classicNode.flagsCollection.isButton, isTrue);
+    expect(classicNode.flagsCollection.isSelected, Tristate.isFalse);
+    expect(
+      classicNode.getSemanticsData().hasAction(SemanticsAction.tap),
+      isTrue,
+    );
+
+    await tester.tap(
+      find.byKey(const ValueKey('music-playback-style-classic')),
+    );
+    await tester.pumpAndSettle();
+    expect(appearance.playbackStyle.value, MusicPlaybackStyle.classic);
+    expect(store.savedPlaybackStyles.last, const <String, dynamic>{
+      'style': 'classic',
+    });
+    expect(
+      find.byKey(const ValueKey('music-background-sheet')),
+      findsOneWidget,
+    );
+    expect(
+      tester
+          .widget<ChoiceChip>(
+            find.byKey(const ValueKey('music-playback-style-classic')),
+          )
+          .selected,
+      isTrue,
+    );
+    expect(
+      tester
+          .getSemantics(
+            find.byKey(const ValueKey('music-playback-style-classic')),
+          )
+          .flagsCollection
+          .isSelected,
+      Tristate.isTrue,
+    );
+    await tester.tap(find.byKey(const ValueKey('music-background-close')));
+    await tester.pumpAndSettle();
+    final classicCover = find.byKey(
+      const ValueKey('music-now-playing-classic-cover'),
+    );
+    expect(classicCover, findsOneWidget);
+    expect(
+      find.descendant(of: classicCover, matching: find.byType(Image)),
+      findsOneWidget,
+    );
+    expect(_backgroundAssetImage(tester), isNotNull);
+    expect(
+      find.byKey(const ValueKey('music-now-playing-scrim')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('music-now-playing-spectrum')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey('music-now-playing-minimal-backdrop')),
+      findsNothing,
+    );
+
+    await _openBackgroundSheet(tester);
+    await tester.tap(
+      find.byKey(const ValueKey('music-playback-style-minimal')),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('music-background-close')));
+    await tester.pumpAndSettle();
+    expect(appearance.playbackStyle.value, MusicPlaybackStyle.minimal);
+    expect(store.savedPlaybackStyles.last, const <String, dynamic>{
+      'style': 'minimal',
+    });
+    expect(
+      find.byKey(const ValueKey('music-now-playing-minimal-backdrop')),
+      findsOneWidget,
+    );
+    expect(_backgroundAssetImage(tester), isNull);
+    expect(find.byKey(const ValueKey('music-now-playing-scrim')), findsNothing);
+    expect(
+      find.byKey(const ValueKey('music-now-playing-spectrum')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey('music-now-playing-classic-cover')),
+      findsNothing,
+    );
+
+    await _openBackgroundSheet(tester);
+    expect(
+      find.byKey(const ValueKey('music-background-minimal-note')),
+      findsOneWidget,
+    );
+    expect(find.text('极简纯黑样式不显示播放背景，切换其它播放样式后生效'), findsOneWidget);
+    const forestKey = ValueKey('music-background-preset-forest');
+    expect(tester.widget<InkWell>(find.byKey(forestKey)).onTap, isNull);
+    expect(
+      tester
+          .widget<InkWell>(find.byKey(const ValueKey('music-background-cover')))
+          .onTap,
+      isNull,
+    );
+    expect(
+      tester
+          .widget<InkWell>(
+            find.byKey(const ValueKey('music-background-custom')),
+          )
+          .onTap,
+      isNull,
+    );
+    await tester.tap(
+      find.byKey(const ValueKey('music-playback-style-immersive')),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('music-background-minimal-note')),
+      findsNothing,
+    );
+    expect(tester.widget<InkWell>(find.byKey(forestKey)).onTap, isNotNull);
+    await tester.tap(find.byKey(const ValueKey('music-background-close')));
+    await tester.pumpAndSettle();
+    expect(appearance.playbackStyle.value, MusicPlaybackStyle.immersive);
+    expect(store.savedPlaybackStyles.last, const <String, dynamic>{
+      'style': 'immersive',
+    });
+    expect(_backgroundAssetImage(tester), isNotNull);
+    expect(
+      find.byKey(const ValueKey('music-now-playing-scrim')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('music-now-playing-spectrum')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('music-now-playing-minimal-backdrop')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey('music-now-playing-classic-cover')),
+      findsNothing,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('从存储恢复经典播放样式且无封面时显示占位唱片', (tester) async {
+    final track = _track('style-nocover', title: '无封面样式');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track])
+      ..playbackStyleConfigData = const <String, dynamic>{'style': 'classic'};
+    final lyricsStore = _FakeLyricsStore();
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+    );
+    final classicCover = find.byKey(
+      const ValueKey('music-now-playing-classic-cover'),
+    );
+    expect(classicCover, findsOneWidget);
+    expect(
+      find.descendant(of: classicCover, matching: find.byType(Image)),
+      findsNothing,
+    );
+    expect(
+      find.descendant(
+        of: classicCover,
+        matching: find.byIcon(LucideIcons.disc),
+      ),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('墨水屏忽略经典与极简样式，不渲染封面或纯黑背景', (tester) async {
+    final track = _track('style-eink', title: '墨水屏样式');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore();
+    final appearance = MusicAppearanceStore(
+      library: store,
+      initialPlaybackStyle: MusicPlaybackStyle.classic,
+    );
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: appearance,
+      eink: true,
+    );
+    expect(
+      find.byKey(const ValueKey('music-now-playing-classic-cover')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey('music-now-playing-minimal-backdrop')),
+      findsNothing,
+    );
+    expect(_backgroundAssetImage(tester), isNull);
+    expect(find.byKey(const ValueKey('music-now-playing-scrim')), findsNothing);
+
+    await appearance.setPlaybackStyle(MusicPlaybackStyle.minimal);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('music-now-playing-classic-cover')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey('music-now-playing-minimal-backdrop')),
+      findsNothing,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('经典封面文件缺失时回退到占位唱片', (tester) async {
+    final track = _track(
+      'style-missing',
+      title: '缺失封面',
+      coverPath: '/no/such/cover.png',
+    );
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track])
+      ..playbackStyleConfigData = const <String, dynamic>{'style': 'classic'};
+    final lyricsStore = _FakeLyricsStore();
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+    );
+    await tester.pumpAndSettle();
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 80)),
+    );
+    await tester.pumpAndSettle();
+    final classicCover = find.byKey(
+      const ValueKey('music-now-playing-classic-cover'),
+    );
+    expect(classicCover, findsOneWidget);
+    expect(
+      find.descendant(
+        of: classicCover,
+        matching: find.byIcon(LucideIcons.disc),
+      ),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('窄屏 320dp：长标题长歌词、样式面板与背景面板均不溢出', (tester) async {

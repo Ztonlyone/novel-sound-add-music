@@ -24,11 +24,13 @@ class MusicPlayer extends ChangeNotifier {
   MusicPlayer._({
     MusicPlaybackSettings initialSettings = const MusicPlaybackSettings(),
     math.Random? random,
+    MusicLibraryStore? store,
   }) : _settings = initialSettings.copyWith(
          playbackRate: initialSettings.playbackRate,
          volume: initialSettings.volume,
        ),
        _audibleVolume = normalizeMusicVolume(initialSettings.volume),
+       _storeOverride = store,
        _random = random ?? math.Random();
 
   static final MusicPlayer instance = MusicPlayer._();
@@ -44,9 +46,14 @@ class MusicPlayer extends ChangeNotifier {
       volumeFadeEnabled: false,
     ),
     math.Random? random,
-  }) => MusicPlayer._(initialSettings: settings, random: random);
+    MusicLibraryStore? library,
+  }) =>
+      MusicPlayer._(initialSettings: settings, random: random, store: library);
 
   final String _owner = NativePlayer.allocateRemoteOwner();
+  final MusicLibraryStore? _storeOverride;
+
+  MusicLibraryStore get _store => _storeOverride ?? MusicLibraryStore.instance;
 
   NativePlayer? _player;
   List<MusicTrack> _queue = const <MusicTrack>[];
@@ -324,11 +331,17 @@ class MusicPlayer extends ChangeNotifier {
     await _persistSettings();
   }
 
+  Future<void> _recordRecentPlayback(MusicTrack track) async {
+    try {
+      await _store.recordRecentPlayed(track.id);
+    } catch (error) {
+      AppLog.w('music', '记录最近播放失败: $error');
+    }
+  }
+
   Future<void> _persistSettings() async {
     try {
-      await MusicLibraryStore.instance.savePlaybackSettingsConfig(
-        _settings.toMap(),
-      );
+      await _store.savePlaybackSettingsConfig(_settings.toMap());
     } catch (_) {
       // 持久化失败不影响当前会话。
     }
@@ -346,10 +359,10 @@ class MusicPlayer extends ChangeNotifier {
   Future<void> restore() async {
     if (_restored || _player != null) return;
     _restored = true;
-    final state = await MusicLibraryStore.instance.playbackState();
+    final state = await _store.playbackState();
     var settingsChanged = false;
     try {
-      final stored = MusicLibraryStore.instance.playbackSettingsConfig();
+      final stored = _store.playbackSettingsConfig();
       if (stored != null) {
         final loaded = MusicPlaybackSettings.fromMap(stored);
         if (loaded != _settings) {
@@ -367,7 +380,7 @@ class MusicPlayer extends ChangeNotifier {
     }
     _resetShuffleState();
     final byId = <String, MusicTrack>{
-      for (final track in MusicLibraryStore.instance.tracks()) track.id: track,
+      for (final track in _store.tracks()) track.id: track,
     };
     final queue = <MusicTrack>[for (final id in state.queueIds) ?byId[id]];
     if (queue.isEmpty) return;
@@ -436,6 +449,11 @@ class MusicPlayer extends ChangeNotifier {
       _preparePlaybackVolume(player);
       await player.play();
       if (generation != _generation || actionEpoch != _actionEpoch) return;
+      final track = current;
+      if (track != null) {
+        // 最近播放写入不阻塞起播/渐入/媒体会话；失败只记日志。
+        unawaited(_recordRecentPlayback(track));
+      }
       _error = null;
       _installRemoteHandler();
       _startStateTimer();
@@ -739,6 +757,9 @@ class MusicPlayer extends ChangeNotifier {
       _error = null;
       _installRemoteHandler();
       _startStateTimer();
+      // 最近播放写入与起播解耦：不阻塞渐入、媒体会话与状态保存，
+      // 避免导入等串行存储操作进行时播放被拖延或静音。
+      unawaited(_recordRecentPlayback(track));
       await _saveState();
       if (generation != _generation || actionEpoch != _actionEpoch) return;
       await _syncForeground();
@@ -799,12 +820,7 @@ class MusicPlayer extends ChangeNotifier {
       if (track != null &&
           duration.inMilliseconds > 0 &&
           track.durationMs != duration.inMilliseconds) {
-        unawaited(
-          MusicLibraryStore.instance.updateDuration(
-            track.id,
-            duration.inMilliseconds,
-          ),
-        );
+        unawaited(_store.updateDuration(track.id, duration.inMilliseconds));
       }
       if (duration > Duration.zero && !_durationSynced) {
         _durationSynced = true;
@@ -1032,7 +1048,7 @@ class MusicPlayer extends ChangeNotifier {
 
   Future<void> _saveState() async {
     if (_queue.isEmpty) {
-      await MusicLibraryStore.instance.savePlaybackState(
+      await _store.savePlaybackState(
         const MusicPlaybackState(queueIds: [], index: 0, positionMs: 0),
       );
       return;
@@ -1040,7 +1056,7 @@ class MusicPlayer extends ChangeNotifier {
     final index = _index < 0
         ? 0
         : (_index >= _queue.length ? _queue.length - 1 : _index);
-    await MusicLibraryStore.instance.savePlaybackState(
+    await _store.savePlaybackState(
       MusicPlaybackState(
         queueIds: [for (final track in _queue) track.id],
         index: index,

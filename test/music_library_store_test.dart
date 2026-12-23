@@ -635,6 +635,183 @@ void main() {
     },
   );
 
+  test(
+    'recentPlayedIds records newest first, dedupes and ignores repeats',
+    () async {
+      expect(store.recentPlayedIds(), isEmpty);
+      expect(store.changes.value, 0);
+
+      await store.recordRecentPlayed('a');
+      await store.recordRecentPlayed('b');
+      await store.recordRecentPlayed('a');
+      await store.recordRecentPlayed('  ');
+      expect(store.recentPlayedIds(), ['a', 'b']);
+      expect(store.changes.value, 3);
+      final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+      expect(box.get('state:recent_played'), {
+        'trackIds': ['a', 'b'],
+      });
+
+      // 已在最前：不改写记录也不 bump changes。
+      await store.recordRecentPlayed('a');
+      expect(store.recentPlayedIds(), ['a', 'b']);
+      expect(store.changes.value, 3);
+
+      await store.recordRecentPlayed('c');
+      expect(store.recentPlayedIds(), ['c', 'a', 'b']);
+
+      await Hive.close();
+      final reopened = MusicLibraryStore(
+        hive: Hive,
+        directoryResolver: () async => temp,
+      );
+      await reopened.warmUp();
+      expect(reopened.recentPlayedIds(), ['c', 'a', 'b']);
+    },
+  );
+
+  test(
+    'recentPlayedIds enforces the limit and tolerates corrupt records',
+    () async {
+      final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+      for (var i = 0; i < 105; i++) {
+        await store.recordRecentPlayed('id_$i');
+      }
+      final ids = store.recentPlayedIds();
+      expect(ids, hasLength(MusicLibraryStore.recentPlayedLimit));
+      expect(ids.first, 'id_104');
+      expect(ids.last, 'id_5');
+      expect(ids.toSet(), hasLength(ids.length));
+
+      await box.put('state:recent_played', 'corrupt');
+      expect(store.recentPlayedIds(), isEmpty);
+      await box.put('state:recent_played', <Object?>[
+        'x',
+        42,
+        '',
+        '  ',
+        'x',
+        'y',
+      ]);
+      expect(store.recentPlayedIds(), ['x', 'y']);
+      await box.put('state:recent_played', <String, dynamic>{
+        'trackIds': List<Object?>.generate(130, (i) => 'm_$i'),
+      });
+      final capped = store.recentPlayedIds();
+      expect(capped, hasLength(MusicLibraryStore.recentPlayedLimit));
+      expect(capped.first, 'm_0');
+      expect(capped.last, 'm_99');
+      await box.put('state:recent_played', <String, dynamic>{'other': 1});
+      expect(store.recentPlayedIds(), isEmpty);
+    },
+  );
+
+  test(
+    'clearRecentPlayed clears history and removing a track purges it',
+    () async {
+      final first = await importOne('01 - 最近A.mp3', [1, 2, 3, 4]);
+      final second = await importOne('02 - 最近B.mp3', [5, 6, 7, 8]);
+      await store.recordRecentPlayed(first.id);
+      await store.recordRecentPlayed(second.id);
+      expect(store.recentPlayedIds(), [second.id, first.id]);
+
+      await store.remove(second);
+      expect(store.recentPlayedIds(), [first.id]);
+
+      final beforeClear = store.changes.value;
+      await store.clearRecentPlayed();
+      expect(store.recentPlayedIds(), isEmpty);
+      expect(store.changes.value, beforeClear + 1);
+
+      // 已空时再次清空不重复 bump。
+      await store.clearRecentPlayed();
+      expect(store.changes.value, beforeClear + 1);
+    },
+  );
+
+  test(
+    'state:playback_style round-trips without bumping changes or schema',
+    () async {
+      final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+      final changesBefore = store.changes.value;
+      final schemaBefore = box.get('meta:schemaVersion');
+      expect(store.playbackStyleConfig(), isNull);
+      final config = <String, dynamic>{'style': 'classic'};
+      await store.savePlaybackStyleConfig(config);
+      expect(box.get('state:playback_style'), config);
+      expect(store.changes.value, changesBefore);
+      expect(box.get('meta:schemaVersion'), schemaBefore);
+      final read = store.playbackStyleConfig()!;
+      expect(read, config);
+      read['style'] = 'corrupt';
+      expect(store.playbackStyleConfig(), config);
+      await box.put('state:playback_style', 'corrupt');
+      expect(store.playbackStyleConfig(), isNull);
+    },
+  );
+
+  test(
+    'remove tolerates recent purge failure and normalizes corrupt history',
+    () async {
+      final track = await importOne('01 - 历史失败.mp3', [1, 2, 3, 4]);
+      final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+      await box.put('state:recent_played', <String, dynamic>{
+        'trackIds': <Object?>[
+          track.id,
+          42,
+          '',
+          '  ',
+          'ghost',
+          track.id,
+          'ghost',
+        ],
+      });
+      final failing = MusicLibraryStore(
+        hive: _FailKeyPutHive('state:recent_played'),
+        directoryResolver: () async => temp,
+      );
+      await failing.warmUp();
+      final before = failing.changes.value;
+      await failing.remove(track);
+      expect(failing.trackById(track.id), isNull);
+      expect(File(track.filePath).existsSync(), isFalse);
+      expect(failing.changes.value, before + 1);
+      // 清理失败被吞掉，原始记录暂时保留。
+      expect(box.get('state:recent_played'), isNotNull);
+
+      final second = await importOne('02 - 历史正常.mp3', [5, 6, 7, 8]);
+      await box.put('state:recent_played', <String, dynamic>{
+        'trackIds': <Object?>[
+          second.id,
+          42,
+          '',
+          '  ',
+          'ghost',
+          second.id,
+          'ghost',
+        ],
+      });
+      await store.remove(second);
+      expect(store.trackById(second.id), isNull);
+      expect(box.get('state:recent_played'), <String, dynamic>{
+        'trackIds': ['ghost'],
+      });
+    },
+  );
+
+  test(
+    'clearRecentPlayed returns true only when storage is available',
+    () async {
+      expect(await store.clearRecentPlayed(), isTrue);
+      final unavailable = MusicLibraryStore(
+        hive: _FailOpenHive(),
+        directoryResolver: () async => temp,
+      );
+      expect(await unavailable.clearRecentPlayed(), isFalse);
+      expect(unavailable.recentPlayedIds(), isEmpty);
+    },
+  );
+
   test('tracks skips malformed records and fromMap applies defaults', () async {
     final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
     await box.putAll({
@@ -4773,6 +4950,17 @@ class _PausingBox extends Fake implements Box<dynamic> {
   Future<void> delete(dynamic key) async {
     await _hive._maybePause(isPut: false);
     return _inner.delete(key);
+  }
+}
+
+/// Hive double whose openBox always fails, simulating unavailable storage.
+class _FailOpenHive extends Fake implements HiveInterface {
+  @override
+  dynamic noSuchMethod(Invocation invocation) {
+    if (invocation.memberName == #openBox) {
+      return Future<Box<dynamic>>.error(HiveError('box unavailable'));
+    }
+    return super.noSuchMethod(invocation);
   }
 }
 

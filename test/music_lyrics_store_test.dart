@@ -734,6 +734,21 @@ class _FakeLibrary implements MusicLibraryStore {
   @override
   Future<void> savePlayerBackgroundConfig(Map<String, dynamic> config) async {}
 
+  @override
+  Map<String, dynamic>? playbackStyleConfig() => null;
+
+  @override
+  Future<void> savePlaybackStyleConfig(Map<String, dynamic> config) async {}
+
+  @override
+  List<String> recentPlayedIds() => const <String>[];
+
+  @override
+  Future<void> recordRecentPlayed(String trackId) async {}
+
+  @override
+  Future<bool> clearRecentPlayed() async => true;
+
   // 频谱样式配置与歌词加载无关：保持最小桩。
   @override
   Map<String, dynamic>? spectrumStyleConfig() => null;

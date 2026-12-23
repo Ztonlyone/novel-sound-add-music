@@ -86,8 +86,11 @@ class _MusicLibraryPageState extends State<MusicLibraryPage>
 
   static const String _songsSection = 'songs';
   static const String _playlistsSection = 'playlists';
+  static const String _recentSection = 'recent';
 
   List<MusicTrack> _tracks = const <MusicTrack>[];
+  List<MusicTrack> _recentTracks = const <MusicTrack>[];
+  bool _hasRecentRecord = false;
   List<MusicPlaylist> _playlists = const <MusicPlaylist>[];
   Set<String> _favoriteIds = const <String>{};
   String _section = _songsSection;
@@ -252,8 +255,19 @@ class _MusicLibraryPageState extends State<MusicLibraryPage>
       final favorites = _store.playlistById(
         MusicLibraryStore.favoritesPlaylistId,
       );
+      final tracks = _store.tracks();
+      final trackById = <String, MusicTrack>{
+        for (final track in tracks) track.id: track,
+      };
+      final recentIds = _store.recentPlayedIds();
+      final recentTracks = <MusicTrack>[
+        for (final id in recentIds)
+          if (trackById[id] != null) trackById[id]!,
+      ];
       setState(() {
-        _tracks = _store.tracks();
+        _tracks = tracks;
+        _recentTracks = recentTracks;
+        _hasRecentRecord = recentIds.isNotEmpty;
         _playlists = playlists;
         _favoriteIds = <String>{...?favorites?.trackIds};
         _loading = false;
@@ -496,6 +510,26 @@ class _MusicLibraryPageState extends State<MusicLibraryPage>
     final index = _tracks.indexWhere((item) => item.id == track.id);
     if (index < 0) return;
     await _player.playQueue(_tracks, index);
+  }
+
+  Future<void> _playRecent(List<MusicTrack> recent, int index) async {
+    if (index < 0 || index >= recent.length) return;
+    await _player.playQueue(recent, index);
+  }
+
+  Future<void> _clearRecent() async {
+    final l10n = AppLocalizations.of(context);
+    var cleared = false;
+    try {
+      cleared = await _store.clearRecentPlayed();
+    } catch (_) {
+      cleared = false;
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    _showMessage(
+      cleared ? l10n.musicRecentCleared : l10n.musicRecentClearFailed,
+    );
   }
 
   Future<void> _delete(MusicTrack track) async {
@@ -780,16 +814,22 @@ class _MusicLibraryPageState extends State<MusicLibraryPage>
         child: Column(
           children: [
             if (_importing) LinearProgressIndicator(value: _progressFraction),
-            _buildSectionBar(palette, l10n),
+            MediaQuery.withClampedTextScaling(
+              maxScaleFactor: 2.0,
+              child: _buildSectionBar(palette, l10n),
+            ),
             Expanded(child: _buildBody(palette, l10n)),
             if (_player.current != null)
-              _MusicPlayerBar(
-                player: _player,
-                palette: palette,
-                spectrum: _spectrum,
-                spectrumStyle: _appearance.spectrumStyle,
-                coverColors: _coverColors,
-                onOpenNowPlaying: _openNowPlaying,
+              MediaQuery.withClampedTextScaling(
+                maxScaleFactor: 1.5,
+                child: _MusicPlayerBar(
+                  player: _player,
+                  palette: palette,
+                  spectrum: _spectrum,
+                  spectrumStyle: _appearance.spectrumStyle,
+                  coverColors: _coverColors,
+                  onOpenNowPlaying: _openNowPlaying,
+                ),
               ),
             if (embedded)
               ValueListenableBuilder<bool>(
@@ -847,29 +887,211 @@ class _MusicLibraryPageState extends State<MusicLibraryPage>
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
         labelPadding: const EdgeInsets.symmetric(horizontal: 4),
         visualDensity: VisualDensity.compact,
-        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
       );
     }
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 6, 16, 4),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            sectionChip(
-              keyName: 'music-section-songs',
-              label: l10n.musicTabSongs,
-              section: _songsSection,
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 6,
+        children: [
+          sectionChip(
+            keyName: 'music-section-songs',
+            label: l10n.musicTabSongs,
+            section: _songsSection,
+          ),
+          sectionChip(
+            keyName: 'music-section-playlists',
+            label: l10n.musicTabPlaylists,
+            section: _playlistsSection,
+          ),
+          sectionChip(
+            keyName: 'music-section-recent',
+            label: l10n.musicTabRecent,
+            section: _recentSection,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRecent(HomePalette palette, AppLocalizations l10n) {
+    if (_tracks.isEmpty) {
+      return _MusicNotice(
+        icon: LucideIcons.audio_lines,
+        message: l10n.musicLibraryEmptyNotice,
+        actionLabel: l10n.musicLibraryImportLabel,
+        onAction: _import,
+        palette: palette,
+      );
+    }
+    final recent = _recentTracks;
+    if (recent.isEmpty) {
+      return Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(LucideIcons.clock_3, size: 40, color: palette.muted),
+              const SizedBox(height: 14),
+              Text(
+                l10n.musicRecentEmpty,
+                key: const ValueKey('music-recent-empty'),
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 14,
+                  height: 1.4,
+                  color: palette.muted,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                l10n.musicRecentEmptyHint,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  height: 1.4,
+                  color: palette.muted,
+                ),
+              ),
+              if (_hasRecentRecord) ...[
+                const SizedBox(height: 8),
+                TextButton(
+                  key: const ValueKey('music-recent-clear'),
+                  onPressed: _clearRecent,
+                  child: Text(l10n.musicRecentClear),
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+    }
+    final currentId = _player.current?.id;
+    return ListView(
+      padding: const EdgeInsets.only(top: 4, bottom: 24),
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 8, 2),
+          child: Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 2,
+            children: [
+              Text(
+                l10n.musicTabRecent,
+                key: const ValueKey('music-recent-title'),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: palette.muted,
+                ),
+              ),
+              TextButton(
+                key: const ValueKey('music-recent-clear'),
+                onPressed: _clearRecent,
+                child: Text(
+                  l10n.musicRecentClear,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+        ),
+        for (var i = 0; i < recent.length; i++) ...[
+          if (i > 0)
+            Divider(
+              height: 0.8,
+              thickness: 0.8,
+              indent: 16,
+              endIndent: 16,
+              color: palette.line,
             ),
-            const SizedBox(width: 8),
-            sectionChip(
-              keyName: 'music-section-playlists',
-              label: l10n.musicTabPlaylists,
-              section: _playlistsSection,
-            ),
-          ],
+          _buildRecentRow(recent, i, currentId, palette, l10n),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildRecentRow(
+    List<MusicTrack> recent,
+    int index,
+    String? currentId,
+    HomePalette palette,
+    AppLocalizations l10n,
+  ) {
+    final track = recent[index];
+    final active = track.id == currentId;
+    return Semantics(
+      selected: active,
+      button: true,
+      child: InkWell(
+        key: ValueKey('music-recent-track-${track.id}'),
+        onTap: () => _playRecent(recent, index),
+        onLongPress: () => _openAddToPlaylist(track),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+          child: Row(
+            children: [
+              _TrackLeading(
+                coverPath: track.coverPath,
+                active: active,
+                playing: _player.playing,
+                palette: palette,
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      track.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 15,
+                        height: 1.3,
+                        fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+                        color: active ? palette.accentFill : palette.ink,
+                      ),
+                    ),
+                    if (track.subtitle.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Text(
+                          track.subtitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: palette.muted,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              if (track.durationMs > 0)
+                MediaQuery.withClampedTextScaling(
+                  maxScaleFactor: 1.5,
+                  child: Padding(
+                    padding: const EdgeInsets.only(left: 8),
+                    child: Text(
+                      _formatMs(track.durationMs),
+                      maxLines: 1,
+                      softWrap: false,
+                      style: TextStyle(fontSize: 12, color: palette.muted),
+                    ),
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
     );
@@ -962,6 +1184,9 @@ class _MusicLibraryPageState extends State<MusicLibraryPage>
     }
     if (_section == _playlistsSection) {
       return _buildPlaylists(palette, l10n);
+    }
+    if (_section == _recentSection) {
+      return _buildRecent(palette, l10n);
     }
     if (_tracks.isEmpty) {
       return _MusicNotice(
@@ -1537,18 +1762,27 @@ class _MusicPlayerBar extends StatelessWidget {
                           : (value) => player.seek(duration * value),
                     ),
                   ),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        _formatMs(player.position.inMilliseconds),
-                        style: TextStyle(fontSize: 11.5, color: palette.muted),
-                      ),
-                      Text(
-                        _formatMs(total),
-                        style: TextStyle(fontSize: 11.5, color: palette.muted),
-                      ),
-                    ],
+                  MediaQuery.withClampedTextScaling(
+                    maxScaleFactor: 1.5,
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          _formatMs(player.position.inMilliseconds),
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: palette.muted,
+                          ),
+                        ),
+                        Text(
+                          _formatMs(total),
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: palette.muted,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ],
               ),

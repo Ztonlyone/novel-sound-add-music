@@ -1854,6 +1854,175 @@ void main() {
   });
 
   test(
+    'playing, next, previous and resume record recently played order',
+    () async {
+      final player = MusicPlayer.forTesting(
+        settings: const MusicPlaybackSettings(
+          songFadeEnabled: false,
+          volumeFadeEnabled: false,
+        ),
+      );
+      final t0 = _track(temp, 'recent-0', durationMs: 30000, addedAt: 1);
+      final t1 = _track(temp, 'recent-1', durationMs: 30000, addedAt: 2);
+      await player.playQueue([t0, t1], 0);
+      await _settle();
+      expect(MusicLibraryStore.instance.recentPlayedIds(), [t0.id]);
+
+      await player.next();
+      await _settle();
+      expect(MusicLibraryStore.instance.recentPlayedIds(), [t1.id, t0.id]);
+
+      await player.previous();
+      await _settle();
+      expect(MusicLibraryStore.instance.recentPlayedIds(), [t0.id, t1.id]);
+
+      await player.pause();
+      await _settle();
+      await player.toggle();
+      await _settle();
+      expect(player.playing, isTrue);
+      expect(MusicLibraryStore.instance.recentPlayedIds(), [t0.id, t1.id]);
+      await player.stop();
+      await _settle();
+    },
+  );
+
+  test(
+    'restore records recent only on playback and failed play is not recorded',
+    () async {
+      final player = MusicPlayer.forTesting(
+        settings: const MusicPlaybackSettings(
+          songFadeEnabled: false,
+          volumeFadeEnabled: false,
+        ),
+      );
+      final track = _track(temp, 'recent-restore', durationMs: 30000);
+      final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+      await box.putAll({
+        'track:${track.id}': track.toMap(),
+        'state:playback': {
+          'queueIds': [track.id],
+          'index': 0,
+          'positionMs': 0,
+        },
+      });
+      await player.restore();
+      await _settle();
+      expect(player.current?.id, track.id);
+      expect(MusicLibraryStore.instance.recentPlayedIds(), isEmpty);
+
+      await player.toggle();
+      await _settle();
+      expect(player.playing, isTrue);
+      expect(MusicLibraryStore.instance.recentPlayedIds(), [track.id]);
+      await player.stop();
+      await _settle();
+
+      host.failPlay = true;
+      final failing = MusicPlayer.forTesting(
+        settings: const MusicPlaybackSettings(
+          songFadeEnabled: false,
+          volumeFadeEnabled: false,
+        ),
+      );
+      await failing.playQueue([
+        _track(temp, 'recent-fail', durationMs: 30000),
+      ], 0);
+      await _settle();
+      expect(failing.error, isNotNull);
+      expect(MusicLibraryStore.instance.recentPlayedIds(), [track.id]);
+      host.failPlay = false;
+    },
+  );
+
+  test(
+    'recent recording does not block playback and failure is harmless',
+    () async {
+      final gate = Completer<void>();
+      final slowStore = _SlowRecentStore(gate: gate.future);
+      final player = MusicPlayer.forTesting(
+        library: slowStore,
+        settings: const MusicPlaybackSettings(),
+      );
+      final track = _track(temp, 'recent-slow', durationMs: 30000);
+      await player.playQueue([track], 0);
+      await _settle();
+      expect(player.playing, isTrue);
+      expect(player.error, isNull);
+      expect(host.callsOf('play'), isNotEmpty);
+      expect(host.callsOf('startListenForeground'), isNotEmpty);
+      expect(slowStore.calls, 1);
+      expect(slowStore.completed, isFalse);
+
+      // 最近播放写入被阻塞时，歌曲渐入与媒体会话照常完成。
+      await _wait(kMusicSongFadeInDuration.inMilliseconds + 120);
+      final volumes = [
+        for (final call in host.callsOf('setVolume'))
+          (call.arguments as Map)['volume'] as double,
+      ];
+      expect(volumes.last, 1.0);
+      expect(player.playing, isTrue);
+
+      gate.complete();
+      await _settle();
+      expect(slowStore.completed, isTrue);
+      await player.stop();
+      await _settle();
+
+      final throwing = _SlowRecentStore(error: StateError('disk full'));
+      final second = MusicPlayer.forTesting(
+        library: throwing,
+        settings: const MusicPlaybackSettings(
+          songFadeEnabled: false,
+          volumeFadeEnabled: false,
+        ),
+      );
+      final track2 = _track(temp, 'recent-throw', durationMs: 30000);
+      await second.playQueue([track2], 0);
+      await _settle();
+      expect(throwing.calls, 1);
+      expect(second.playing, isTrue);
+      expect(second.error, isNull);
+      await second.stop();
+      await _settle();
+    },
+  );
+
+  test(
+    'completion auto-advance records next track and repeat-one keeps order',
+    () async {
+      final player = MusicPlayer.forTesting(
+        settings: const MusicPlaybackSettings(
+          songFadeEnabled: false,
+          volumeFadeEnabled: false,
+        ),
+      );
+      final t0 = _track(temp, 'recent-auto0', durationMs: 30000, addedAt: 1);
+      final t1 = _track(temp, 'recent-auto1', durationMs: 30000, addedAt: 2);
+      await player.playQueue([t0, t1], 0);
+      await _settle();
+      expect(MusicLibraryStore.instance.recentPlayedIds(), [t0.id]);
+
+      await host.emit('completed', true);
+      await _settle();
+      expect(player.current?.id, t1.id);
+      expect(MusicLibraryStore.instance.recentPlayedIds(), [t1.id, t0.id]);
+
+      await player.updatePlaybackSettings(
+        player.playbackSettings.copyWith(mode: MusicPlaybackMode.repeatOne),
+      );
+      await _settle();
+      await host.emit('completed', true);
+      await _settle();
+      expect(player.current?.id, t1.id);
+      expect(player.playing, isTrue);
+      expect(MusicLibraryStore.instance.recentPlayedIds(), [t1.id, t0.id]);
+      await player.stop();
+      await _settle();
+    },
+  );
+
+  test(
     'custom sleep timer counts down and stops playback when elapsed',
     () async {
       final player = MusicPlayer.forTesting(
@@ -2172,6 +2341,24 @@ MusicTrack _track(
 }
 
 Future<void> _settle() => pumpEventQueue(times: 10);
+
+class _SlowRecentStore extends MusicLibraryStore {
+  _SlowRecentStore({this.gate, this.error});
+
+  final Future<void>? gate;
+  final Object? error;
+  int calls = 0;
+  bool completed = false;
+
+  @override
+  Future<void> recordRecentPlayed(String trackId) async {
+    calls++;
+    final pending = gate;
+    if (pending != null) await pending;
+    if (error != null) throw error!;
+    completed = true;
+  }
+}
 
 class _NativeHost {
   _NativeHost(this._events);

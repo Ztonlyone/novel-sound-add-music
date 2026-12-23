@@ -5,6 +5,55 @@
 
 ---
 
+## 2026-12-23（晚上·续）最近播放 + 更多默认播放背景与播放样式（计划 §18，用户确认）
+
+### 结论 / 决策
+
+- 用户要求「添加播放历史功能或者最近播放功能，添加更多可选的默认播放背景和播放样式的选择」。选择落地 **最近播放**（而非带时间戳/次数的完整历史）、将内置背景扩到 **8 个**，并新增 **3 种播放样式**（沉浸 / 经典封面 / 极简纯黑）集成进原播放背景面板（升级为「播放外观」）。
+- **最近播放存储**：`MusicLibraryStore` 新键 `state:recent_played`（`{'trackIds': [...]}`，无 schema 升级）；`recentPlayedLimit=100`；`recentPlayedIds()` 最近在前、去重/去空白/截断、损坏回退空；`recordRecentPlayed(id)` 走 `_serialize` 串行，空白忽略、已最前 no-op、否则移到最前并 bump `changes`（box 不可用静默忽略）；`clearRecentPlayed()` 返回 `bool`（box 不可用 false，写入成功 true，仅有实际记录才 bump）；`remove()` 内 `_purgeTrackFromRecent` 异常隔离只记日志、规范化丢弃非字符串/空白/重复/超限项，不阻断封面/歌词清理和 `changes`。
+- **记录时机/非阻塞**：`MusicPlayer` 新增可选 store 注入（`forTesting(library:)`）；`_recordRecentPlayback(track)` 捕获异常只记 W；`_load` 在 `play()` 成功且未被抢占后、`resume()` 在 `play()` 成功后以 `unawaited` 触发，移出渐入/媒体会话/状态保存关键路径（避免导入等串行存储占用时播放被拖延/无声）；播放失败不记录；`restore()` 不记录直到用户播放；覆盖 playQueue/next/previous/自动下一首/repeatOne/恢复起播；重复曲目去重不重排。
+- **最近播放 UI**：曲库页分段栏新增第三项「最近播放」（`music-section-recent`），横向滚动改 `Wrap` 折行并对齐默认 padded 触控目标；分段栏字号 clamp 2.0，mini bar 整体 clamp 1.5、时间行 clamp 1.5（顺带修复 320dp 大字号 pre-existing 溢出）；`_recentTracks`/`_hasRecentRecord` 随 store 变化 `_reload()` 刷新；最近列表标题行改 `Wrap` 防英文大字号溢出；行键 `music-recent-track-<id>`、当前曲高亮、点按以当前最近列表快照作为队列播放、长按加入歌单；空态改 `SingleChildScrollView` 可滚（320×360 2.0/3.0 不溢出），原始记录非空但曲目全失效时显示清空按钮；`_clearRecent` 按返回值提示「已清空播放记录」/「清空播放记录失败，请重试」并保留记录，`hideCurrentSnackBar` 防提示排队。
+- **更多默认播放背景**：`MusicBackground.presetIds` 3→8（新增 `forest` 森野 / `sunset` 落日 / `midnight` 午夜 / `sakura` 樱雾 / `mist` 晨雾）；独立生成 5 张 720×1280 原创抽象星空渐变 JPEG（重生成两轮：最终 luma≈23–30、p95≈34–45 对齐原 3 张且纹理更平滑）；`fromMap` 接受全部预设、非法回退 aurora；背景网格 `<330dp` 3 列否则 4 列，缩略图 `Image.asset(cacheWidth: 240)` 降低解码内存。
+- **播放样式模型/持久化**：新 `MusicPlaybackStyle{immersive, classic, minimal}`（默认 immersive）+ `musicPlaybackStyleFromName` 容错；`MusicAppearanceStore` 新增 `playbackStyle` 通知器、`setPlaybackStyle`（先通知后尽力持久化、吞错、dispose 后 no-op）与 load 解析（`state:playback_style`，`{'style': name}`，不 bump changes/不改 schema）；`_playbackStyleTouched` 防止库未就绪前用户已选的样式被延迟 load 重试覆盖；dispose 释放四个 notifier。
+- **播放样式渲染**：沉浸=原背景+模糊+遮罩+频谱；经典封面=背景+遮罩+顶栏与歌词区之间的封面卡片（108dp/矮屏 72dp、`cacheWidth: 384`、无封面或读取失败回退占位 disc 图标）且隐藏频谱；极简纯黑=`#0B0C10` 纯色底、无背景/模糊/遮罩/频谱/封面卡片；墨水屏忽略经典/极简图像层保持白底黑字；页面监听 `playbackStyle` 刷新。
+- **播放外观面板**：头部/顶栏背景按钮 tooltip/语义统一为「播放外观」；「播放样式」区标题+说明「沉浸带背景与频谱，经典显示封面，极简纯黑」+3 个 ChoiceChip（键 `music-playback-style-{immersive,classic,minimal}`，默认 tap 高度、选中反色、单一语义 label/selected/tap、选择不关闭面板、`_busy` 时真正 disabled）；「播放背景」区标题改中立「播放背景」+ 8 预设自适应网格（缩略图 `cacheWidth:240`）+ 歌曲封面 + 相册自定义；极简时隐藏模糊提示、显示「极简纯黑样式不显示播放背景，切换其它播放样式后生效」并将背景网格/封面/相册禁用并 Opacity 0.45。
+- **l10n**：新增 18 个 key（`musicNowPlayingAppearanceTitle`、`musicPlaybackStyleTitle/Hint/Immersive/Classic/Minimal/MinimalBackgroundNote`、5 个背景标签、`musicTabRecent`、`musicRecentEmpty/EmptyHint/Clear/ClearFailed/Cleared`），更新 2 个值（`musicNowPlayingBackgroundTitle`→播放背景 / Playback background；英文 minimal→Minimal dark、clear→Clear history、繁体 hint 统一「視覺佈局」等），三份 ARB 各 **228 message keys**。
+- **审查修复（2 个独立只读代理：核心 + UI）**：
+  1. 最近写入阻塞起播（高）：改为 `unawaited` 移出关键路径；注入 store 用慢/失败存储测试渐入/媒体会话照常完成。
+  2. `_purgeTrackFromRecent` 异常中断 remove：异常隔离 + 规范化 + 失败注入测试。
+  3. 清空假成功：返回 bool + 失败提示 + hideCurrentSnackBar。
+  4. 延迟 load 覆盖本地样式选择：`_playbackStyleTouched` + 测试。
+  5. 最近空态/分段栏/标题行英文大字号溢出：可滚动空态、`Wrap` 分段栏/标题行、字号 clamp、触控目标与测试。
+  6. 工具提示/分区标题不一致、极简下背景选项看似可用：统一「播放外观/播放背景」、极简说明+禁用+淡化、隐藏模糊提示；样式芯片 disabled 语义、语义 selected。
+  7. 缩略图全尺寸解码、经典封面参数与分辨率：cacheWidth 240/384、清理无用参数；新背景亮度/纹理重生成；补全部预设资源存在性测试防未提交。
+  8. l10n 润色与测试补齐（缺失封面回退、e-ink 忽略样式、频谱随样式隐藏）。
+
+### 完成
+
+1. 服务：`lib/services/music_library_store.dart`（最近播放/清空/删除清理/播放样式配置）；`lib/services/music_player.dart`（最近记录非阻塞、store 注入）；`lib/services/music_appearance.dart`（播放样式、8 预设、touched 保护）。
+2. 资源/UI：新 5 张 `assets/music/backgrounds/*.jpg`；`lib/pages/music_library_page.dart`（最近分段/列表/清空/空态/布局 clamp）；`lib/pages/music_now_playing_page.dart`（播放外观面板、样式、经典封面、极简纯黑、网格与缩略图缓存）。
+3. l10n：三份 ARB + `lib/l10n/app_localizations.dart`（+18 key、更新值，共 228）。
+4. 测试：5 个测试文件更新（108/80/55/102/63）；歌词库测试桩补新 store 方法；CI 仍 30；合计 **30 文件 1092 项全过**。
+5. 文档：`../后续功能详细计划-2026-12-22.md` §18 与状态表/交付；新 `../交接文档-2026-12-23-最近播放与播放外观.md`；`../新增功能记录.md`；`D:/flutter-install/verify/RUNBOOK.md` §24；契约 `D:/flutter-install/verify/recent-appearance-contract.md`。
+
+### 验证结果
+
+- `flutter analyze --no-pub`：**No issues found**；改动 Dart format 0 changed；`git diff --check` 干净；全量 **30 文件 1092 项全过**（`music_library_store_test` 108、`music_appearance_test` 80、`music_player_test` 55、`music_now_playing_page_test` 102、`music_library_page_test` 63）。
+- APK（`D:/flutter-install/apk/`）：
+  - 普通包 `novel-sound-music-debug-arm64-1.0.207-recentstyle-20261223.apk`（109,571,606 B，sha1 `27b118bb72e499f80f2b6dfbe547b115c39c4c7b`，`com.fqapp.fqapp` / 什锦铺）。
+  - 共存包 `novel-sound-music-coexist-debug-arm64-1.0.207-recentstyle-20261223.apk`（109,571,606 B，sha1 `cf37610c6c92e472f039b884221b61ded279a533`，`com.fqapp.fqapp.mod` / 什锦铺·改，`FQAPP_COEXIST=true`）。
+- 模拟器 `music_verify2`：
+  - 首轮（`ly_rs_01..18_*`）：音乐页三项分段；最近空态→自动下一首后顺序记录→点击最近行置顶并播放快照队列→清空回空态并提示；播放外观面板显示 3 样式+8 背景；选择森野渲染；经典封面卡片显示；极简纯黑纯色无背景；冷启后最近列表/极简样式/森野背景保持；切回沉浸显示森野背景；日志零异常。
+  - 最终包（`ly_rs_final_01..09_*`）：安装保留 13 曲/4 lrc（原自定义背景文件切换到预设时按设计清理）；最近列表保留 `large 60m`；播放外观面板显示新标题/说明/8 背景；选择极简显示说明且背景/封面/相册项 `clickable=false`；切回沉浸+关闭显示森野背景；标准最终 logcat 5,526 行 0 FATAL/ANR/E flutter/RenderFlex overflow/Unhandled、app.log 6,494 行 `[E]` 0；共存最终包首页/音乐空库/最近项正常、mod logcat 2,211 行 0 命中；标准 13 曲/4 lrc 完好。
+
+### 遗留 / 注意
+
+- 最近播放为按曲目去重的最近列表（上限 100），无时间戳/播放次数/进度；点击最近行后列表重排而播放队列为点击时快照；失效 id 仅在清空/删除清理（可能暂占上限，空态提供清空）；清空无确认/撤销；最近行仅点按播放/长按加歌单，不单独提供收藏/删除按钮。
+- 8 张背景为程序生成的原创抽象星空渐变（720×1280），5 张新背景已随仓库提交；播放样式为全局设置不按曲目记忆；极简纯黑为固定 #0B0C10；经典封面为固定卡片（矮屏 72dp），无旋转动画。
+- 墨水屏忽略经典/极简样式保持白底；模拟器无音频输出不影响本次验证；未做真机大列表滚动/100 条最近性能与桌面/墨水屏真机外观验证。
+
+---
+
 ## 2026-12-23（晚上）倍速播放（预设档位 / 自定义倍数，计划 §17，用户确认）
 
 ### 结论 / 决策

@@ -243,6 +243,20 @@ class MusicLyricsStyle {
 /// 播放页背景类型：内置预设 / 当前曲目封面 / 用户导入的自定义图片。
 enum MusicBackgroundKind { preset, cover, custom }
 
+/// 全屏播放页视觉样式：沉浸（默认背景+歌词+频谱）、经典封面（封面卡片+歌词）、
+/// 极简纯黑（纯色底，无背景图/频谱）。
+enum MusicPlaybackStyle { immersive, classic, minimal }
+
+/// 容错解析播放样式名称；未知/非法值回退沉浸样式。
+MusicPlaybackStyle musicPlaybackStyleFromName(Object? raw) {
+  if (raw is String) {
+    for (final value in MusicPlaybackStyle.values) {
+      if (value.name == raw) return value;
+    }
+  }
+  return MusicPlaybackStyle.immersive;
+}
+
 /// 持久化的播放页背景选择。
 @immutable
 class MusicBackground {
@@ -253,7 +267,16 @@ class MusicBackground {
   });
 
   static const String defaultPresetId = 'aurora';
-  static const List<String> presetIds = <String>['aurora', 'dusk', 'ocean'];
+  static const List<String> presetIds = <String>[
+    'aurora',
+    'dusk',
+    'ocean',
+    'forest',
+    'sunset',
+    'midnight',
+    'sakura',
+    'mist',
+  ];
 
   final MusicBackgroundKind kind;
   final String presetId;
@@ -422,12 +445,16 @@ class MusicAppearanceStore {
     required this.library,
     MusicLyricsStyle? initialStyle,
     MusicBackground? initialBackground,
+    MusicPlaybackStyle? initialPlaybackStyle,
     MusicSpectrumStyle? initialSpectrumStyle,
   }) : lyricsStyle = ValueNotifier<MusicLyricsStyle>(
          initialStyle ?? const MusicLyricsStyle(),
        ),
        background = ValueNotifier<MusicBackground>(
          initialBackground ?? const MusicBackground(),
+       ),
+       playbackStyle = ValueNotifier<MusicPlaybackStyle>(
+         initialPlaybackStyle ?? MusicPlaybackStyle.immersive,
        ),
        spectrumStyle = ValueNotifier<MusicSpectrumStyle>(
          initialSpectrumStyle ?? const MusicSpectrumStyle(),
@@ -437,18 +464,22 @@ class MusicAppearanceStore {
 
   final ValueNotifier<MusicLyricsStyle> lyricsStyle;
   final ValueNotifier<MusicBackground> background;
+  final ValueNotifier<MusicPlaybackStyle> playbackStyle;
   final ValueNotifier<MusicSpectrumStyle> spectrumStyle;
 
   bool _loaded = false;
   bool _disposed = false;
+  bool _playbackStyleTouched = false;
 
   bool get loaded => _loaded;
 
-  /// 从库中加载已保存的样式、背景与频谱样式；幂等，读取/解析异常全部吞掉。
+  /// 从库中加载已保存的歌词样式、背景、播放样式与频谱样式；幂等，读取/
+  /// 解析异常全部吞掉。
   ///
-  /// 三条记录都缺失且库尚未就绪（`isReady == false` 或读取该属性抛错）时
+  /// 四条记录都缺失且库尚未就绪（`isReady == false` 或读取该属性抛错）时
   /// 不置 [loaded]，允许调用方在库就绪后重试；库就绪且确实无配置时才锁定；
-  /// 任一记录非 null 时正常加载并锁定。
+  /// 任一记录非 null 时正常加载并锁定。若用户在重试前已手动选择播放样式，
+  /// 延迟加载不会用旧记录覆盖该选择。
   Future<void> load() async {
     if (_loaded || _disposed) return;
     Map<String, dynamic>? rawStyle;
@@ -460,6 +491,12 @@ class MusicAppearanceStore {
     Map<String, dynamic>? rawBackground;
     try {
       rawBackground = library.playerBackgroundConfig();
+    } catch (_) {
+      // 读取失败保持当前值。
+    }
+    Map<String, dynamic>? rawPlaybackStyle;
+    try {
+      rawPlaybackStyle = library.playbackStyleConfig();
     } catch (_) {
       // 读取失败保持当前值。
     }
@@ -483,6 +520,15 @@ class MusicAppearanceStore {
         // 解析/通知失败保持当前值。
       }
     }
+    if (rawPlaybackStyle != null && !_playbackStyleTouched && !_disposed) {
+      try {
+        playbackStyle.value = musicPlaybackStyleFromName(
+          rawPlaybackStyle['style'],
+        );
+      } catch (_) {
+        // 解析/通知失败保持当前值。
+      }
+    }
     if (rawSpectrum != null && !_disposed) {
       try {
         spectrumStyle.value = MusicSpectrumStyle.fromMap(rawSpectrum);
@@ -490,7 +536,10 @@ class MusicAppearanceStore {
         // 解析/通知失败保持当前值。
       }
     }
-    if (rawStyle == null && rawBackground == null && rawSpectrum == null) {
+    if (rawStyle == null &&
+        rawBackground == null &&
+        rawPlaybackStyle == null &&
+        rawSpectrum == null) {
       var ready = false;
       try {
         ready = library.isReady;
@@ -619,6 +668,25 @@ class MusicAppearanceStore {
     }
   }
 
+  /// 先更新 [playbackStyle]，再尽力持久化；持久化失败被吞掉。
+  /// dispose 后为 no-op。
+  Future<void> setPlaybackStyle(MusicPlaybackStyle style) async {
+    if (_disposed) return;
+    _playbackStyleTouched = true;
+    try {
+      playbackStyle.value = style;
+    } catch (_) {
+      // 通知失败不阻断持久化。
+    }
+    try {
+      await library.savePlaybackStyleConfig(<String, dynamic>{
+        'style': style.name,
+      });
+    } catch (_) {
+      // 持久化失败不影响当前会话。
+    }
+  }
+
   /// 先更新 [spectrumStyle]，再尽力持久化；持久化失败被吞掉。
   /// dispose 后为 no-op。
   Future<void> setSpectrumStyle(MusicSpectrumStyle style) async {
@@ -635,12 +703,13 @@ class MusicAppearanceStore {
     }
   }
 
-  /// 释放三个 notifier；重复调用安全。
+  /// 释放四个 notifier；重复调用安全。
   void dispose() {
     if (_disposed) return;
     _disposed = true;
     lyricsStyle.dispose();
     background.dispose();
+    playbackStyle.dispose();
     spectrumStyle.dispose();
   }
 }

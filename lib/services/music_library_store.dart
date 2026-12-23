@@ -263,6 +263,8 @@ class MusicLibraryStore {
   static const _equalizerKey = 'state:equalizer';
   static const _lyricsStyleKey = 'state:lyrics_style';
   static const _playerBackgroundKey = 'state:player_background';
+  static const _playbackStyleKey = 'state:playback_style';
+  static const _recentPlayedKey = 'state:recent_played';
   static const _desktopLyricsKey = 'state:desktop_lyrics';
   static const _spectrumStyleKey = 'state:spectrum_style';
   static const _playbackSettingsKey = 'state:playback_settings';
@@ -270,6 +272,9 @@ class MusicLibraryStore {
   static const _schemaVersionKey = 'meta:schemaVersion';
   static const _schemaVersion = 2;
   static const _playlistNameMaxLength = 40;
+
+  /// 最近播放记录上限（按最近顺序去重保存）。
+  static const int recentPlayedLimit = 100;
   static const _directoryName = 'music';
   static const _coversDirectoryName = 'covers';
   static const _lyricsDirectoryName = 'lyrics';
@@ -879,6 +884,7 @@ class MusicLibraryStore {
     // 先删文件再删记录：文件删除失败时记录仍保留。
     await box.delete('$_keyPrefix${latest.id}');
     await _purgeTrackFromPlaylists(box, latest.id);
+    await _purgeTrackFromRecent(box, latest.id);
     if (latest.coverPath.isNotEmpty) await _deleteCover(latest.coverPath);
     if (latest.lyricsPath.isNotEmpty) await _deleteLyrics(latest.lyricsPath);
     changes.value++;
@@ -1084,6 +1090,113 @@ class MusicLibraryStore {
     });
   }
 
+  static List<String> _recentIdsFromRaw(Object? raw) {
+    final values = raw is Map ? raw['trackIds'] : raw;
+    if (values is! List) return const <String>[];
+    final ids = <String>[];
+    final seen = <String>{};
+    for (final entry in values) {
+      if (entry is! String) continue;
+      final id = entry.trim();
+      if (id.isEmpty || !seen.add(id)) continue;
+      ids.add(id);
+      if (ids.length >= recentPlayedLimit) break;
+    }
+    return ids;
+  }
+
+  /// 最近播放曲目 id（最近在前、去重、最多 [recentPlayedLimit] 条）。
+  ///
+  /// box 不可用或记录损坏时返回空列表；只读，不修改任何状态。
+  List<String> recentPlayedIds() {
+    final box = _box;
+    if (box == null || !box.isOpen) return const <String>[];
+    try {
+      return List<String>.unmodifiable(
+        _recentIdsFromRaw(box.get(_recentPlayedKey)),
+      );
+    } catch (_) {
+      return const <String>[];
+    }
+  }
+
+  /// 记录一首最近播放曲目：移到最前、去重并截断到上限；box 不可用时静默忽略。
+  ///
+  /// 若该曲已在最前则不改写记录/不 bump [changes]。
+  Future<void> recordRecentPlayed(String trackId) {
+    final id = trackId.trim();
+    if (id.isEmpty) return Future<void>.value();
+    return _serialize(() async {
+      final box = await _ready();
+      if (box == null) return;
+      final ids = _recentIdsFromRaw(box.get(_recentPlayedKey)).toList();
+      if (ids.isNotEmpty && ids.first == id) return;
+      ids.remove(id);
+      ids.insert(0, id);
+      if (ids.length > recentPlayedLimit) {
+        ids.removeRange(recentPlayedLimit, ids.length);
+      }
+      await box.put(_recentPlayedKey, {'trackIds': ids});
+      changes.value++;
+    });
+  }
+
+  /// 清空最近播放记录；box 不可用返回 false，写入成功返回 true。
+  Future<bool> clearRecentPlayed() {
+    return _serialize(() async {
+      final box = await _ready();
+      if (box == null) return false;
+      final hadEntries = _recentIdsFromRaw(
+        box.get(_recentPlayedKey),
+      ).isNotEmpty;
+      await box.put(_recentPlayedKey, {'trackIds': <String>[]});
+      if (hadEntries) changes.value++;
+      return true;
+    });
+  }
+
+  /// Track 删除后的最近记录清理：尽力而为，异常只记日志不阻断 remove；
+  /// 同时规范化记录（丢弃非字符串/空白/重复/超限条目）。
+  Future<void> _purgeTrackFromRecent(Box<dynamic> box, String trackId) async {
+    try {
+      final raw = box.get(_recentPlayedKey);
+      if (raw == null) return;
+      final values = raw is Map ? raw['trackIds'] : raw;
+      if (values is! List) return;
+      final ids = <String>[];
+      final seen = <String>{};
+      var changed = false;
+      for (final entry in values) {
+        if (entry is! String) {
+          changed = true;
+          continue;
+        }
+        final id = entry.trim();
+        if (id.isEmpty) {
+          changed = true;
+          continue;
+        }
+        if (id == trackId) {
+          changed = true;
+          continue;
+        }
+        if (!seen.add(id)) {
+          changed = true;
+          continue;
+        }
+        if (ids.length >= recentPlayedLimit) {
+          changed = true;
+          continue;
+        }
+        ids.add(id);
+      }
+      if (!changed) return;
+      await box.put(_recentPlayedKey, {'trackIds': ids});
+    } catch (error) {
+      AppLog.w('music', '清理最近播放记录失败 $trackId: $error');
+    }
+  }
+
   /// 读取 `state:playback_settings` 的原始配置 map（box 不可用/非 Map → null）。
   /// 返回独立副本，调用方修改不会影响已存储记录。
   Map<String, dynamic>? playbackSettingsConfig() =>
@@ -1149,6 +1262,16 @@ class MusicLibraryStore {
   /// `StateError('音乐库存储不可用')`，写失败原样抛出；不 bump [changes]。
   Future<void> savePlayerBackgroundConfig(Map<String, dynamic> config) =>
       _saveConfigMap(_playerBackgroundKey, config);
+
+  /// 读取 `state:playback_style` 的原始配置 map（box 不可用/非 Map → null）。
+  /// 返回独立副本，调用方修改不会影响已存储记录。
+  Map<String, dynamic>? playbackStyleConfig() =>
+      _readConfigMap(_playbackStyleKey);
+
+  /// 经 `_serialize` 写 `state:playback_style`；box 不可用抛
+  /// `StateError('音乐库存储不可用')`，写失败原样抛出；不 bump [changes]。
+  Future<void> savePlaybackStyleConfig(Map<String, dynamic> config) =>
+      _saveConfigMap(_playbackStyleKey, config);
 
   /// 读取 `state:desktop_lyrics` 的原始配置 map（box 不可用/非 Map → null）。
   /// 返回独立副本，调用方修改不会影响已存储记录。

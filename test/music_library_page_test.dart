@@ -123,8 +123,11 @@ Widget _app(
 
 /// In-memory store double; never touches Hive or the real music directory.
 class _FakeStore extends MusicLibraryStore {
-  _FakeStore({List<MusicTrack> tracks = const <MusicTrack>[]})
-    : _tracks = List<MusicTrack>.of(tracks) {
+  _FakeStore({
+    List<MusicTrack> tracks = const <MusicTrack>[],
+    List<String> recentIds = const <String>[],
+  }) : _tracks = List<MusicTrack>.of(tracks),
+       _recentIds = List<String>.of(recentIds) {
     final now = DateTime.now().millisecondsSinceEpoch;
     _playlists.add(
       MusicPlaylist(
@@ -139,6 +142,7 @@ class _FakeStore extends MusicLibraryStore {
   }
 
   final List<MusicTrack> _tracks;
+  final List<String> _recentIds;
   final List<MusicPlaylist> _playlists = <MusicPlaylist>[];
   int _playlistSeq = 0;
   final List<List<MusicImportSource>> batches = <List<MusicImportSource>>[];
@@ -460,6 +464,7 @@ class _FakeStore extends MusicLibraryStore {
   Future<void> remove(MusicTrack track) async {
     removeCalls++;
     _tracks.removeWhere((item) => item.id == track.id);
+    _recentIds.removeWhere((id) => id == track.id);
     for (var i = 0; i < _playlists.length; i++) {
       final playlist = _playlists[i];
       if (!playlist.trackIds.contains(track.id)) continue;
@@ -512,6 +517,49 @@ class _FakeStore extends MusicLibraryStore {
       extension: extension,
     ));
     return nextBackgroundPath;
+  }
+
+  Map<String, dynamic>? _playbackStyleConfig;
+
+  @override
+  Map<String, dynamic>? playbackStyleConfig() => _playbackStyleConfig == null
+      ? null
+      : Map<String, dynamic>.of(_playbackStyleConfig!);
+
+  @override
+  Future<void> savePlaybackStyleConfig(Map<String, dynamic> config) async {
+    _playbackStyleConfig = Map<String, dynamic>.of(config);
+  }
+
+  @override
+  List<String> recentPlayedIds() => List<String>.unmodifiable(_recentIds);
+
+  @override
+  Future<void> recordRecentPlayed(String trackId) async {
+    final id = trackId.trim();
+    if (id.isEmpty) return;
+    if (_recentIds.isNotEmpty && _recentIds.first == id) return;
+    _recentIds.remove(id);
+    _recentIds.insert(0, id);
+    if (_recentIds.length > MusicLibraryStore.recentPlayedLimit) {
+      _recentIds.removeRange(
+        MusicLibraryStore.recentPlayedLimit,
+        _recentIds.length,
+      );
+    }
+    changes.value++;
+  }
+
+  bool failClearRecent = false;
+
+  @override
+  Future<bool> clearRecentPlayed() async {
+    if (failClearRecent) return false;
+    if (_recentIds.isNotEmpty) {
+      _recentIds.clear();
+      changes.value++;
+    }
+    return true;
   }
 }
 
@@ -5129,6 +5177,276 @@ void main() {
     );
     expect(player.sleepTimer.value.mode, MusicSleepTimerMode.duration);
     expect(player.sleepTimer.value.remaining, const Duration(minutes: 15));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('最近播放：列表顺序、点击播放最近队列、清空与空态', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final fa = audioFile('recent-a.mp3');
+    final fb = audioFile('recent-b.mp3');
+    final fc = audioFile('recent-c.mp3');
+    final a = trackFromMap(
+      trackMap(
+        id: 'recent-a',
+        title: '最近歌曲A',
+        filePath: fa.path,
+        addedAt: 1,
+        durationMs: 60000,
+      ),
+    );
+    final b = trackFromMap(
+      trackMap(
+        id: 'recent-b',
+        title: '最近歌曲B',
+        filePath: fb.path,
+        addedAt: 2,
+        durationMs: 60000,
+      ),
+    );
+    final c = trackFromMap(
+      trackMap(
+        id: 'recent-c',
+        title: '最近歌曲C',
+        filePath: fc.path,
+        addedAt: 3,
+        durationMs: 60000,
+      ),
+    );
+    store = _FakeStore(tracks: [a, b, c], recentIds: [c.id, a.id]);
+    final player = _FakePlayer([a, b, c]);
+    await mountPage(tester, player: player);
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('music-section-recent')), findsOneWidget);
+    expect(find.text('最近播放'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('music-section-recent')));
+    await tester.pumpAndSettle();
+    expect(find.text('最近播放'), findsNWidgets(2));
+    final rowC = find.byKey(ValueKey('music-recent-track-${c.id}'));
+    final rowA = find.byKey(ValueKey('music-recent-track-${a.id}'));
+    expect(rowC, findsOneWidget);
+    expect(rowA, findsOneWidget);
+    expect(find.byKey(ValueKey('music-recent-track-${b.id}')), findsNothing);
+    expect(tester.getTopLeft(rowC).dy, lessThan(tester.getTopLeft(rowA).dy));
+    expect(find.byKey(const ValueKey('music-recent-clear')), findsOneWidget);
+
+    await tester.tap(rowA);
+    await tester.pumpAndSettle();
+    expect(player.current?.id, a.id);
+    expect(player.queue.map((item) => item.id).toList(), [c.id, a.id]);
+
+    await tester.tap(find.byKey(const ValueKey('music-recent-clear')));
+    await tester.pumpAndSettle();
+    expect(store.recentPlayedIds(), isEmpty);
+    expect(find.byKey(const ValueKey('music-recent-clear')), findsNothing);
+    expect(find.byKey(const ValueKey('music-recent-empty')), findsOneWidget);
+    expect(find.text('还没有播放记录'), findsOneWidget);
+    expect(find.text('播放过的歌曲会按最近顺序显示在这里'), findsOneWidget);
+    expect(find.text('已清空播放记录'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('最近播放：无记录空态、删除曲目移除记录与空曲库提示', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final file = audioFile('recent-del.mp3');
+    final a = trackFromMap(
+      trackMap(
+        id: 'recent-del-a',
+        title: '会被删除的曲目',
+        filePath: file.path,
+        addedAt: 1,
+        durationMs: 60000,
+      ),
+    );
+    store = _FakeStore(tracks: [a]);
+    final player = _FakePlayer([a]);
+    await mountPage(tester, player: player);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('music-section-recent')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('music-recent-empty')), findsOneWidget);
+    expect(find.byKey(const ValueKey('music-recent-clear')), findsNothing);
+    expect(tester.takeException(), isNull);
+    await unmountPage(tester);
+
+    store = _FakeStore(tracks: [a], recentIds: [a.id]);
+    final player2 = _FakePlayer([a]);
+    await mountPage(tester, player: player2);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('music-section-recent')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(ValueKey('music-recent-track-${a.id}')), findsOneWidget);
+    await store.remove(a);
+    await tester.pumpAndSettle();
+    expect(find.byKey(ValueKey('music-recent-track-${a.id}')), findsNothing);
+    expect(store.recentPlayedIds(), isEmpty);
+    await unmountPage(tester);
+
+    store = _FakeStore();
+    final player3 = _FakePlayer(const []);
+    await mountPage(tester, player: player3);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('music-section-recent')));
+    await tester.pumpAndSettle();
+    expect(find.text(_emptyMessage), findsOneWidget);
+    expect(find.text('导入音频'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('最近播放：320dp 与 2.0 字号下长标题列表不溢出', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(320, 360));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final file = audioFile('recent-narrow.mp3');
+    final track = trackFromMap(
+      trackMap(
+        id: 'recent-narrow1',
+        title: '很长的最近播放歌曲标题' * 6,
+        artist: '很长的歌手名' * 5,
+        album: '专辑',
+        filePath: file.path,
+        addedAt: 1,
+        durationMs: 60000,
+      ),
+    );
+    store = _FakeStore(tracks: [track], recentIds: [track.id]);
+    final player = _FakePlayer([track]);
+    await mountPage(tester, player: player, textScale: 2.0);
+    await tester.pumpAndSettle();
+    final chip = find.byKey(const ValueKey('music-section-recent'));
+    await tester.ensureVisible(chip);
+    await tester.pumpAndSettle();
+    await tester.tap(chip);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(ValueKey('music-recent-track-${track.id}')),
+      findsOneWidget,
+    );
+    expect(find.byKey(const ValueKey('music-recent-clear')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('最近播放空态在 320dp 与 2.0/3.0 字号下可滚动不溢出', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(320, 360));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final file = audioFile('recent-empty-small.mp3');
+    final track = trackFromMap(
+      trackMap(
+        id: 'recent-empty-small1',
+        title: '空态曲目',
+        filePath: file.path,
+        addedAt: 1,
+        durationMs: 60000,
+      ),
+    );
+    for (final scale in const [2.0, 3.0]) {
+      store = _FakeStore(tracks: [track]);
+      final player = _FakePlayer([track]);
+      await mountPage(tester, player: player, textScale: scale);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('music-section-recent')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('music-recent-empty')),
+        findsOneWidget,
+        reason: '$scale',
+      );
+      expect(find.byKey(const ValueKey('music-recent-clear')), findsNothing);
+      expect(tester.takeException(), isNull, reason: '$scale');
+      await unmountPage(tester);
+    }
+  });
+
+  testWidgets('分段栏在 320dp 大字号下折行显示最近播放（中英文）', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(320, 640));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final file = audioFile('recent-tab-small.mp3');
+    final track = trackFromMap(
+      trackMap(
+        id: 'recent-tab-small1',
+        title: '分段栏曲目',
+        filePath: file.path,
+        addedAt: 1,
+        durationMs: 60000,
+      ),
+    );
+    for (final locale in const [Locale('zh', 'CN'), Locale('en', 'US')]) {
+      store = _FakeStore(tracks: [track], recentIds: [track.id]);
+      final player = _FakePlayer([track]);
+      await mountPage(tester, player: player, textScale: 2.0, locale: locale);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      final recentChip = find.byKey(const ValueKey('music-section-recent'));
+      expect(recentChip, findsOneWidget);
+      final rect = tester.getRect(recentChip);
+      expect(rect.left, greaterThanOrEqualTo(0), reason: '$locale');
+      expect(rect.right, lessThanOrEqualTo(320.5), reason: '$locale');
+      expect(rect.top, greaterThanOrEqualTo(0), reason: '$locale');
+      expect(rect.bottom, lessThanOrEqualTo(640.5), reason: '$locale');
+      // 不调用 ensureVisible：芯片本身就应在视口内可点。
+      await tester.tap(recentChip);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(ValueKey('music-recent-track-${track.id}')),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+      await unmountPage(tester);
+    }
+  });
+
+  testWidgets('最近播放：失效记录可清空，清空失败保留记录并提示', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final file = audioFile('recent-stale.mp3');
+    final track = trackFromMap(
+      trackMap(
+        id: 'recent-stale1',
+        title: '有效曲目',
+        filePath: file.path,
+        addedAt: 1,
+        durationMs: 60000,
+      ),
+    );
+    store = _FakeStore(tracks: [track], recentIds: ['ghost-id']);
+    var player = _FakePlayer([track]);
+    await mountPage(tester, player: player);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('music-section-recent')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('music-recent-empty')), findsOneWidget);
+    expect(find.byKey(const ValueKey('music-recent-clear')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('music-recent-clear')));
+    await tester.pumpAndSettle();
+    expect(store.recentPlayedIds(), isEmpty);
+    expect(find.byKey(const ValueKey('music-recent-clear')), findsNothing);
+    expect(find.text('已清空播放记录'), findsOneWidget);
+    await unmountPage(tester);
+
+    store = _FakeStore(tracks: [track], recentIds: [track.id])
+      ..failClearRecent = true;
+    player = _FakePlayer([track]);
+    await mountPage(tester, player: player);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('music-section-recent')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('music-recent-clear')));
+    await tester.pumpAndSettle();
+    expect(find.text('清空播放记录失败，请重试'), findsOneWidget);
+    expect(store.recentPlayedIds(), [track.id]);
+    expect(
+      find.byKey(ValueKey('music-recent-track-${track.id}')),
+      findsOneWidget,
+    );
+    expect(find.byKey(const ValueKey('music-recent-clear')), findsOneWidget);
+
+    store.failClearRecent = false;
+    await tester.tap(find.byKey(const ValueKey('music-recent-clear')));
+    await tester.pumpAndSettle();
+    expect(store.recentPlayedIds(), isEmpty);
+    expect(find.byKey(const ValueKey('music-recent-empty')), findsOneWidget);
+    expect(find.text('已清空播放记录'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

@@ -272,12 +272,14 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage>
     }
     _appearance.lyricsStyle.addListener(_onAppearanceChanged);
     _appearance.background.addListener(_onAppearanceChanged);
+    _appearance.playbackStyle.addListener(_onAppearanceChanged);
     _appearance.spectrumStyle.addListener(_onAppearanceChanged);
   }
 
   void _detachAppearance() {
     _appearance.lyricsStyle.removeListener(_onAppearanceChanged);
     _appearance.background.removeListener(_onAppearanceChanged);
+    _appearance.playbackStyle.removeListener(_onAppearanceChanged);
     _appearance.spectrumStyle.removeListener(_onAppearanceChanged);
   }
 
@@ -820,6 +822,51 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage>
   // 顶栏
   // ---------------------------------------------------------------------------
 
+  Widget _buildClassicCover() {
+    final track = widget.player.current;
+    if (track == null) return const SizedBox.shrink();
+    final short = MediaQuery.sizeOf(context).height < 520;
+    final size = short ? 72.0 : 108.0;
+    final fallback = ColoredBox(
+      color: const Color(0xFF232838),
+      child: Center(
+        child: Icon(LucideIcons.disc, size: size * 0.4, color: Colors.white70),
+      ),
+    );
+    final cover = track.coverPath.isEmpty
+        ? fallback
+        : Image.file(
+            File(track.coverPath),
+            fit: BoxFit.cover,
+            cacheWidth: 384,
+            gaplessPlayback: true,
+            errorBuilder: (_, _, _) => fallback,
+          );
+    return Padding(
+      key: const ValueKey('music-now-playing-classic-cover'),
+      padding: const EdgeInsets.only(top: 2, bottom: 6),
+      child: ExcludeSemantics(
+        child: Container(
+          width: size,
+          height: size,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: Colors.white24, width: 0.8),
+            boxShadow: const <BoxShadow>[
+              BoxShadow(
+                color: Colors.black45,
+                blurRadius: 18,
+                offset: Offset(0, 8),
+              ),
+            ],
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: cover,
+        ),
+      ),
+    );
+  }
+
   Widget _buildTopBar(HomePalette palette, AppLocalizations l10n, bool eink) {
     final ink = eink ? Colors.black : Colors.white;
     return Padding(
@@ -876,7 +923,7 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage>
           if (!eink)
             IconButton(
               key: const ValueKey('music-now-playing-background'),
-              tooltip: l10n.musicNowPlayingBackground,
+              tooltip: l10n.musicNowPlayingAppearanceTitle,
               onPressed: _openBackgroundSheet,
               icon: Icon(LucideIcons.image, size: 22, color: ink),
             ),
@@ -1572,18 +1619,28 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage>
     final l10n = AppLocalizations.of(context);
     final eink = palette.eink;
     final background = _appearance.background.value;
+    final playbackStyle = _appearance.playbackStyle.value;
     final style = _appearance.lyricsStyle.value;
     final transparency = normalizeMusicLyricBackgroundTransparency(
       style.backgroundTransparency,
     );
     final scrimOpacity = 1.0 - transparency;
+    final showBackdrop = !eink && playbackStyle != MusicPlaybackStyle.minimal;
+    final showSpectrum = !eink && playbackStyle == MusicPlaybackStyle.immersive;
     return Scaffold(
       key: const ValueKey('music-now-playing-page'),
       backgroundColor: eink ? Colors.white : Colors.black,
       body: Stack(
         fit: StackFit.expand,
         children: [
-          if (!eink) ...[
+          if (!eink && playbackStyle == MusicPlaybackStyle.minimal)
+            const Positioned.fill(
+              child: ColoredBox(
+                key: ValueKey('music-now-playing-minimal-backdrop'),
+                color: Color(0xFF0B0C10),
+              ),
+            ),
+          if (showBackdrop) ...[
             _buildBackground(background),
             if (transparency > 0.0)
               Positioned.fill(
@@ -1618,7 +1675,7 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage>
                 ),
               ),
           ],
-          if (!eink)
+          if (showSpectrum)
             Positioned.fill(
               child: IgnorePointer(
                 child: ValueListenableBuilder<MusicSpectrumState>(
@@ -1663,6 +1720,9 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage>
                     child: Column(
                       children: [
                         _buildTopBar(palette, l10n, eink),
+                        if (!eink &&
+                            playbackStyle == MusicPlaybackStyle.classic)
+                          _buildClassicCover(),
                         Expanded(child: _buildLyricsArea(palette, l10n, style)),
                         ConstrainedBox(
                           constraints: BoxConstraints(
@@ -1816,9 +1876,41 @@ String _presetLabel(AppLocalizations l10n, String presetId) {
       return l10n.musicNowPlayingBackgroundDusk;
     case 'ocean':
       return l10n.musicNowPlayingBackgroundOcean;
+    case 'forest':
+      return l10n.musicNowPlayingBackgroundForest;
+    case 'sunset':
+      return l10n.musicNowPlayingBackgroundSunset;
+    case 'midnight':
+      return l10n.musicNowPlayingBackgroundMidnight;
+    case 'sakura':
+      return l10n.musicNowPlayingBackgroundSakura;
+    case 'mist':
+      return l10n.musicNowPlayingBackgroundMist;
     case 'aurora':
     default:
       return l10n.musicNowPlayingBackgroundAurora;
+  }
+}
+
+String _playbackStyleLabel(AppLocalizations l10n, MusicPlaybackStyle style) {
+  switch (style) {
+    case MusicPlaybackStyle.immersive:
+      return l10n.musicPlaybackStyleImmersive;
+    case MusicPlaybackStyle.classic:
+      return l10n.musicPlaybackStyleClassic;
+    case MusicPlaybackStyle.minimal:
+      return l10n.musicPlaybackStyleMinimal;
+  }
+}
+
+IconData _playbackStyleIcon(MusicPlaybackStyle style) {
+  switch (style) {
+    case MusicPlaybackStyle.immersive:
+      return LucideIcons.sparkles;
+    case MusicPlaybackStyle.classic:
+      return LucideIcons.disc;
+    case MusicPlaybackStyle.minimal:
+      return LucideIcons.minimize_2;
   }
 }
 
@@ -2293,7 +2385,7 @@ class _ColorSwatch extends StatelessWidget {
   }
 }
 
-/// 播放背景选择底部面板：预设 / 当前曲目封面 / 自定义图片。
+/// 播放外观底部面板：播放样式、默认播放背景预设 / 当前曲目封面 / 自定义图片。
 class _BackgroundSheet extends StatefulWidget {
   const _BackgroundSheet({required this.appearance, required this.imagePicker});
 
@@ -2331,6 +2423,68 @@ class _BackgroundSheetState extends State<_BackgroundSheet> {
         _busy = false;
       }
     }
+  }
+
+  Future<void> _selectPlaybackStyle(MusicPlaybackStyle style) async {
+    if (_busy || style == widget.appearance.playbackStyle.value) return;
+    try {
+      await widget.appearance.setPlaybackStyle(style);
+    } catch (_) {
+      if (!mounted) return;
+      setState(
+        () => _message = AppLocalizations.of(
+          context,
+        ).musicNowPlayingBackgroundPickFailed,
+      );
+    }
+  }
+
+  Widget _styleChip({
+    required MusicPlaybackStyle style,
+    required MusicPlaybackStyle selected,
+    required HomePalette palette,
+    required AppLocalizations l10n,
+    required bool enabled,
+  }) {
+    final isSelected = style == selected;
+    final label = _playbackStyleLabel(l10n, style);
+    final onTap = enabled ? () => _selectPlaybackStyle(style) : null;
+    return Semantics(
+      container: true,
+      button: true,
+      selected: isSelected,
+      label: label,
+      onTap: onTap,
+      excludeSemantics: true,
+      child: ChoiceChip(
+        key: ValueKey('music-playback-style-${style.name}'),
+        avatar: Icon(
+          _playbackStyleIcon(style),
+          size: 16,
+          color: isSelected ? palette.onAccent : palette.ink,
+        ),
+        label: Text(label),
+        selected: isSelected,
+        showCheckmark: false,
+        onSelected: onTap == null ? null : (_) => onTap(),
+        labelStyle: TextStyle(
+          fontSize: 13,
+          fontWeight: isSelected ? FontWeight.w600 : FontWeight.w400,
+          color: isSelected ? palette.onAccent : palette.ink,
+        ),
+        selectedColor: palette.accentFill,
+        backgroundColor: palette.surface,
+        disabledColor: palette.surface,
+        surfaceTintColor: Colors.transparent,
+        shadowColor: Colors.transparent,
+        side: BorderSide(
+          color: isSelected ? palette.accentFill : palette.line,
+          width: 0.8,
+        ),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        visualDensity: VisualDensity.compact,
+      ),
+    );
   }
 
   Future<void> _selectCover(MusicBackground current) async {
@@ -2441,10 +2595,10 @@ class _BackgroundSheetState extends State<_BackgroundSheet> {
                 child: Semantics(
                   container: true,
                   header: true,
-                  label: l10n.musicNowPlayingBackgroundTitle,
+                  label: l10n.musicNowPlayingAppearanceTitle,
                   child: ExcludeSemantics(
                     child: Text(
-                      l10n.musicNowPlayingBackgroundTitle,
+                      l10n.musicNowPlayingAppearanceTitle,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -2491,13 +2645,14 @@ class _BackgroundSheetState extends State<_BackgroundSheet> {
     MusicBackground current,
     String presetId,
     HomePalette palette,
-    AppLocalizations l10n,
-  ) {
+    AppLocalizations l10n, {
+    bool enabled = true,
+  }) {
     final selected =
         current.kind == MusicBackgroundKind.preset &&
         current.presetId == presetId;
     final label = _presetLabel(l10n, presetId);
-    final onTap = _busy ? null : () => _selectPreset(presetId);
+    final onTap = (_busy || !enabled) ? null : () => _selectPreset(presetId);
     return Semantics(
       container: true,
       button: true,
@@ -2521,6 +2676,7 @@ class _BackgroundSheetState extends State<_BackgroundSheet> {
                     child: Image.asset(
                       'assets/music/backgrounds/$presetId.jpg',
                       fit: BoxFit.cover,
+                      cacheWidth: 240,
                       errorBuilder: (_, _, _) =>
                           ColoredBox(color: palette.soft),
                     ),
@@ -2631,95 +2787,211 @@ class _BackgroundSheetState extends State<_BackgroundSheet> {
               clipBehavior: Clip.antiAlias,
               child: SafeArea(
                 top: false,
-                child: ValueListenableBuilder<MusicBackground>(
-                  valueListenable: widget.appearance.background,
-                  builder: (context, background, _) => Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      _buildHeader(context, palette, l10n),
-                      if (_message != null) _buildMessage(palette, _message!),
-                      if (normalizeMusicLyricBackgroundTransparency(
-                            widget
-                                .appearance
-                                .lyricsStyle
-                                .value
-                                .backgroundTransparency,
-                          ) >
-                          0.0)
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
-                          child: Text(
-                            l10n.musicNowPlayingBackgroundBlurNote,
-                            key: const ValueKey('music-background-blur-note'),
-                            style: TextStyle(
-                              fontSize: 12,
-                              height: 1.35,
-                              color: palette.muted,
+                child: ValueListenableBuilder<MusicPlaybackStyle>(
+                  valueListenable: widget.appearance.playbackStyle,
+                  builder: (context, playbackStyle, _) {
+                    final minimal = playbackStyle == MusicPlaybackStyle.minimal;
+                    return ValueListenableBuilder<MusicBackground>(
+                      valueListenable: widget.appearance.background,
+                      builder: (context, background, _) => Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _buildHeader(context, palette, l10n),
+                          if (_message != null)
+                            _buildMessage(palette, _message!),
+                          if (!minimal &&
+                              normalizeMusicLyricBackgroundTransparency(
+                                    widget
+                                        .appearance
+                                        .lyricsStyle
+                                        .value
+                                        .backgroundTransparency,
+                                  ) >
+                                  0.0)
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+                              child: Text(
+                                l10n.musicNowPlayingBackgroundBlurNote,
+                                key: const ValueKey(
+                                  'music-background-blur-note',
+                                ),
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  height: 1.35,
+                                  color: palette.muted,
+                                ),
+                              ),
                             ),
+                          Divider(
+                            height: 0.8,
+                            thickness: 0.8,
+                            color: palette.line,
                           ),
-                        ),
-                      Divider(height: 0.8, thickness: 0.8, color: palette.line),
-                      Flexible(
-                        child: SingleChildScrollView(
-                          padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Row(
+                          Flexible(
+                            child: SingleChildScrollView(
+                              padding: const EdgeInsets.fromLTRB(
+                                20,
+                                12,
+                                20,
+                                20,
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  for (
-                                    var i = 0;
-                                    i < MusicBackground.presetIds.length;
-                                    i++
-                                  ) ...[
-                                    if (i > 0) const SizedBox(width: 10),
-                                    Expanded(
-                                      child: _presetTile(
-                                        background,
-                                        MusicBackground.presetIds[i],
-                                        palette,
-                                        l10n,
+                                  Text(
+                                    l10n.musicPlaybackStyleTitle,
+                                    key: const ValueKey(
+                                      'music-playback-style-title',
+                                    ),
+                                    style: TextStyle(
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w600,
+                                      color: palette.ink,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    l10n.musicPlaybackStyleHint,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      height: 1.35,
+                                      color: palette.muted,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 4,
+                                    children: [
+                                      for (final style
+                                          in MusicPlaybackStyle.values)
+                                        _styleChip(
+                                          style: style,
+                                          selected: playbackStyle,
+                                          palette: palette,
+                                          l10n: l10n,
+                                          enabled: !_busy,
+                                        ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 12),
+                                  Divider(
+                                    height: 0.8,
+                                    thickness: 0.8,
+                                    color: palette.line,
+                                  ),
+                                  const SizedBox(height: 12),
+                                  Text(
+                                    l10n.musicNowPlayingBackgroundTitle,
+                                    key: const ValueKey(
+                                      'music-background-section-title',
+                                    ),
+                                    style: TextStyle(
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w600,
+                                      color: palette.ink,
+                                    ),
+                                  ),
+                                  if (minimal)
+                                    Padding(
+                                      padding: const EdgeInsets.only(bottom: 8),
+                                      child: Text(
+                                        l10n.musicPlaybackStyleMinimalBackgroundNote,
+                                        key: const ValueKey(
+                                          'music-background-minimal-note',
+                                        ),
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          height: 1.35,
+                                          color: palette.muted,
+                                        ),
                                       ),
                                     ),
-                                  ],
+                                  const SizedBox(height: 0),
+                                  Opacity(
+                                    opacity: minimal ? 0.45 : 1.0,
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        LayoutBuilder(
+                                          builder: (context, constraints) {
+                                            final columns =
+                                                constraints.maxWidth < 330
+                                                ? 3
+                                                : 4;
+                                            const spacing = 10.0;
+                                            final tileWidth =
+                                                (constraints.maxWidth -
+                                                    spacing * (columns - 1)) /
+                                                columns;
+                                            return Wrap(
+                                              spacing: spacing,
+                                              runSpacing: 10,
+                                              children: [
+                                                for (final presetId
+                                                    in MusicBackground
+                                                        .presetIds)
+                                                  SizedBox(
+                                                    width: tileWidth,
+                                                    child: _presetTile(
+                                                      background,
+                                                      presetId,
+                                                      palette,
+                                                      l10n,
+                                                      enabled: !minimal,
+                                                    ),
+                                                  ),
+                                              ],
+                                            );
+                                          },
+                                        ),
+                                        const SizedBox(height: 12),
+                                        _optionTile(
+                                          tileKey: const ValueKey(
+                                            'music-background-cover',
+                                          ),
+                                          icon: LucideIcons.disc,
+                                          label: l10n
+                                              .musicNowPlayingBackgroundCover,
+                                          selected:
+                                              background.kind ==
+                                              MusicBackgroundKind.cover,
+                                          onTap: minimal || _busy
+                                              ? null
+                                              : () => _selectCover(background),
+                                          palette: palette,
+                                        ),
+                                        const SizedBox(height: 4),
+                                        _optionTile(
+                                          tileKey: const ValueKey(
+                                            'music-background-custom',
+                                          ),
+                                          icon: LucideIcons.image_plus,
+                                          label: l10n
+                                              .musicNowPlayingBackgroundCustom,
+                                          selected:
+                                              background.kind ==
+                                              MusicBackgroundKind.custom,
+                                          onTap: minimal || _busy
+                                              ? null
+                                              : _pickCustom,
+                                          palette: palette,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
                                 ],
                               ),
-                              const SizedBox(height: 12),
-                              _optionTile(
-                                tileKey: const ValueKey(
-                                  'music-background-cover',
-                                ),
-                                icon: LucideIcons.disc,
-                                label: l10n.musicNowPlayingBackgroundCover,
-                                selected:
-                                    background.kind ==
-                                    MusicBackgroundKind.cover,
-                                onTap: _busy
-                                    ? null
-                                    : () => _selectCover(background),
-                                palette: palette,
-                              ),
-                              const SizedBox(height: 4),
-                              _optionTile(
-                                tileKey: const ValueKey(
-                                  'music-background-custom',
-                                ),
-                                icon: LucideIcons.image_plus,
-                                label: l10n.musicNowPlayingBackgroundCustom,
-                                selected:
-                                    background.kind ==
-                                    MusicBackgroundKind.custom,
-                                onTap: _busy ? null : _pickCustom,
-                                palette: palette,
-                              ),
-                            ],
+                            ),
                           ),
-                        ),
+                        ],
                       ),
-                    ],
-                  ),
+                    );
+                  },
                 ),
               ),
             ),

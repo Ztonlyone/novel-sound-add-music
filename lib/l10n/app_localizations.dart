@@ -218,6 +218,12 @@ class AppLocalizations {
   String get musicLyricsTrackMissing => lookup('musicLyricsTrackMissing');
   String get musicTabSongs => lookup('musicTabSongs');
   String get musicTabPlaylists => lookup('musicTabPlaylists');
+  String get musicTabRecent => lookup('musicTabRecent');
+  String get musicRecentEmpty => lookup('musicRecentEmpty');
+  String get musicRecentEmptyHint => lookup('musicRecentEmptyHint');
+  String get musicRecentClear => lookup('musicRecentClear');
+  String get musicRecentCleared => lookup('musicRecentCleared');
+  String get musicRecentClearFailed => lookup('musicRecentClearFailed');
   String get musicPlaylistFavorites => lookup('musicPlaylistFavorites');
   String get musicPlaylistCreate => lookup('musicPlaylistCreate');
   String get musicPlaylistNameHint => lookup('musicPlaylistNameHint');
@@ -275,6 +281,8 @@ class AppLocalizations {
   String get musicNowPlayingOpen => lookup('musicNowPlayingOpen');
   String get musicNowPlayingClose => lookup('musicNowPlayingClose');
   String get musicNowPlayingBackground => lookup('musicNowPlayingBackground');
+  String get musicNowPlayingAppearanceTitle =>
+      lookup('musicNowPlayingAppearanceTitle');
   String get musicNowPlayingBackgroundTitle =>
       lookup('musicNowPlayingBackgroundTitle');
   String get musicNowPlayingBackgroundAurora =>
@@ -283,6 +291,24 @@ class AppLocalizations {
       lookup('musicNowPlayingBackgroundDusk');
   String get musicNowPlayingBackgroundOcean =>
       lookup('musicNowPlayingBackgroundOcean');
+  String get musicNowPlayingBackgroundForest =>
+      lookup('musicNowPlayingBackgroundForest');
+  String get musicNowPlayingBackgroundSunset =>
+      lookup('musicNowPlayingBackgroundSunset');
+  String get musicNowPlayingBackgroundMidnight =>
+      lookup('musicNowPlayingBackgroundMidnight');
+  String get musicNowPlayingBackgroundSakura =>
+      lookup('musicNowPlayingBackgroundSakura');
+  String get musicNowPlayingBackgroundMist =>
+      lookup('musicNowPlayingBackgroundMist');
+  String get musicPlaybackStyleTitle => lookup('musicPlaybackStyleTitle');
+  String get musicPlaybackStyleHint => lookup('musicPlaybackStyleHint');
+  String get musicPlaybackStyleImmersive =>
+      lookup('musicPlaybackStyleImmersive');
+  String get musicPlaybackStyleClassic => lookup('musicPlaybackStyleClassic');
+  String get musicPlaybackStyleMinimal => lookup('musicPlaybackStyleMinimal');
+  String get musicPlaybackStyleMinimalBackgroundNote =>
+      lookup('musicPlaybackStyleMinimalBackgroundNote');
   String get musicNowPlayingBackgroundCover =>
       lookup('musicNowPlayingBackgroundCover');
   String get musicNowPlayingBackgroundCustom =>
@@ -477,6 +503,12 @@ class AppLocalizations {
     'musicLyricsTrackMissing': '曲目已不存在',
     'musicTabSongs': '歌曲',
     'musicTabPlaylists': '歌单',
+    'musicTabRecent': '最近播放',
+    'musicRecentEmpty': '还没有播放记录',
+    'musicRecentEmptyHint': '播放过的歌曲会按最近顺序显示在这里',
+    'musicRecentClear': '清空记录',
+    'musicRecentCleared': '已清空播放记录',
+    'musicRecentClearFailed': '清空播放记录失败，请重试',
     'musicPlaylistFavorites': '我的收藏',
     'musicPlaylistCreate': '新建歌单',
     'musicPlaylistNameHint': '歌单名称',
@@ -522,10 +554,22 @@ class AppLocalizations {
     'musicNowPlayingOpen': '打开播放页',
     'musicNowPlayingClose': '返回',
     'musicNowPlayingBackground': '播放背景',
-    'musicNowPlayingBackgroundTitle': '选择播放背景',
+    'musicNowPlayingBackgroundTitle': '播放背景',
     'musicNowPlayingBackgroundAurora': '极光',
     'musicNowPlayingBackgroundDusk': '暮色',
     'musicNowPlayingBackgroundOcean': '海洋',
+    'musicNowPlayingAppearanceTitle': '播放外观',
+    'musicNowPlayingBackgroundForest': '森野',
+    'musicNowPlayingBackgroundSunset': '落日',
+    'musicNowPlayingBackgroundMidnight': '午夜',
+    'musicNowPlayingBackgroundSakura': '樱雾',
+    'musicNowPlayingBackgroundMist': '晨雾',
+    'musicPlaybackStyleTitle': '播放样式',
+    'musicPlaybackStyleHint': '沉浸带背景与频谱，经典显示封面，极简纯黑',
+    'musicPlaybackStyleImmersive': '沉浸',
+    'musicPlaybackStyleClassic': '经典封面',
+    'musicPlaybackStyleMinimal': '极简纯黑',
+    'musicPlaybackStyleMinimalBackgroundNote': '极简纯黑样式不显示播放背景，切换其它播放样式后生效',
     'musicNowPlayingBackgroundCover': '歌曲封面',
     'musicNowPlayingBackgroundCustom': '从相册选择…',
     'musicNowPlayingBackgroundPickFailed': '无法读取所选图片',
@@ -693,6 +737,12 @@ class AppLocalizations {
     'musicLyricsTrackMissing': '曲目已不存在',
     'musicTabSongs': '歌曲',
     'musicTabPlaylists': '歌單',
+    'musicTabRecent': '最近播放',
+    'musicRecentEmpty': '尚無播放記錄',
+    'musicRecentEmptyHint': '播放過的歌曲會依最近順序顯示在這裡',
+    'musicRecentClear': '清除記錄',
+    'musicRecentCleared': '已清除播放記錄',
+    'musicRecentClearFailed': '清除播放記錄失敗，請重試',
     'musicPlaylistFavorites': '我的收藏',
     'musicPlaylistCreate': '新增歌單',
     'musicPlaylistNameHint': '歌單名稱',
@@ -738,10 +788,22 @@ class AppLocalizations {
     'musicNowPlayingOpen': '開啟播放頁',
     'musicNowPlayingClose': '返回',
     'musicNowPlayingBackground': '播放背景',
-    'musicNowPlayingBackgroundTitle': '選擇播放背景',
+    'musicNowPlayingBackgroundTitle': '播放背景',
     'musicNowPlayingBackgroundAurora': '極光',
     'musicNowPlayingBackgroundDusk': '暮色',
     'musicNowPlayingBackgroundOcean': '海洋',
+    'musicNowPlayingAppearanceTitle': '播放外觀',
+    'musicNowPlayingBackgroundForest': '森野',
+    'musicNowPlayingBackgroundSunset': '落日',
+    'musicNowPlayingBackgroundMidnight': '午夜',
+    'musicNowPlayingBackgroundSakura': '櫻霧',
+    'musicNowPlayingBackgroundMist': '晨霧',
+    'musicPlaybackStyleTitle': '播放樣式',
+    'musicPlaybackStyleHint': '沉浸帶背景與頻譜，經典顯示封面，極簡純黑',
+    'musicPlaybackStyleImmersive': '沉浸',
+    'musicPlaybackStyleClassic': '經典封面',
+    'musicPlaybackStyleMinimal': '極簡純黑',
+    'musicPlaybackStyleMinimalBackgroundNote': '極簡純黑樣式不顯示播放背景，切換其他播放樣式後生效',
     'musicNowPlayingBackgroundCover': '歌曲封面',
     'musicNowPlayingBackgroundCustom': '從相簿選擇…',
     'musicNowPlayingBackgroundPickFailed': '無法讀取所選圖片',
@@ -917,6 +979,13 @@ class AppLocalizations {
     'musicLyricsTrackMissing': 'Track no longer exists',
     'musicTabSongs': 'Songs',
     'musicTabPlaylists': 'Playlists',
+    'musicTabRecent': 'Recent',
+    'musicRecentEmpty': 'No recently played tracks',
+    'musicRecentEmptyHint':
+        'Tracks you play will appear here, most recent first',
+    'musicRecentClear': 'Clear history',
+    'musicRecentCleared': 'Playback history cleared',
+    'musicRecentClearFailed': 'Couldn\'t clear playback history. Try again.',
     'musicPlaylistFavorites': 'Favorites',
     'musicPlaylistCreate': 'New playlist',
     'musicPlaylistNameHint': 'Playlist name',
@@ -966,10 +1035,24 @@ class AppLocalizations {
     'musicNowPlayingOpen': 'Open player',
     'musicNowPlayingClose': 'Back',
     'musicNowPlayingBackground': 'Background',
-    'musicNowPlayingBackgroundTitle': 'Choose background',
+    'musicNowPlayingBackgroundTitle': 'Playback background',
     'musicNowPlayingBackgroundAurora': 'Aurora',
     'musicNowPlayingBackgroundDusk': 'Dusk',
     'musicNowPlayingBackgroundOcean': 'Ocean',
+    'musicNowPlayingAppearanceTitle': 'Playback appearance',
+    'musicNowPlayingBackgroundForest': 'Forest',
+    'musicNowPlayingBackgroundSunset': 'Sunset',
+    'musicNowPlayingBackgroundMidnight': 'Midnight',
+    'musicNowPlayingBackgroundSakura': 'Sakura',
+    'musicNowPlayingBackgroundMist': 'Mist',
+    'musicPlaybackStyleTitle': 'Playback style',
+    'musicPlaybackStyleHint':
+        'Immersive with background & spectrum, Classic with cover, Minimal in black',
+    'musicPlaybackStyleImmersive': 'Immersive',
+    'musicPlaybackStyleClassic': 'Classic cover',
+    'musicPlaybackStyleMinimal': 'Minimal dark',
+    'musicPlaybackStyleMinimalBackgroundNote':
+        'Backgrounds are hidden in Minimal dark; switch to another playback style to use them',
     'musicNowPlayingBackgroundCover': 'Track cover',
     'musicNowPlayingBackgroundCustom': 'Choose image…',
     'musicNowPlayingBackgroundPickFailed': 'Could not read the selected image',
