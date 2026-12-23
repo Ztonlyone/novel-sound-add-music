@@ -246,6 +246,28 @@ class AppLocalizations {
   String get musicPlaylistAlreadyAdded => lookup('musicPlaylistAlreadyAdded');
   String musicPlaylistCreateFailed(String error) =>
       _formatMessage('musicPlaylistCreateFailed', {'error': error});
+  String get musicPlaylistSearchHint => lookup('musicPlaylistSearchHint');
+  String get musicPlaylistSearchClear => lookup('musicPlaylistSearchClear');
+  String get musicPlaylistSearchEmpty => lookup('musicPlaylistSearchEmpty');
+  String get musicPlaylistSearchEmptyHint =>
+      lookup('musicPlaylistSearchEmptyHint');
+  String musicPlaylistSearchCount(int count) =>
+      _formatMessage('musicPlaylistSearchCount', {'count': '$count'});
+  String get musicPlaylistSortTitle => lookup('musicPlaylistSortTitle');
+  String musicPlaylistSortCurrent(String mode) =>
+      _formatMessage('musicPlaylistSortCurrent', {'mode': mode});
+  String get musicPlaylistSortPlaylistOrder =>
+      lookup('musicPlaylistSortPlaylistOrder');
+  String get musicPlaylistSortTitleInitial =>
+      lookup('musicPlaylistSortTitleInitial');
+  String get musicPlaylistSortArtist => lookup('musicPlaylistSortArtist');
+  String get musicPlaylistSortAlbum => lookup('musicPlaylistSortAlbum');
+  String get musicPlaylistSortDurationShort =>
+      lookup('musicPlaylistSortDurationShort');
+  String get musicPlaylistSortDurationLong =>
+      lookup('musicPlaylistSortDurationLong');
+  String get musicPlaylistSortRecentlyAdded =>
+      lookup('musicPlaylistSortRecentlyAdded');
   String get musicLibraryFavoriteOn => lookup('musicLibraryFavoriteOn');
   String get musicLibraryFavoriteOff => lookup('musicLibraryFavoriteOff');
   String get musicPlaylistNotFound => lookup('musicPlaylistNotFound');
@@ -526,6 +548,20 @@ class AppLocalizations {
     'musicPlaylistAdded': '已加入 {count} 首',
     'musicPlaylistAlreadyAdded': '已在歌单中',
     'musicPlaylistCreateFailed': '操作失败：{error}',
+    'musicPlaylistSearchHint': '搜索歌曲、歌手或专辑',
+    'musicPlaylistSearchClear': '清空搜索',
+    'musicPlaylistSearchEmpty': '没有找到匹配的歌曲',
+    'musicPlaylistSearchEmptyHint': '换个关键词试试，中英文均可搜索',
+    'musicPlaylistSearchCount': '找到 {count} 首歌曲',
+    'musicPlaylistSortTitle': '排序方式',
+    'musicPlaylistSortCurrent': '排序：{mode}',
+    'musicPlaylistSortPlaylistOrder': '歌单顺序',
+    'musicPlaylistSortTitleInitial': '首字母 A–Z',
+    'musicPlaylistSortArtist': '歌手 A–Z',
+    'musicPlaylistSortAlbum': '专辑 A–Z',
+    'musicPlaylistSortDurationShort': '时长 短→长',
+    'musicPlaylistSortDurationLong': '时长 长→短',
+    'musicPlaylistSortRecentlyAdded': '最近添加（曲库）',
     'musicLibraryFavoriteOn': '收藏',
     'musicLibraryFavoriteOff': '取消收藏',
     'musicPlaylistNotFound': '歌单不存在',
@@ -760,6 +796,20 @@ class AppLocalizations {
     'musicPlaylistAdded': '已加入 {count} 首',
     'musicPlaylistAlreadyAdded': '已在歌單中',
     'musicPlaylistCreateFailed': '操作失敗：{error}',
+    'musicPlaylistSearchHint': '搜尋歌曲、歌手或專輯',
+    'musicPlaylistSearchClear': '清空搜尋',
+    'musicPlaylistSearchEmpty': '找不到符合的歌曲',
+    'musicPlaylistSearchEmptyHint': '換個關鍵字試試，中英文皆可搜尋',
+    'musicPlaylistSearchCount': '找到 {count} 首歌曲',
+    'musicPlaylistSortTitle': '排序方式',
+    'musicPlaylistSortCurrent': '排序：{mode}',
+    'musicPlaylistSortPlaylistOrder': '歌單順序',
+    'musicPlaylistSortTitleInitial': '首字母 A–Z',
+    'musicPlaylistSortArtist': '歌手 A–Z',
+    'musicPlaylistSortAlbum': '專輯 A–Z',
+    'musicPlaylistSortDurationShort': '時長 短→長',
+    'musicPlaylistSortDurationLong': '時長 長→短',
+    'musicPlaylistSortRecentlyAdded': '最近加入（曲庫）',
     'musicLibraryFavoriteOn': '收藏',
     'musicLibraryFavoriteOff': '取消收藏',
     'musicPlaylistNotFound': '歌單不存在',
@@ -1005,6 +1055,20 @@ class AppLocalizations {
     'musicPlaylistAdded': 'Added {count} song(s)',
     'musicPlaylistAlreadyAdded': 'Already in this playlist',
     'musicPlaylistCreateFailed': 'Operation failed: {error}',
+    'musicPlaylistSearchHint': 'Search songs, artists or albums',
+    'musicPlaylistSearchClear': 'Clear search',
+    'musicPlaylistSearchEmpty': 'No matching songs',
+    'musicPlaylistSearchEmptyHint': 'Try another keyword in Chinese or English',
+    'musicPlaylistSearchCount': 'Found {count} song(s)',
+    'musicPlaylistSortTitle': 'Sort by',
+    'musicPlaylistSortCurrent': 'Sort: {mode}',
+    'musicPlaylistSortPlaylistOrder': 'Playlist order',
+    'musicPlaylistSortTitleInitial': 'Title initial A–Z',
+    'musicPlaylistSortArtist': 'Artist A–Z',
+    'musicPlaylistSortAlbum': 'Album A–Z',
+    'musicPlaylistSortDurationShort': 'Duration short–long',
+    'musicPlaylistSortDurationLong': 'Duration long–short',
+    'musicPlaylistSortRecentlyAdded': 'Recently added (library)',
     'musicLibraryFavoriteOn': 'Add to favorites',
     'musicLibraryFavoriteOff': 'Remove from favorites',
     'musicPlaylistNotFound': 'Playlist not found',

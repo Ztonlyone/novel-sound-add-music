@@ -86,6 +86,7 @@ jobs:
             test/music_player_test.dart
             test/music_playback_settings_test.dart
             test/music_sleep_timer_test.dart
+            test/music_search_sort_test.dart
             test/native_player_test.dart
             test/music_page_theme_test.dart
             test/music_formats_test.dart

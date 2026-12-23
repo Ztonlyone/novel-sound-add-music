@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show Tristate;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
@@ -511,31 +512,39 @@ class _FakeStore extends MusicLibraryStore {
   }
 }
 
-Widget _app(Widget home, {bool eink = false, double bottomInset = 0}) =>
-    MaterialApp(
-      theme: AppTheme.createTheme(
-        Brightness.light,
-        style: AppThemeStyle.classic,
-        einkMode: eink,
-      ),
-      themeAnimationDuration: Duration.zero,
-      locale: const Locale('zh', 'CN'),
-      supportedLocales: AppLocalizations.supportedLocales,
-      localizationsDelegates: const [
-        AppLocalizations.delegate,
-        ...GlobalMaterialLocalizations.delegates,
-      ],
-      builder: (context, child) => MediaQuery(
-        data: MediaQuery.of(context).copyWith(
-          disableAnimations: true,
-          padding: bottomInset > 0
-              ? EdgeInsets.only(bottom: bottomInset)
-              : null,
-        ),
-        child: child!,
-      ),
-      home: home,
-    );
+Widget _app(
+  Widget home, {
+  bool eink = false,
+  double bottomInset = 0,
+  double textScale = 1.0,
+  Locale locale = const Locale('zh', 'CN'),
+  double viewInsetsBottom = 0,
+}) => MaterialApp(
+  theme: AppTheme.createTheme(
+    Brightness.light,
+    style: AppThemeStyle.classic,
+    einkMode: eink,
+  ),
+  themeAnimationDuration: Duration.zero,
+  locale: locale,
+  supportedLocales: AppLocalizations.supportedLocales,
+  localizationsDelegates: const [
+    AppLocalizations.delegate,
+    ...GlobalMaterialLocalizations.delegates,
+  ],
+  builder: (context, child) => MediaQuery(
+    data: MediaQuery.of(context).copyWith(
+      disableAnimations: true,
+      textScaler: TextScaler.linear(textScale),
+      viewInsets: viewInsetsBottom > 0
+          ? EdgeInsets.only(bottom: viewInsetsBottom)
+          : EdgeInsets.zero,
+      padding: bottomInset > 0 ? EdgeInsets.only(bottom: bottomInset) : null,
+    ),
+    child: child!,
+  ),
+  home: home,
+);
 
 MusicTrack _track(
   String id, {
@@ -655,6 +664,9 @@ void main() {
     Size size = const Size(390, 844),
     bool eink = false,
     double bottomInset = 0,
+    double textScale = 1.0,
+    Locale locale = const Locale('zh', 'CN'),
+    double viewInsetsBottom = 0,
   }) async {
     final fakePlayer = player ?? _FakePlayer();
     await tester.binding.setSurfaceSize(size);
@@ -669,6 +681,9 @@ void main() {
         ),
         eink: eink,
         bottomInset: bottomInset,
+        textScale: textScale,
+        locale: locale,
+        viewInsetsBottom: viewInsetsBottom,
       ),
     );
     await tester.pumpAndSettle();
@@ -1839,6 +1854,33 @@ void main() {
       Colors.black,
     );
 
+    // 墨水屏下排序面板同样仅黑白灰。
+    await tester.tap(find.byKey(const ValueKey('music-playlist-sort')));
+    await tester.pumpAndSettle();
+    final sortSheet = find.byKey(const ValueKey('music-playlist-sort-sheet'));
+    expect(sortSheet, findsOneWidget);
+    expect(tester.widget<Material>(sortSheet).color, Colors.white);
+    expect(
+      tester
+          .widget<Text>(
+            find.descendant(of: sortSheet, matching: find.text('排序方式')),
+          )
+          .style
+          ?.color,
+      Colors.black,
+    );
+    expect(
+      tester
+          .widget<Icon>(
+            find.descendant(of: sortSheet, matching: find.byIcon(Icons.check)),
+          )
+          .color,
+      Colors.black,
+    );
+    await tester.tapAt(const Offset(10, 30));
+    await tester.pumpAndSettle();
+    expect(sortSheet, findsNothing);
+
     // 墨水屏下添加面板同样仅黑白灰且不使用动画帧。
     await tester.tap(find.byKey(const ValueKey('music-playlist-add')));
     await tester.pumpAndSettle();
@@ -2153,6 +2195,1023 @@ void main() {
     player2.setCurrent(t2);
     await tester.pump();
     expect(_trackTitle(tester, 't2', '二').style?.color, palette.accentFill);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('歌单内搜索：中英文/多关键词、计数、清空与无结果空态', (tester) async {
+    final f1 = audioFile('s1.mp3');
+    final f2 = audioFile('s2.mp3');
+    final f3 = audioFile('s3.mp3');
+    final t1 = _track(
+      's1',
+      filePath: f1.path,
+      title: '晴天',
+      artist: '周杰伦',
+      album: '叶惠美',
+      addedAt: 1,
+    );
+    final t2 = _track(
+      's2',
+      filePath: f2.path,
+      title: 'Shape of You',
+      artist: 'Ed Sheeran',
+      album: 'Divide',
+      addedAt: 2,
+    );
+    final t3 = _track(
+      's3',
+      filePath: f3.path,
+      title: '稻香',
+      artist: '周杰伦',
+      album: '魔杰座',
+      addedAt: 3,
+    );
+    final store = _FakeStore(
+      tracks: [t1, t2, t3],
+      playlists: [
+        _playlist('pl_search', '搜索歌单', const ['s1', 's2', 's3']),
+      ],
+    );
+    final player = await mountPage(
+      tester,
+      store: store,
+      playlistId: 'pl_search',
+    );
+    final searchField = find.byKey(
+      const ValueKey('music-playlist-search-field'),
+    );
+    expect(searchField, findsOneWidget);
+    expect(find.text('搜索歌曲、歌手或专辑'), findsOneWidget);
+    expect(find.byKey(const ValueKey('music-playlist-sort')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('music-playlist-filter-summary')),
+      findsNothing,
+    );
+    expect(find.byType(ReorderableListView), findsOneWidget);
+    _expectRowOrder(tester, ['s1', 's2', 's3']);
+
+    // 中文标题/歌手、英文大小写与多关键词 AND 搜索。
+    await tester.enterText(searchField, '晴天');
+    await tester.pump();
+    expect(_row('s1'), findsOneWidget);
+    expect(_row('s2'), findsNothing);
+    expect(_row('s3'), findsNothing);
+    expect(find.text('找到 1 首歌曲'), findsOneWidget);
+    expect(find.byType(ReorderableListView), findsNothing);
+    expect(find.byIcon(LucideIcons.grip_vertical), findsNothing);
+    expect(
+      find.byKey(const ValueKey('music-playlist-search-clear')),
+      findsOneWidget,
+    );
+
+    for (final query in const ['shape', 'SHAPE OF', 'ed sheeran', 'divide']) {
+      await tester.enterText(searchField, query);
+      await tester.pump();
+      expect(_row('s2'), findsOneWidget, reason: query);
+      expect(_row('s1'), findsNothing, reason: query);
+      expect(_row('s3'), findsNothing, reason: query);
+    }
+    await tester.enterText(searchField, '周杰伦');
+    await tester.pump();
+    expect(_row('s1'), findsOneWidget);
+    expect(_row('s2'), findsNothing);
+    expect(_row('s3'), findsOneWidget);
+    _expectRowOrder(tester, ['s1', 's3']);
+    expect(find.text('找到 2 首歌曲'), findsOneWidget);
+
+    await tester.enterText(searchField, '周杰伦 稻香');
+    await tester.pump();
+    expect(_row('s3'), findsOneWidget);
+    expect(_row('s1'), findsNothing);
+    expect(find.text('找到 1 首歌曲'), findsOneWidget);
+
+    // 无结果空态与清空按钮恢复完整列表。
+    await tester.enterText(searchField, '不存在');
+    await tester.pump();
+    expect(_row('s1'), findsNothing);
+    expect(
+      find.byKey(const ValueKey('music-playlist-search-empty')),
+      findsOneWidget,
+    );
+    expect(find.text('没有找到匹配的歌曲'), findsOneWidget);
+    expect(find.text('换个关键词试试，中英文均可搜索'), findsOneWidget);
+    expect(find.text('找到 0 首歌曲'), findsOneWidget);
+    await tester.tap(
+      find.byKey(const ValueKey('music-playlist-search-empty-clear')),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(searchField).controller?.text, isEmpty);
+    expect(_row('s1'), findsOneWidget);
+    expect(_row('s2'), findsOneWidget);
+    expect(_row('s3'), findsOneWidget);
+    _expectRowOrder(tester, ['s1', 's2', 's3']);
+    expect(find.byType(ReorderableListView), findsOneWidget);
+    expect(find.byIcon(LucideIcons.grip_vertical), findsNWidgets(3));
+    expect(
+      find.byKey(const ValueKey('music-playlist-filter-summary')),
+      findsNothing,
+    );
+
+    // 搜索框清除按钮同样恢复全部；点击结果按过滤后的列表作为播放队列。
+    await tester.enterText(searchField, '周杰伦');
+    await tester.pump();
+    await tester.tap(_row('s3'));
+    await tester.pump();
+    expect(player.playCalls.last.queue.map((t) => t.id).toList(), ['s1', 's3']);
+    expect(player.playCalls.last.index, 1);
+
+    await tester.tap(find.byKey(const ValueKey('music-playlist-search-clear')));
+    await tester.pumpAndSettle();
+    expect(_row('s2'), findsOneWidget);
+    expect(find.text('找到 2 首歌曲'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('歌单排序：首字母/歌手/专辑/时长/最近添加与恢复歌单顺序', (tester) async {
+    final files = <String, File>{
+      for (final id in const ['a', 'z', 'd', 'u', 'q1', 'q2', 'y'])
+        id: audioFile('$id.mp3'),
+    };
+    final tracks = <MusicTrack>[
+      _track(
+        'a',
+        filePath: files['a']!.path,
+        title: 'A-Lin 歌',
+        artist: 'A-Lin',
+        album: 'Z Album',
+        durationMs: 200000,
+        addedAt: 5,
+      ),
+      _track(
+        'z',
+        filePath: files['z']!.path,
+        title: 'Shape of You',
+        artist: 'Ed Sheeran',
+        album: 'Divide',
+        durationMs: 0,
+        addedAt: 0,
+      ),
+      _track(
+        'd',
+        filePath: files['d']!.path,
+        title: '稻香',
+        artist: '周杰伦',
+        album: '魔杰座',
+        durationMs: 223000,
+        addedAt: 3,
+      ),
+      _track(
+        'u',
+        filePath: files['u']!.path,
+        title: '演员',
+        artist: '薛之谦',
+        album: '绅士',
+        durationMs: 261000,
+        addedAt: 6,
+      ),
+      _track(
+        'q1',
+        filePath: files['q1']!.path,
+        title: '七里香',
+        artist: '周杰伦',
+        album: '七里香',
+        durationMs: 299000,
+        addedAt: 2,
+      ),
+      _track(
+        'q2',
+        filePath: files['q2']!.path,
+        title: '晴天',
+        artist: '周杰伦',
+        album: '叶惠美',
+        durationMs: 269000,
+        addedAt: 1,
+      ),
+      _track(
+        'y',
+        filePath: files['y']!.path,
+        title: '夜曲',
+        artist: '周杰伦',
+        album: '十一月的萧邦',
+        durationMs: 226000,
+        addedAt: 4,
+      ),
+    ];
+    const originalOrder = ['q2', 'z', 'd', 'u', 'a', 'q1', 'y'];
+    final store = _FakeStore(
+      tracks: tracks,
+      playlists: [_playlist('pl_sort', '排序歌单', originalOrder)],
+    );
+    await mountPage(tester, store: store, playlistId: 'pl_sort');
+    expect(find.byType(ReorderableListView), findsOneWidget);
+    expect(find.byIcon(LucideIcons.grip_vertical), findsNWidgets(7));
+    _expectRowOrder(tester, originalOrder);
+
+    Future<void> openSort() async {
+      await tester.tap(find.byKey(const ValueKey('music-playlist-sort')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('music-playlist-sort-sheet')),
+        findsOneWidget,
+      );
+      expect(find.text('排序方式'), findsOneWidget);
+    }
+
+    await openSort();
+    for (final mode in const [
+      'playlistOrder',
+      'titleInitial',
+      'artist',
+      'album',
+      'durationShort',
+      'durationLong',
+      'recentlyAdded',
+    ]) {
+      expect(
+        find.byKey(ValueKey('music-playlist-sort-$mode')),
+        findsOneWidget,
+        reason: mode,
+      );
+    }
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('music-playlist-sort-playlistOrder')),
+        matching: find.byIcon(Icons.check),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('music-playlist-sort-titleInitial')),
+        matching: find.byIcon(Icons.check),
+      ),
+      findsNothing,
+    );
+
+    final cases = <String, List<String>>{
+      'titleInitial': ['a', 'd', 'q1', 'q2', 'z', 'u', 'y'],
+      'artist': ['a', 'z', 'u', 'd', 'q1', 'q2', 'y'],
+      'album': ['z', 'd', 'q1', 'u', 'y', 'q2', 'a'],
+      'durationShort': ['a', 'd', 'y', 'u', 'q2', 'q1', 'z'],
+      'durationLong': ['q1', 'q2', 'u', 'y', 'd', 'a', 'z'],
+      'recentlyAdded': ['u', 'a', 'y', 'd', 'q1', 'q2', 'z'],
+    };
+    var sheetOpen = true;
+    var currentMode = 'playlistOrder';
+    for (final entry in cases.entries) {
+      if (!sheetOpen) await openSort();
+      expect(
+        find.descendant(
+          of: find.byKey(ValueKey('music-playlist-sort-$currentMode')),
+          matching: find.byIcon(Icons.check),
+        ),
+        findsOneWidget,
+        reason: 'current $currentMode before ${entry.key}',
+      );
+      if (entry.key != currentMode) {
+        expect(
+          find.descendant(
+            of: find.byKey(ValueKey('music-playlist-sort-${entry.key}')),
+            matching: find.byIcon(Icons.check),
+          ),
+          findsNothing,
+          reason: entry.key,
+        );
+      }
+      await tester.tap(
+        find.byKey(ValueKey('music-playlist-sort-${entry.key}')),
+      );
+      await tester.pumpAndSettle();
+      sheetOpen = false;
+      currentMode = entry.key;
+      expect(
+        find.byKey(const ValueKey('music-playlist-sort-sheet')),
+        findsNothing,
+      );
+      _expectRowOrder(tester, entry.value);
+      expect(find.byType(ReorderableListView), findsNothing, reason: entry.key);
+      expect(find.byIcon(LucideIcons.grip_vertical), findsNothing);
+      expect(
+        find.byKey(const ValueKey('music-playlist-filter-summary')),
+        findsOneWidget,
+      );
+      expect(store.reorderCalls, isEmpty);
+    }
+
+    // 工具提示显示当前排序，恢复歌单顺序后拖拽重排恢复。
+    expect(
+      tester
+          .widget<IconButton>(find.byKey(const ValueKey('music-playlist-sort')))
+          .tooltip,
+      '排序：最近添加（曲库）',
+    );
+    await openSort();
+    await tester.tap(
+      find.byKey(const ValueKey('music-playlist-sort-playlistOrder')),
+    );
+    await tester.pumpAndSettle();
+    _expectRowOrder(tester, originalOrder);
+    expect(find.byType(ReorderableListView), findsOneWidget);
+    expect(find.byIcon(LucideIcons.grip_vertical), findsNWidgets(7));
+    expect(
+      find.byKey(const ValueKey('music-playlist-filter-summary')),
+      findsNothing,
+    );
+    expect(
+      tester
+          .widget<IconButton>(find.byKey(const ValueKey('music-playlist-sort')))
+          .tooltip,
+      '排序：歌单顺序',
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('搜索与排序组合：结果按当前排序展示并作为播放队列，清空搜索保留排序', (tester) async {
+    final files = <String, File>{
+      for (final id in const ['d', 'q1', 'q2', 'y', 'a'])
+        id: audioFile('$id.mp3'),
+    };
+    final tracks = <MusicTrack>[
+      _track(
+        'd',
+        filePath: files['d']!.path,
+        title: '稻香',
+        artist: '周杰伦',
+        album: '魔杰座',
+      ),
+      _track(
+        'q1',
+        filePath: files['q1']!.path,
+        title: '七里香',
+        artist: '周杰伦',
+        album: '七里香',
+      ),
+      _track(
+        'q2',
+        filePath: files['q2']!.path,
+        title: '晴天',
+        artist: '周杰伦',
+        album: '叶惠美',
+      ),
+      _track(
+        'y',
+        filePath: files['y']!.path,
+        title: '夜曲',
+        artist: '周杰伦',
+        album: '十一月的萧邦',
+      ),
+      _track(
+        'a',
+        filePath: files['a']!.path,
+        title: 'A-Lin 歌',
+        artist: 'A-Lin',
+        album: 'Z Album',
+      ),
+    ];
+    final store = _FakeStore(
+      tracks: tracks,
+      playlists: [
+        _playlist('pl_combo', '组合', const ['q2', 'd', 'q1', 'y', 'a']),
+      ],
+    );
+    final player = await mountPage(
+      tester,
+      store: store,
+      playlistId: 'pl_combo',
+    );
+    await tester.tap(find.byKey(const ValueKey('music-playlist-sort')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('music-playlist-sort-artist')));
+    await tester.pumpAndSettle();
+    _expectRowOrder(tester, ['a', 'd', 'q1', 'q2', 'y']);
+
+    final searchField = find.byKey(
+      const ValueKey('music-playlist-search-field'),
+    );
+    await tester.enterText(searchField, '周杰伦');
+    await tester.pump();
+    _expectRowOrder(tester, ['d', 'q1', 'q2', 'y']);
+    expect(find.text('找到 4 首歌曲 · 排序：歌手 A–Z'), findsOneWidget);
+    expect(find.byType(ReorderableListView), findsNothing);
+
+    await tester.tap(_row('q1'));
+    await tester.pump();
+    expect(player.playCalls.last.queue.map((t) => t.id).toList(), [
+      'd',
+      'q1',
+      'q2',
+      'y',
+    ]);
+    expect(player.playCalls.last.index, 1);
+
+    // 播放全部使用当前可见（过滤+排序）结果。
+    await tester.tap(find.byKey(const ValueKey('music-playlist-play-all')));
+    await tester.pump();
+    expect(player.playCalls.last.queue.map((t) => t.id).toList(), [
+      'd',
+      'q1',
+      'q2',
+      'y',
+    ]);
+    expect(player.playCalls.last.index, 0);
+
+    await tester.tap(find.byKey(const ValueKey('music-playlist-search-clear')));
+    await tester.pumpAndSettle();
+    _expectRowOrder(tester, ['a', 'd', 'q1', 'q2', 'y']);
+    expect(find.text('排序：歌手 A–Z'), findsOneWidget);
+    expect(find.text('找到 4 首歌曲 · 排序：歌手 A–Z'), findsNothing);
+    expect(
+      find.byKey(const ValueKey('music-playlist-filter-summary')),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('320dp + 2.0 字号：搜索栏、无结果空态与排序面板不溢出', (tester) async {
+    final f1 = audioFile('n1.mp3');
+    final f2 = audioFile('n2.mp3');
+    final t1 = _track(
+      'n1',
+      filePath: f1.path,
+      title: '很长的中文歌曲标题' * 4,
+      artist: '很长的歌手名' * 3,
+      album: '很长的专辑名' * 3,
+      durationMs: 60000,
+    );
+    final t2 = _track(
+      'n2',
+      filePath: f2.path,
+      title: 'A Very Long English Song Title For Testing',
+      artist: 'A Very Long English Artist Name',
+      durationMs: 120000,
+    );
+    final store = _FakeStore(
+      tracks: [t1, t2],
+      playlists: [
+        _playlist('pl_narrow', '窄屏', const ['n1', 'n2']),
+      ],
+    );
+    await mountPage(
+      tester,
+      store: store,
+      playlistId: 'pl_narrow',
+      size: const Size(320, 640),
+      textScale: 2.0,
+    );
+    expect(
+      find.byKey(const ValueKey('music-playlist-search-field')),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(find.byKey(const ValueKey('music-playlist-sort')));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('music-playlist-sort-sheet')),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+    await tester.tap(
+      find.byKey(const ValueKey('music-playlist-sort-titleInitial')),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    await tester.enterText(
+      find.byKey(const ValueKey('music-playlist-search-field')),
+      '完全不存在的关键词',
+    );
+    await tester.pump();
+    expect(
+      find.byKey(const ValueKey('music-playlist-search-empty')),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('英文 320dp + 2.0 字号：搜索栏、排序面板与无结果空态不溢出', (tester) async {
+    final f1 = audioFile('en1.mp3');
+    final t1 = _track(
+      'en1',
+      filePath: f1.path,
+      title: 'A Very Long English Song Title For Narrow Layout',
+      artist: 'A Very Long English Artist Name',
+      album: 'A Very Long English Album Name',
+      durationMs: 60000,
+    );
+    final store = _FakeStore(
+      tracks: [t1],
+      playlists: [
+        _playlist('pl_en', 'English Playlist', const ['en1']),
+      ],
+    );
+    await mountPage(
+      tester,
+      store: store,
+      playlistId: 'pl_en',
+      size: const Size(320, 640),
+      textScale: 2.0,
+      locale: const Locale('en', 'US'),
+    );
+    final searchField = find.byKey(
+      const ValueKey('music-playlist-search-field'),
+    );
+    expect(searchField, findsOneWidget);
+    expect(find.text('Search songs, artists or albums'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(find.byKey(const ValueKey('music-playlist-sort')));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('music-playlist-sort-sheet')),
+      findsOneWidget,
+    );
+    expect(find.text('Sort by'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    final recentlyAdded = find.byKey(
+      const ValueKey('music-playlist-sort-recentlyAdded'),
+    );
+    await tester.ensureVisible(recentlyAdded);
+    await tester.pumpAndSettle();
+    await tester.tap(recentlyAdded);
+    await tester.pumpAndSettle();
+    expect(find.text('Sort: Recently added (library)'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.enterText(searchField, 'no such song');
+    await tester.pump();
+    expect(find.text('No matching songs'), findsOneWidget);
+    expect(
+      find.text('Try another keyword in Chinese or English'),
+      findsOneWidget,
+    );
+    expect(find.text('Clear search'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('切换歌单时重置搜索与排序', (tester) async {
+    final f1 = audioFile('c1.mp3');
+    final f2 = audioFile('c2.mp3');
+    final t1 = _track('c1', filePath: f1.path, title: '晴天', artist: '周杰伦');
+    final t2 = _track('c2', filePath: f2.path, title: '稻香', artist: '周杰伦');
+    final store = _FakeStore(
+      tracks: [t1, t2],
+      playlists: [
+        _playlist('pl_a', '甲', const ['c1', 'c2']),
+        _playlist('pl_b', '乙', const ['c2', 'c1'], createdAt: 2),
+      ],
+    );
+    final currentId = ValueNotifier<String>('pl_a');
+    addTearDown(currentId.dispose);
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+    await tester.pumpWidget(
+      _app(
+        ValueListenableBuilder<String>(
+          valueListenable: currentId,
+          builder: (context, id, _) => MusicPlaylistPage(
+            key: const ValueKey('playlist-switch'),
+            playlistId: id,
+            store: store,
+            player: _FakePlayer(),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('music-playlist-sort')));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const ValueKey('music-playlist-sort-titleInitial')),
+    );
+    await tester.pumpAndSettle();
+    _expectRowOrder(tester, ['c2', 'c1']); // 稻香(D) before 晴天(Q)
+    await tester.enterText(
+      find.byKey(const ValueKey('music-playlist-search-field')),
+      '晴天',
+    );
+    await tester.pump();
+    expect(_row('c1'), findsOneWidget);
+    expect(_row('c2'), findsNothing);
+
+    currentId.value = 'pl_b';
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<TextField>(
+            find.byKey(const ValueKey('music-playlist-search-field')),
+          )
+          .controller
+          ?.text,
+      isEmpty,
+    );
+    expect(find.byType(ReorderableListView), findsOneWidget);
+    _expectRowOrder(tester, ['c2', 'c1']); // 乙歌单原始顺序
+    expect(
+      find.byKey(const ValueKey('music-playlist-filter-summary')),
+      findsNothing,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('空白/纯标点查询不触发过滤且保持拖拽重排', (tester) async {
+    final f1 = audioFile('w1.mp3');
+    final f2 = audioFile('w2.mp3');
+    final t1 = _track('w1', filePath: f1.path, title: '晴天', addedAt: 1);
+    final t2 = _track('w2', filePath: f2.path, title: '稻香', addedAt: 2);
+    final store = _FakeStore(
+      tracks: [t1, t2],
+      playlists: [
+        _playlist('pl_ws', '空白', const ['w1', 'w2']),
+      ],
+    );
+    await mountPage(tester, store: store, playlistId: 'pl_ws');
+    final field = find.byKey(const ValueKey('music-playlist-search-field'));
+    for (final query in const ['   ', '·', '，。']) {
+      await tester.enterText(field, query);
+      await tester.pump();
+      expect(_row('w1'), findsOneWidget, reason: query);
+      expect(_row('w2'), findsOneWidget, reason: query);
+      expect(find.byType(ReorderableListView), findsOneWidget, reason: query);
+      expect(
+        find.byKey(const ValueKey('music-playlist-filter-summary')),
+        findsNothing,
+        reason: query,
+      );
+      expect(
+        find.byKey(const ValueKey('music-playlist-search-clear')),
+        findsNothing,
+        reason: query,
+      );
+    }
+    await tester.enterText(field, '晴天');
+    await tester.pump();
+    expect(_row('w1'), findsOneWidget);
+    expect(_row('w2'), findsNothing);
+    expect(
+      find.byKey(const ValueKey('music-playlist-search-clear')),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('输入法组词中不立即过滤，上屏后再应用搜索', (tester) async {
+    final f1 = audioFile('ime1.mp3');
+    final f2 = audioFile('ime2.mp3');
+    final t1 = _track('ime1', filePath: f1.path, title: '晴天', addedAt: 1);
+    final t2 = _track('ime2', filePath: f2.path, title: '稻香', addedAt: 2);
+    final store = _FakeStore(
+      tracks: [t1, t2],
+      playlists: [
+        _playlist('pl_ime', '输入法', const ['ime1', 'ime2']),
+      ],
+    );
+    await mountPage(tester, store: store, playlistId: 'pl_ime');
+    final field = find.byKey(const ValueKey('music-playlist-search-field'));
+    await tester.tap(field);
+    await tester.pump();
+    tester.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: 'qing',
+        selection: TextSelection.collapsed(offset: 4),
+        composing: TextRange(start: 0, end: 4),
+      ),
+    );
+    await tester.pump();
+    // 组词中：保持完整列表，不闪烁无结果/计数。
+    expect(_row('ime1'), findsOneWidget);
+    expect(_row('ime2'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('music-playlist-filter-summary')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey('music-playlist-search-empty')),
+      findsNothing,
+    );
+
+    tester.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: '晴天',
+        selection: TextSelection.collapsed(offset: 2),
+        composing: TextRange.empty,
+      ),
+    );
+    await tester.pump();
+    expect(_row('ime1'), findsOneWidget);
+    expect(_row('ime2'), findsNothing);
+    expect(find.text('找到 1 首歌曲'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('排序面板：输入法键盘弹出时收起焦点并抬升面板', (tester) async {
+    final f1 = audioFile('kb1.mp3');
+    final t1 = _track('kb1', filePath: f1.path, title: '晴天', addedAt: 1);
+    final store = _FakeStore(
+      tracks: [t1],
+      playlists: [
+        _playlist('pl_kb', '键盘', const ['kb1']),
+      ],
+    );
+    await mountPage(
+      tester,
+      store: store,
+      playlistId: 'pl_kb',
+      viewInsetsBottom: 260,
+    );
+    final field = find.byKey(const ValueKey('music-playlist-search-field'));
+    await tester.tap(field);
+    await tester.pump(const Duration(milliseconds: 600));
+    final editable = tester.widget<EditableText>(
+      find.descendant(of: field, matching: find.byType(EditableText)),
+    );
+    expect(editable.focusNode.hasFocus, isTrue);
+
+    await tester.tap(find.byKey(const ValueKey('music-playlist-sort')));
+    await tester.pumpAndSettle();
+    expect(editable.focusNode.hasFocus, isFalse);
+    final sheet = find.byKey(const ValueKey('music-playlist-sort-sheet'));
+    expect(sheet, findsOneWidget);
+    expect(tester.getRect(sheet).bottom, lessThanOrEqualTo(844 - 260 + 0.5));
+    expect(find.text('排序方式'), findsOneWidget);
+    await tester.tap(
+      find.byKey(const ValueKey('music-playlist-sort-titleInitial')),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('music-playlist-sort-sheet')),
+      findsNothing,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('无结果空态预留底部系统安全区', (tester) async {
+    final f1 = audioFile('bi1.mp3');
+    final t1 = _track('bi1', filePath: f1.path, title: '晴天', addedAt: 1);
+    final store = _FakeStore(
+      tracks: [t1],
+      playlists: [
+        _playlist('pl_bi', '安全区', const ['bi1']),
+      ],
+    );
+    await mountPage(tester, store: store, playlistId: 'pl_bi', bottomInset: 48);
+    await tester.enterText(
+      find.byKey(const ValueKey('music-playlist-search-field')),
+      '不存在',
+    );
+    await tester.pump();
+    final clear = find.byKey(
+      const ValueKey('music-playlist-search-empty-clear'),
+    );
+    expect(clear, findsOneWidget);
+    expect(tester.getRect(clear).bottom, lessThanOrEqualTo(844 - 48));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('搜索栏与排序选项提供语义标签和选中状态', (tester) async {
+    final handle = tester.ensureSemantics();
+    try {
+      final f1 = audioFile('sm1.mp3');
+      final t1 = _track('sm1', filePath: f1.path, title: '晴天', addedAt: 1);
+      final store = _FakeStore(
+        tracks: [t1],
+        playlists: [
+          _playlist('pl_sm', '语义', const ['sm1']),
+        ],
+      );
+      await mountPage(tester, store: store, playlistId: 'pl_sm');
+      final field = find.byKey(const ValueKey('music-playlist-search-field'));
+      final fieldNode = tester.getSemantics(field);
+      expect(fieldNode.label, contains('搜索歌曲、歌手或专辑'));
+
+      await tester.tap(find.byKey(const ValueKey('music-playlist-sort')));
+      await tester.pumpAndSettle();
+      final titleNode = tester.getSemantics(
+        find.byKey(const ValueKey('music-playlist-sort-title')),
+      );
+      expect(titleNode.flagsCollection.isHeader, isTrue);
+      final playlistOrderNode = tester.getSemantics(
+        find.byKey(const ValueKey('music-playlist-sort-playlistOrder')),
+      );
+      expect(playlistOrderNode.label, contains('歌单顺序'));
+      expect(playlistOrderNode.flagsCollection.isSelected, Tristate.isTrue);
+      final artistNode = tester.getSemantics(
+        find.byKey(const ValueKey('music-playlist-sort-artist')),
+      );
+      expect(artistNode.label, contains('歌手 A–Z'));
+      expect(artistNode.flagsCollection.isSelected, Tristate.isFalse);
+      expect(tester.takeException(), isNull);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  testWidgets('搜索过滤后排除缺失文件并用可见队列播放', (tester) async {
+    final f1 = audioFile('mv1.mp3');
+    final f2 = audioFile('mv2.mp3');
+    final t1 = _track('mv1', filePath: f1.path, title: '测试晴天', addedAt: 1);
+    final missing = _track(
+      'mv2',
+      filePath: missingPath('mv2-missing.mp3'),
+      title: '测试不可用',
+      addedAt: 2,
+    );
+    final t3 = _track('mv3', filePath: f2.path, title: '测试稻香', addedAt: 3);
+    final store = _FakeStore(
+      tracks: [t1, missing, t3],
+      playlists: [
+        _playlist('pl_mv', '缺失过滤', const ['mv1', 'mv2', 'mv3']),
+      ],
+    );
+    final player = await mountPage(tester, store: store, playlistId: 'pl_mv');
+    final field = find.byKey(const ValueKey('music-playlist-search-field'));
+    await tester.enterText(field, '测试');
+    await tester.pump();
+    expect(_row('mv1'), findsOneWidget);
+    expect(_row('mv2'), findsOneWidget);
+    expect(_row('mv3'), findsOneWidget);
+    expect(
+      find.descendant(of: _row('mv2'), matching: find.text(_unavailableText)),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.byKey(const ValueKey('music-playlist-play-all')));
+    await tester.pump();
+    expect(player.playCalls.last.queue.map((t) => t.id).toList(), [
+      'mv1',
+      'mv3',
+    ]);
+    expect(player.playCalls.last.index, 0);
+
+    await tester.tap(_row('mv3'));
+    await tester.pump();
+    expect(player.playCalls.last.queue.map((t) => t.id).toList(), [
+      'mv1',
+      'mv3',
+    ]);
+    expect(player.playCalls.last.index, 1);
+    await tester.tap(_row('mv2'));
+    await tester.pump();
+    expect(player.playCalls, hasLength(2));
+
+    await tester.enterText(field, '不可用');
+    await tester.pump();
+    expect(_row('mv2'), findsOneWidget);
+    expect(_row('mv1'), findsNothing);
+    expect(find.byKey(const ValueKey('music-playlist-play-all')), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('store 变更刷新歌单时保留搜索与排序', (tester) async {
+    final f1 = audioFile('st1.mp3');
+    final f2 = audioFile('st2.mp3');
+    final t1 = _track(
+      'st1',
+      filePath: f1.path,
+      title: '晴天',
+      artist: '周杰伦',
+      addedAt: 1,
+    );
+    final t2 = _track(
+      'st2',
+      filePath: f2.path,
+      title: '稻香',
+      artist: '周杰伦',
+      addedAt: 2,
+    );
+    final store = _FakeStore(
+      tracks: [t1, t2],
+      playlists: [
+        _playlist('pl_st', '旧名', const ['st1', 'st2']),
+      ],
+    );
+    await mountPage(tester, store: store, playlistId: 'pl_st');
+    final field = find.byKey(const ValueKey('music-playlist-search-field'));
+    await tester.enterText(field, '周杰伦');
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('music-playlist-sort')));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const ValueKey('music-playlist-sort-titleInitial')),
+    );
+    await tester.pumpAndSettle();
+    _expectRowOrder(tester, ['st2', 'st1']);
+
+    await store.renamePlaylist('pl_st', '新名');
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: find.byType(AppBar), matching: find.text('新名')),
+      findsOneWidget,
+    );
+    expect(tester.widget<TextField>(field).controller?.text, '周杰伦');
+    expect(find.text('找到 2 首歌曲 · 排序：首字母 A–Z'), findsOneWidget);
+    _expectRowOrder(tester, ['st2', 'st1']);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('排序面板打开期间切换歌单会丢弃旧选择', (tester) async {
+    final f1 = audioFile('sw1.mp3');
+    final f2 = audioFile('sw2.mp3');
+    final t1 = _track('sw1', filePath: f1.path, title: '晴天', addedAt: 1);
+    final t2 = _track('sw2', filePath: f2.path, title: '稻香', addedAt: 2);
+    final store = _FakeStore(
+      tracks: [t1, t2],
+      playlists: [
+        _playlist('pl_sw1', '甲', const ['sw1', 'sw2']),
+        _playlist('pl_sw2', '乙', const ['sw2', 'sw1'], createdAt: 2),
+      ],
+    );
+    final currentId = ValueNotifier<String>('pl_sw1');
+    addTearDown(currentId.dispose);
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+    await tester.pumpWidget(
+      _app(
+        ValueListenableBuilder<String>(
+          valueListenable: currentId,
+          builder: (context, id, _) => MusicPlaylistPage(
+            key: const ValueKey('playlist-sheet-switch'),
+            playlistId: id,
+            store: store,
+            player: _FakePlayer(),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('music-playlist-sort')));
+    await tester.pumpAndSettle();
+    currentId.value = 'pl_sw2';
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('music-playlist-sort-sheet')),
+      findsOneWidget,
+    );
+    await tester.tap(
+      find.byKey(const ValueKey('music-playlist-sort-titleInitial')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(ReorderableListView), findsOneWidget);
+    _expectRowOrder(tester, ['sw2', 'sw1']);
+    expect(
+      find.byKey(const ValueKey('music-playlist-filter-summary')),
+      findsNothing,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('短屏 320x360 + 3.0 字号：搜索、滚动排序面板与无结果均不溢出', (tester) async {
+    final f1 = audioFile('tiny1.mp3');
+    final t1 = _track(
+      'tiny1',
+      filePath: f1.path,
+      title: '很长的歌曲标题' * 4,
+      artist: '歌手' * 4,
+      durationMs: 60000,
+    );
+    final store = _FakeStore(
+      tracks: [t1],
+      playlists: [
+        _playlist('pl_tiny', '短屏', const ['tiny1']),
+      ],
+    );
+    await mountPage(
+      tester,
+      store: store,
+      playlistId: 'pl_tiny',
+      size: const Size(320, 360),
+      textScale: 3.0,
+    );
+    expect(
+      find.byKey(const ValueKey('music-playlist-search-field')),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(find.byKey(const ValueKey('music-playlist-sort')));
+    await tester.pumpAndSettle();
+    final sheet = find.byKey(const ValueKey('music-playlist-sort-sheet'));
+    expect(sheet, findsOneWidget);
+    final recentlyAdded = find.byKey(
+      const ValueKey('music-playlist-sort-recentlyAdded'),
+    );
+    await tester.ensureVisible(recentlyAdded);
+    await tester.pumpAndSettle();
+    await tester.tap(recentlyAdded);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    await tester.enterText(
+      find.byKey(const ValueKey('music-playlist-search-field')),
+      '不存在',
+    );
+    await tester.pump();
+    expect(
+      find.byKey(const ValueKey('music-playlist-search-empty')),
+      findsOneWidget,
+    );
     expect(tester.takeException(), isNull);
   });
 }

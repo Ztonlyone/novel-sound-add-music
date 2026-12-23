@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import '../l10n/app_localizations.dart';
 import '../services/music_library_store.dart';
 import '../services/music_player.dart';
+import '../services/music_search_sort.dart';
 import '../widgets/home/home_design.dart';
 
 /// 歌单 / 收藏详情：展示歌单内曲目，支持播放、排序、移除、添加与歌单管理。
@@ -42,14 +43,27 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage> {
   int _generation = 0;
   String? _lastCurrentId;
   bool _lastPlaying = false;
+  late final TextEditingController _searchController;
+  String _query = '';
+  MusicSortMode _sortMode = MusicSortMode.playlistOrder;
+  List<MusicTrack>? _visibleCache;
 
   bool get _isFavorites =>
       widget.playlistId == MusicLibraryStore.favoritesPlaylistId;
 
-  List<MusicTrack> get _visibleTracks => _tracks;
+  /// 搜索是否有效（按规范化后的查询判断，纯空白/标点视为无搜索）。
+  bool get _hasActiveSearch => normalizeMusicSearchText(_query).isNotEmpty;
+
+  List<MusicTrack> get _visibleTracks =>
+      _visibleCache ??= List<MusicTrack>.unmodifiable(
+        sortMusicTracks(filterMusicTracks(_tracks, _query), _sortMode),
+      );
+
+  bool get _canReorder =>
+      _sortMode == MusicSortMode.playlistOrder && !_hasActiveSearch;
 
   List<MusicTrack> get _playableTracks => [
-    for (final track in _tracks)
+    for (final track in _visibleTracks)
       if (!_missingIds.contains(track.id)) track,
   ];
 
@@ -58,6 +72,7 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage> {
     super.initState();
     _store = widget.store ?? MusicLibraryStore.instance;
     _player = widget.player ?? MusicPlayer.instance;
+    _searchController = TextEditingController();
     _resetPlayerTracking();
     _store.changes.addListener(_onStoreChanged);
     _player.addListener(_onPlayerChanged);
@@ -89,6 +104,10 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage> {
       _playlist = null;
       _tracks = const <MusicTrack>[];
       _missingIds = const <String>{};
+      _query = '';
+      _sortMode = MusicSortMode.playlistOrder;
+      _visibleCache = null;
+      _searchController.clear();
     }
     unawaited(_reload());
   }
@@ -97,6 +116,7 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage> {
   void dispose() {
     _store.changes.removeListener(_onStoreChanged);
     _player.removeListener(_onPlayerChanged);
+    _searchController.dispose();
     super.dispose();
   }
 
@@ -158,6 +178,7 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage> {
       _playlist = failed ? null : playlist;
       _tracks = failed ? const <MusicTrack>[] : visible;
       _missingIds = failed ? const <String>{} : missing;
+      _visibleCache = null;
     });
   }
 
@@ -186,6 +207,52 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage> {
     }
   }
 
+  void _clearSearch() {
+    if (_query.isEmpty && _searchController.text.isEmpty) return;
+    _searchController.clear();
+    setState(() {
+      _query = '';
+      _visibleCache = null;
+    });
+  }
+
+  void _onSearchChanged(String value) {
+    final composing = _searchController.value.composing;
+    // 中文输入法组词中不立即过滤，待上屏/取消组词后的 onChanged 再更新。
+    if (composing.isValid && !composing.isCollapsed) return;
+    if (value == _query) return;
+    setState(() {
+      _query = value;
+      _visibleCache = null;
+    });
+  }
+
+  Future<void> _openSortSheet() async {
+    final l10n = AppLocalizations.of(context);
+    final palette = HomePalette.of(context);
+    final playlistId = widget.playlistId;
+    // 收起键盘，避免排序面板被输入法遮住。
+    FocusScope.of(context).unfocus();
+    final selected = await showModalBottomSheet<MusicSortMode>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: false,
+      backgroundColor: Colors.transparent,
+      elevation: 0,
+      barrierLabel: l10n.musicPlaylistSortTitle,
+      routeSettings: const RouteSettings(name: 'music-playlist-sort-sheet'),
+      builder: (_) =>
+          _PlaylistSortSheet(selected: _sortMode, palette: palette, l10n: l10n),
+    );
+    if (selected == null || !mounted || widget.playlistId != playlistId) return;
+    if (selected == _sortMode) return;
+    setState(() {
+      _sortMode = selected;
+      _visibleCache = null;
+    });
+  }
+
   Future<void> _removeTrack(String trackId) async {
     final playlist = _playlist;
     if (playlist == null) return;
@@ -200,7 +267,7 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage> {
 
   Future<void> _onReorder(int oldVisible, int newVisible) async {
     final playlist = _playlist;
-    if (playlist == null) return;
+    if (playlist == null || !_canReorder) return;
     final l10n = AppLocalizations.of(context);
     final visibleIds = [for (final track in _visibleTracks) track.id];
     var fullOld = oldVisible;
@@ -440,8 +507,7 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage> {
         ),
       );
     }
-    final visible = _visibleTracks;
-    if (visible.isEmpty) {
+    if (_tracks.isEmpty) {
       return SafeArea(
         top: false,
         child: Center(
@@ -473,40 +539,215 @@ class _MusicPlaylistPageState extends State<MusicPlaylistPage> {
         ),
       );
     }
-    final currentId = _player.current?.id;
+    final visible = _visibleTracks;
+    final summary = _filterSummary(l10n, visible.length);
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 720),
-        child: ReorderableListView.builder(
-          buildDefaultDragHandles: false,
-          padding: EdgeInsets.fromLTRB(0, 4, 0, 24 + bottomInset),
-          itemCount: visible.length,
-          // 契约冻结要求沿用 onReorder 语义（store.reorderPlaylist 按
-          // ReorderableListView.onReorder 的未调整 newIndex 处理）。
-          // ignore: deprecated_member_use
-          onReorder: _onReorder,
-          itemBuilder: (context, index) {
-            final track = visible[index];
-            final missing = _missingIds.contains(track.id);
-            final active = !missing && track.id == currentId;
-            return KeyedSubtree(
-              key: ValueKey('music-playlist-track-${track.id}'),
-              child: _PlaylistTrackTile(
-                track: track,
-                index: index,
-                last: index == visible.length - 1,
-                missing: missing,
-                active: active,
-                playing: _player.playing,
-                palette: palette,
-                l10n: l10n,
-                onTap: missing ? null : () => _playTrack(track.id),
-                onRemove: () => _removeTrack(track.id),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _buildSearchSortBar(palette, l10n),
+            if (summary != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+                child: Text(
+                  summary,
+                  key: const ValueKey('music-playlist-filter-summary'),
+                  style: TextStyle(fontSize: 12, color: palette.muted),
+                ),
               ),
-            );
-          },
+            Expanded(
+              child: visible.isEmpty
+                  ? _buildNoSearchResults(palette, l10n, bottomInset)
+                  : _buildTrackList(visible, palette, l10n, bottomInset),
+            ),
+          ],
         ),
       ),
+    );
+  }
+
+  String? _filterSummary(AppLocalizations l10n, int count) {
+    final parts = <String>[];
+    if (_hasActiveSearch) {
+      parts.add(l10n.musicPlaylistSearchCount(count));
+    }
+    if (_sortMode != MusicSortMode.playlistOrder) {
+      parts.add(l10n.musicPlaylistSortCurrent(_sortModeLabel(l10n, _sortMode)));
+    }
+    return parts.isEmpty ? null : parts.join(' · ');
+  }
+
+  Widget _buildSearchSortBar(HomePalette palette, AppLocalizations l10n) {
+    final border = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(12),
+      borderSide: BorderSide(color: palette.line, width: 0.8),
+    );
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 6, 8, 4),
+      child: Row(
+        children: [
+          Expanded(
+            child: Semantics(
+              label: l10n.musicPlaylistSearchHint,
+              child: TextField(
+                key: const ValueKey('music-playlist-search-field'),
+                controller: _searchController,
+                textInputAction: TextInputAction.search,
+                onChanged: _onSearchChanged,
+                style: TextStyle(fontSize: 14, color: palette.ink),
+                decoration: InputDecoration(
+                  isDense: true,
+                  hintText: l10n.musicPlaylistSearchHint,
+                  hintStyle: TextStyle(fontSize: 13.5, color: palette.muted),
+                  prefixIcon: Icon(
+                    LucideIcons.search,
+                    size: 18,
+                    color: palette.muted,
+                  ),
+                  prefixIconConstraints: const BoxConstraints(
+                    minWidth: 38,
+                    minHeight: 38,
+                  ),
+                  suffixIcon: !_hasActiveSearch
+                      ? null
+                      : IconButton(
+                          key: const ValueKey('music-playlist-search-clear'),
+                          tooltip: l10n.musicPlaylistSearchClear,
+                          onPressed: _clearSearch,
+                          icon: Icon(
+                            LucideIcons.x,
+                            size: 18,
+                            color: palette.muted,
+                          ),
+                        ),
+                  filled: true,
+                  fillColor: palette.surface,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 4,
+                    vertical: 10,
+                  ),
+                  border: border,
+                  enabledBorder: border,
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide(
+                      color: palette.accentFill,
+                      width: 1.2,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 4),
+          IconButton(
+            key: const ValueKey('music-playlist-sort'),
+            tooltip: l10n.musicPlaylistSortCurrent(
+              _sortModeLabel(l10n, _sortMode),
+            ),
+            onPressed: _openSortSheet,
+            icon: Icon(
+              LucideIcons.arrow_up_down,
+              size: 20,
+              color: _sortMode == MusicSortMode.playlistOrder
+                  ? palette.muted
+                  : palette.accentFill,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildNoSearchResults(
+    HomePalette palette,
+    AppLocalizations l10n,
+    double bottomInset,
+  ) {
+    return Center(
+      child: SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(32, 24, 32, 24 + bottomInset),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(LucideIcons.search, size: 40, color: palette.muted),
+            const SizedBox(height: 14),
+            Text(
+              l10n.musicPlaylistSearchEmpty,
+              key: const ValueKey('music-playlist-search-empty'),
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 14, height: 1.5, color: palette.muted),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              l10n.musicPlaylistSearchEmptyHint,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 12.5,
+                height: 1.4,
+                color: palette.muted,
+              ),
+            ),
+            const SizedBox(height: 14),
+            OutlinedButton(
+              key: const ValueKey('music-playlist-search-empty-clear'),
+              onPressed: _clearSearch,
+              child: Text(l10n.musicPlaylistSearchClear),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTrackList(
+    List<MusicTrack> visible,
+    HomePalette palette,
+    AppLocalizations l10n,
+    double bottomInset,
+  ) {
+    final currentId = _player.current?.id;
+    final padding = EdgeInsets.fromLTRB(0, 4, 0, 24 + bottomInset);
+    Widget buildItem(BuildContext context, int index) {
+      final track = visible[index];
+      final missing = _missingIds.contains(track.id);
+      final active = !missing && track.id == currentId;
+      return KeyedSubtree(
+        key: ValueKey('music-playlist-track-${track.id}'),
+        child: _PlaylistTrackTile(
+          track: track,
+          index: index,
+          last: index == visible.length - 1,
+          missing: missing,
+          active: active,
+          playing: _player.playing,
+          palette: palette,
+          l10n: l10n,
+          canReorder: _canReorder,
+          onTap: missing ? null : () => _playTrack(track.id),
+          onRemove: () => _removeTrack(track.id),
+        ),
+      );
+    }
+
+    if (_canReorder) {
+      return ReorderableListView.builder(
+        buildDefaultDragHandles: false,
+        padding: padding,
+        itemCount: visible.length,
+        // 契约冻结要求沿用 onReorder 语义（store.reorderPlaylist 按
+        // ReorderableListView.onReorder 的未调整 newIndex 处理）。
+        // ignore: deprecated_member_use
+        onReorder: _onReorder,
+        itemBuilder: buildItem,
+      );
+    }
+    return ListView.builder(
+      padding: padding,
+      itemCount: visible.length,
+      itemBuilder: buildItem,
     );
   }
 }
@@ -521,6 +762,7 @@ class _PlaylistTrackTile extends StatelessWidget {
     required this.playing,
     required this.palette,
     required this.l10n,
+    required this.canReorder,
     required this.onTap,
     required this.onRemove,
   });
@@ -533,6 +775,7 @@ class _PlaylistTrackTile extends StatelessWidget {
   final bool playing;
   final HomePalette palette;
   final AppLocalizations l10n;
+  final bool canReorder;
   final VoidCallback? onTap;
   final VoidCallback onRemove;
 
@@ -608,11 +851,19 @@ class _PlaylistTrackTile extends StatelessWidget {
                       ),
                     ),
                     if (track.durationMs > 0)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        child: Text(
-                          _formatMs(track.durationMs),
-                          style: TextStyle(fontSize: 12, color: palette.muted),
+                      MediaQuery.withClampedTextScaling(
+                        maxScaleFactor: 1.5,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          child: Text(
+                            _formatMs(track.durationMs),
+                            maxLines: 1,
+                            softWrap: false,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: palette.muted,
+                            ),
+                          ),
                         ),
                       ),
                     IconButton(
@@ -621,20 +872,23 @@ class _PlaylistTrackTile extends StatelessWidget {
                       onPressed: onRemove,
                       icon: Icon(LucideIcons.x, size: 18, color: actionColor),
                     ),
-                    ReorderableDragStartListener(
-                      index: index,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 10,
+                    if (canReorder)
+                      ReorderableDragStartListener(
+                        index: index,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 10,
+                          ),
+                          child: Icon(
+                            LucideIcons.grip_vertical,
+                            size: 20,
+                            color: actionColor,
+                          ),
                         ),
-                        child: Icon(
-                          LucideIcons.grip_vertical,
-                          size: 20,
-                          color: actionColor,
-                        ),
-                      ),
-                    ),
+                      )
+                    else
+                      const SizedBox(width: 8),
                   ],
                 ),
               ),
@@ -928,6 +1182,171 @@ class _AddTracksSheetState extends State<_AddTracksSheet> {
         },
       ),
     );
+  }
+}
+
+class _PlaylistSortSheet extends StatelessWidget {
+  const _PlaylistSortSheet({
+    required this.selected,
+    required this.palette,
+    required this.l10n,
+  });
+
+  final MusicSortMode selected;
+  final HomePalette palette;
+  final AppLocalizations l10n;
+
+  @override
+  Widget build(BuildContext context) {
+    final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
+    return Padding(
+      padding: EdgeInsets.only(bottom: keyboardInset),
+      child: Align(
+        alignment: Alignment.bottomCenter,
+        heightFactor: 1.0,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final maxHeight = constraints.hasBoundedHeight
+                ? math.min(constraints.maxHeight * 0.85, 720.0)
+                : 720.0;
+            return ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: 640, maxHeight: maxHeight),
+              child: Material(
+                key: const ValueKey('music-playlist-sort-sheet'),
+                color: palette.surface,
+                borderRadius: const BorderRadius.vertical(
+                  top: Radius.circular(20),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: SafeArea(
+                  top: false,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(top: 10, bottom: 2),
+                        child: Center(
+                          child: Container(
+                            width: 36,
+                            height: 4,
+                            decoration: BoxDecoration(
+                              color: palette.muted.withValues(alpha: 0.35),
+                              borderRadius: BorderRadius.circular(2),
+                            ),
+                          ),
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 10, 20, 10),
+                        child: Semantics(
+                          header: true,
+                          child: Text(
+                            l10n.musicPlaylistSortTitle,
+                            key: const ValueKey('music-playlist-sort-title'),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w600,
+                              color: palette.ink,
+                            ),
+                          ),
+                        ),
+                      ),
+                      Divider(height: 0.8, thickness: 0.8, color: palette.line),
+                      Flexible(
+                        child: SingleChildScrollView(
+                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              for (final mode in MusicSortMode.values)
+                                ListTile(
+                                  key: ValueKey(
+                                    'music-playlist-sort-${mode.name}',
+                                  ),
+                                  dense: true,
+                                  selected: mode == selected,
+                                  leading: Icon(
+                                    _sortModeIcon(mode),
+                                    size: 20,
+                                    color: mode == selected
+                                        ? palette.accentFill
+                                        : palette.muted,
+                                  ),
+                                  title: Text(
+                                    _sortModeLabel(l10n, mode),
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 14.5,
+                                      fontWeight: mode == selected
+                                          ? FontWeight.w600
+                                          : FontWeight.w400,
+                                      color: palette.ink,
+                                    ),
+                                  ),
+                                  trailing: mode == selected
+                                      ? Icon(
+                                          Icons.check,
+                                          size: 20,
+                                          color: palette.accentFill,
+                                        )
+                                      : null,
+                                  onTap: () => Navigator.of(context).pop(mode),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+String _sortModeLabel(AppLocalizations l10n, MusicSortMode mode) {
+  switch (mode) {
+    case MusicSortMode.playlistOrder:
+      return l10n.musicPlaylistSortPlaylistOrder;
+    case MusicSortMode.titleInitial:
+      return l10n.musicPlaylistSortTitleInitial;
+    case MusicSortMode.artist:
+      return l10n.musicPlaylistSortArtist;
+    case MusicSortMode.album:
+      return l10n.musicPlaylistSortAlbum;
+    case MusicSortMode.durationShort:
+      return l10n.musicPlaylistSortDurationShort;
+    case MusicSortMode.durationLong:
+      return l10n.musicPlaylistSortDurationLong;
+    case MusicSortMode.recentlyAdded:
+      return l10n.musicPlaylistSortRecentlyAdded;
+  }
+}
+
+IconData _sortModeIcon(MusicSortMode mode) {
+  switch (mode) {
+    case MusicSortMode.playlistOrder:
+      return LucideIcons.list_music;
+    case MusicSortMode.titleInitial:
+      return LucideIcons.arrow_down_a_z;
+    case MusicSortMode.artist:
+      return LucideIcons.mic_vocal;
+    case MusicSortMode.album:
+      return LucideIcons.disc;
+    case MusicSortMode.durationShort:
+      return LucideIcons.arrow_down_narrow_wide;
+    case MusicSortMode.durationLong:
+      return LucideIcons.arrow_up_narrow_wide;
+    case MusicSortMode.recentlyAdded:
+      return LucideIcons.calendar_plus;
   }
 }
 

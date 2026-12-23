@@ -5,6 +5,58 @@
 
 ---
 
+## 2026-12-23（晚上·再续）歌单内歌曲搜索（中英双语）+ 歌曲排序（计划 §19，用户确认）
+
+### 结论 / 决策
+
+- 用户要求「添加歌单内歌曲搜索的功能，支持中英双语搜索，增加歌曲排序功能，支持按照首字母排序，按照歌手排序等等常用排序」。范围落地为 **歌单详情页（我的收藏与全部用户歌单）**：搜索框 + 排序面板；搜索/排序为页面会话视图，不改写歌单 `trackIds` 顺序、不持久化，切换歌单/离开重进重置，store 刷新保留。
+- **搜索规范化/匹配**：新 `lib/services/music_search_sort.dart`：`normalizeMusicSearchText` 全角 ASCII→半角、全角空格/NBSP→空格、中英文标点/下划线/连字符等→空格、小写、合并空白去首尾；`matchesMusicTrackSearch/filterMusicTracks` 按空白/标点分词、多关键词 AND、子串匹配 `title/artist/album/sourceName`（移除 `subtitle` 防 `·` 跨字段误命中），空/纯空白/纯标点查询等价无搜索；返回副本不改输入；中文、英文大小写/全角与混合均可搜。
+- **排序模型/规则**：`MusicSortMode{playlistOrder,titleInitial,artist,album,durationShort,durationLong,recentlyAdded}` 共 7 项；`musicSortInitial` 跳过前置空白/标点/数字取首个字母/汉字：英文 A–Z（大小写/全角归一），中文仅 GB2312 一级汉字（GBK 首字节 B0–D7、尾字节 A1–FE）按拼音首字母区间 A/B/…/Z 映射；数字/符号/繁体/生僻/扩展/不可编码字符归 `#`；`_gbkBytes` 识别编码替换字节 `0xA7F6` 视为不可编码并缓存，`_collationUnits` 对不可编码汉字使用 `0x110000+rune` 回退，保证 `㐀/㐁` 等有确定且互异单元；同首字母按 ASCII 小写码位、GB2312/GBK 字节、回退码位比较，`#` 后空串最后；歌手/专辑空值最后；时长升/降序 `durationMs<=0`（0/负）未知统一最后；最近添加（曲库）按 `addedAt` 降序；并列按曲名/原始索引稳定排序；返回新列表。
+- **搜索/排序 UI**：
+  - `MusicPlaylistPage` 非空歌单顶部搜索栏 `music-playlist-search-field`（`Semantics(label: 搜索提示)`、hint「搜索歌曲、歌手或专辑」、前缀搜索图标、有效查询显示 `music-playlist-search-clear`）；中文 IME 组词中（`composing` 有效未收起）暂缓过滤避免无结果闪烁；摘要 `music-playlist-filter-summary` 显示「找到 {count} 首歌曲」/「排序：{mode}」，同时出现以 ` · ` 连接；无结果可滚动空态 `music-playlist-search-empty`+提示+清空按钮 `music-playlist-search-empty-clear`，底部预留 `bottomInset`；空歌单保持原空态不显示工具栏。
+  - 排序入口 `music-playlist-sort`（tooltip「排序：{当前}」，非默认强调色）；打开前 `FocusScope.unfocus()` 收起键盘；`showModalBottomSheet` 带 `barrierLabel`/路由名 `music-playlist-sort-sheet`；`_PlaylistSortSheet` 按 `MediaQuery.viewInsets.bottom` 底部抬升、最大高度 85%/720 可滚动、标题 `Semantics(header:true)`、7 项 ListTile `music-playlist-sort-<mode>` 带图标/`selected` 语义/勾选/强调色；打开期间切换歌单捕获 `playlistId` 不一致即丢弃旧选择。
+  - 重排/队列协作：仅 `_canReorder`（歌单顺序且无有效搜索）保留 `ReorderableListView.builder`、拖拽柄与 ghost id 映射；搜索/排序生效改普通 `ListView.builder`、隐藏拖拽柄、`_onReorder` 守卫；`_visibleTracks` 结果缓存（tracks/query/sort/reload/切歌单失效）；`_playableTracks` 基于可见列表排除缺失文件；点歌曲/播放全部从当前可见可播放队列索引播放；无有效可播放项隐藏播放全部；时长文字 clamp 1.5 修复 320×360/3.0 字号行溢出。
+- **l10n**：+14 三语 key（`musicPlaylistSearchHint/Clear/Empty/EmptyHint/Count`、`musicPlaylistSortTitle/Current/PlaylistOrder/TitleInitial/Artist/Album/DurationShort/DurationLong/RecentlyAdded`），各 **242 message keys**；英文 `Title initial A–Z`/`Recently added (library)`；简中「最近添加（曲库）」/繁中「最近加入（曲庫）」「清空搜尋」。
+- **审查修复（2 个独立只读代理：核心 + UI）**：
+  1. GBK 扩展区（尾字节 40–A0）汉字误落 GB2312 一级区间导致假首字母 → 仅接受 B0–D7/A1–FE 字节；繁体/生僻/扩展归 `#`；测试。
+  2. 编码器替换字节 0xA7F6 被当有效编码致不可编码汉字排序坍缩 → `_gbkBytes` 返回 null + `0x110000+rune` fallback；测试 `㐀/㐁/說` 等。
+  3. 标点不分词与 subtitle `·` 误命中 → 标点转空格、移除 subtitle、支持中文逗号/间隔号/连字符/冒号；纯标点=空查询。
+  4. 空白查询 UI 判定不一致 → `_hasActiveSearch`（normalize 后非空）统一摘要/清空图标/拖拽守卫。
+  5. 排序面板期间切歌单误应用旧选择 → 捕获 `playlistId` 判断。
+  6. 键盘遮挡排序面板 → 打开前 unfocus + viewInsets 抬升并限高。
+  7. 无结果空态忽略底部安全区 → padding `24 + bottomInset`。
+  8. 语义缺口 → 搜索框 label、排序面板 header/selected/barrierLabel/路由名。
+  9. IME 组词即过滤闪烁 → composing 有效未收起时跳过，上屏后生效。
+  10. 性能/3.0 溢出 → 可见列表与 GBK 缓存；时长文字 clamp 1.5。
+  11. 文案与测试缺陷 → `Title initial A–Z`/`Recently added (library)`、删空断言、补 320×360/3.0、键盘、安全区、语义、IME、空白查询、缺失过滤队列、store 刷新保留、切歌单丢选择等测试。
+
+### 完成
+
+1. 服务：新 `lib/services/music_search_sort.dart`（规范化、双语匹配/过滤、GB2312/GBK 首字母与排序、7 模式稳定排序、缓存）。
+2. UI：`lib/pages/music_playlist_page.dart`（搜索栏/摘要/无结果空态/排序面板/语义/IME/键盘 inset/缓存/重排与队列协作）。
+3. l10n：三份 ARB + `lib/l10n/app_localizations.dart`（+14 key，共 242）。
+4. 测试：新 `test/music_search_sort_test.dart`（15）；`test/music_playlist_page_test.dart` 23→38；CI 30→31；合计 **31 文件 1122 项全过**。
+5. 文档：`../后续功能详细计划-2026-12-22.md` §19 与状态表/交付；新 `../交接文档-2026-12-23-歌单搜索与排序.md`；`../新增功能记录.md`；`D:/flutter-install/verify/RUNBOOK.md` §25；契约 `D:/flutter-install/verify/playlist-search-sort-contract.md`。
+
+### 验证结果
+
+- `flutter analyze --no-pub`：**No issues found**；改动 Dart format 0 changed；`git diff --check` 干净；全量 **31 文件 1122 项全过**（`music_search_sort_test` 15、`music_playlist_page_test` 38）。
+- APK（`D:/flutter-install/apk/`）：
+  - 普通包 `novel-sound-music-debug-arm64-1.0.207-playlistsearch-20261223.apk`（109,589,162 B，sha1 `eb0879e0a77bf2b6e440a17756afe84670872f28`，`com.fqapp.fqapp` / 什锦铺）。
+  - 共存包 `novel-sound-music-coexist-debug-arm64-1.0.207-playlistsearch-20261223.apk`（109,589,162 B，sha1 `a41cff43293a410b86c20a48dbe1bfa513c4e3ca`，`com.fqapp.fqapp.mod` / 什锦铺·改，`FQAPP_COEXIST=true`）。
+- 模拟器 `music_verify2`：
+  - 首轮（`ly_ps_01..11_*`）：收藏 7 首进入歌单页；搜索 `LARGE`→`large 60m` 1 首（摘要「找到 1 首歌曲」）、`tone`→`m4b tone`/`mp4 tone` 2 首、`zzz`→「没有找到匹配的歌曲」+提示+清空按钮+「找到 0 首歌曲」，空态清空恢复；排序面板 7 项及当前勾选；首字母排序行序 `cancel 61m → 测试歌曲A → large 60m → lyrics demo track → m4b tone → mp4 tone → ogg meta`；歌手排序 `测试歌曲A` 首位、空歌手按曲名；搜索 `tone` + 歌手排序摘要「找到 2 首歌曲 · 排序：歌手 A–Z」，清空搜索保留歌手排序。
+  - 最终包（`ly_ps_final_01..07_*`）：安装保留收藏 7 首/Night 1/Work 0；最终搜索 `LARGE`、排序面板（含「最近添加（曲库）」）与首字母排序行序通过；标准最终 logcat 3,278 行 0 FATAL/ANR/E flutter/RenderFlex overflow/Unhandled、app.log 6,728 行 `[E]` 0；共存最终包首页/我的收藏 0 首正常、mod logcat 1,824 行 0 命中；标准 13 曲/4 lrc 完好。
+
+### 遗留 / 注意
+
+- 搜索/排序仅歌单详情页会话视图，不持久化；离开重进/切换歌单重置；不修改歌单保存顺序；搜索/排序状态禁用拖拽重排，恢复歌单顺序并清空搜索后拖拽柄回归。
+- 搜索为规范化子串 AND（曲名/歌手/专辑/文件名），不做拼音输入反查（`qingtian`→晴天）、模糊纠错、同音字、中文分词；标点转分隔空格。
+- 中文首字母/歌手/专辑排序仅覆盖 GB2312 一级常用简体字（同首字母按 GBK 字节近似拼音），繁体/生僻/扩展/不可编码字符归 `#` 并按码位确定顺序；搜索仍直接匹配原文；时长未知（0/负）排最后；最近添加按曲库 `addedAt` 非歌单加入时间。
+- 无结果时仍显示「找到 0 首歌曲」摘要；空歌单不显示搜索/排序栏；模拟器未实测中文 IME 键盘组词/真机大歌单性能（widget/单测覆盖）。
+
+---
+
 ## 2026-12-23（晚上·续）最近播放 + 更多默认播放背景与播放样式（计划 §18，用户确认）
 
 ### 结论 / 决策
