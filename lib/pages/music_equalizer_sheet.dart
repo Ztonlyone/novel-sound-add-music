@@ -1,27 +1,43 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../l10n/app_localizations.dart';
+import '../services/music_appearance.dart';
 import '../services/music_audio_fx.dart';
+import '../services/music_player.dart';
 import '../services/music_spectrum.dart';
+import '../services/music_spectrum_style.dart';
 import '../widgets/home/home_design.dart';
+import '../widgets/spectrum_visualizer.dart';
 
 /// 本地音乐均衡器面板：开关、预设、频谱区块与各频段增益滑块。
 ///
 /// 内容组件（不自带 `Scaffold`），由 [MusicLibraryPage] 的 AppBar 入口以
 /// `showModalBottomSheet` 弹出；也可直接嵌入/挂载在页面中。
 class MusicEqualizerSheet extends StatefulWidget {
-  const MusicEqualizerSheet({super.key, required this.audioFx, this.spectrum});
+  const MusicEqualizerSheet({
+    super.key,
+    required this.audioFx,
+    this.spectrum,
+    this.appearance,
+    this.player,
+  });
 
   /// 均衡器服务门面；面板只读 [state] 并转发用户操作。
   final MusicAudioFx audioFx;
 
   /// 频谱可视化服务；为空时回退到 [MusicSpectrum.instance]。
   final MusicSpectrum? spectrum;
+
+  /// 外观门面：读写频谱形态/配色；为空时使用面板本地状态且不落盘。
+  final MusicAppearanceStore? appearance;
+
+  /// 播放器：用于按当前封面取色；为空时封面配色回退霓虹。
+  final MusicPlayer? player;
 
   @override
   State<MusicEqualizerSheet> createState() => _MusicEqualizerSheetState();
@@ -58,12 +74,30 @@ class _MusicEqualizerSheetState extends State<MusicEqualizerSheet> {
   int _loadGeneration = 0;
   bool _loading = true;
 
+  /// 无 [MusicAppearanceStore] 时的本地形态/配色状态（不落盘）。
+  late final ValueNotifier<MusicSpectrumStyle> _localSpectrumStyle;
+
   @override
   void initState() {
     super.initState();
+    _localSpectrumStyle = ValueNotifier<MusicSpectrumStyle>(
+      const MusicSpectrumStyle(),
+    );
     _lastConfig = widget.audioFx.state.value.config;
     widget.audioFx.state.addListener(_onState);
     unawaited(_load());
+  }
+
+  ValueListenable<MusicSpectrumStyle> get _spectrumStyleListenable =>
+      widget.appearance?.spectrumStyle ?? _localSpectrumStyle;
+
+  void _onSpectrumStyleChanged(MusicSpectrumStyle style) {
+    final appearance = widget.appearance;
+    if (appearance != null) {
+      unawaited(appearance.setSpectrumStyle(style));
+    } else {
+      _localSpectrumStyle.value = style;
+    }
   }
 
   @override
@@ -88,6 +122,7 @@ class _MusicEqualizerSheetState extends State<MusicEqualizerSheet> {
     _inFlight.clear();
     _lastSubmittedMb.clear();
     widget.audioFx.state.removeListener(_onState);
+    _localSpectrumStyle.dispose();
     super.dispose();
   }
 
@@ -601,6 +636,9 @@ class _MusicEqualizerSheetState extends State<MusicEqualizerSheet> {
             _SpectrumSection(
               spectrum: widget.spectrum ?? MusicSpectrum.instance,
               palette: palette,
+              spectrumStyle: _spectrumStyleListenable,
+              onSpectrumStyleChanged: _onSpectrumStyleChanged,
+              player: widget.player,
             ),
           ],
           const SizedBox(height: 8),
@@ -675,71 +713,6 @@ class _MusicEqualizerSheetState extends State<MusicEqualizerSheet> {
   }
 }
 
-/// 频谱柱状图画笔：32 条等宽圆角柱与底部 1px 基线。
-///
-/// 不访问 [BuildContext]；仅当 [bars] 或颜色变化时重绘。
-class SpectrumBarsPainter extends CustomPainter {
-  const SpectrumBarsPainter({
-    required this.bars,
-    required this.barColor,
-    required this.baselineColor,
-  });
-
-  /// 每柱 0..1 的幅值；不足 [kSpectrumBarCount] 补 0，多余截断。
-  final List<double> bars;
-
-  /// 柱体颜色（非墨水屏为 `palette.accentFill`）。
-  final Color barColor;
-
-  /// 底部 1px 基线颜色（`palette.line`）。
-  final Color baselineColor;
-
-  static const double _barWidth = 4.0;
-  static const double _gap = 2.0;
-  static const double _minBarHeight = 2.0;
-  static const double _barRadius = 2.0;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    if (size.width <= 0 || size.height <= 0) return;
-    final slot = size.width / kSpectrumBarCount;
-    final width = math.min(_barWidth, math.max(1.0, slot - _gap));
-    final radius = math.min(_barRadius, width / 2);
-    final barPaint = Paint()..color = barColor;
-    for (var i = 0; i < kSpectrumBarCount; i++) {
-      final raw = i < bars.length ? bars[i] : 0.0;
-      final level = raw.isFinite ? raw.clamp(0.0, 1.0).toDouble() : 0.0;
-      final barHeight = math.max(_minBarHeight, size.height * level);
-      final left = slot * i + (slot - width) / 2;
-      final rect = Rect.fromLTWH(
-        left,
-        size.height - barHeight,
-        width,
-        barHeight,
-      );
-      canvas.drawRRect(
-        RRect.fromRectAndRadius(rect, Radius.circular(radius)),
-        barPaint,
-      );
-    }
-    final baselinePaint = Paint()
-      ..color = baselineColor
-      ..strokeWidth = 1.0;
-    canvas.drawLine(
-      Offset(0, size.height - 0.5),
-      Offset(size.width, size.height - 0.5),
-      baselinePaint,
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant SpectrumBarsPainter oldDelegate) {
-    return oldDelegate.barColor != barColor ||
-        oldDelegate.baselineColor != baselineColor ||
-        !listEquals(oldDelegate.bars, bars);
-  }
-}
-
 /// 频谱区块的本地兜底提示：服务未把 start 结果写回 `state` 时使用。
 ///
 /// 只有终态性错误（拒绝/不可用）会覆盖/补充展示；`busy` 不进入终止性
@@ -752,10 +725,19 @@ enum _SpectrumLocalNotice { none, permissionDenied, unavailable }
 /// 切换 spectrum 不再由本区块调用 [MusicSpectrum.stop]（保持采集由曲库页
 /// 生命周期与显式开关负责）；独立挂载时应用切后台仍由本区块停止采集。
 class _SpectrumSection extends StatefulWidget {
-  const _SpectrumSection({required this.spectrum, required this.palette});
+  const _SpectrumSection({
+    required this.spectrum,
+    required this.palette,
+    required this.spectrumStyle,
+    required this.onSpectrumStyleChanged,
+    this.player,
+  });
 
   final MusicSpectrum spectrum;
   final HomePalette palette;
+  final ValueListenable<MusicSpectrumStyle> spectrumStyle;
+  final ValueChanged<MusicSpectrumStyle> onSpectrumStyleChanged;
+  final MusicPlayer? player;
 
   @override
   State<_SpectrumSection> createState() => _SpectrumSectionState();
@@ -774,12 +756,19 @@ class _SpectrumSectionState extends State<_SpectrumSection>
   /// 服务返回 permissionDenied/unavailable/busy 但未更新 state 时的兜底。
   _SpectrumLocalNotice _localNotice = _SpectrumLocalNotice.none;
 
+  /// 当前封面取色（为空表示无封面/加载失败，cover 模式回退霓虹）。
+  String _coverPath = '';
+  List<Color> _coverColors = const <Color>[];
+  int _coverGeneration = 0;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _syncFlags(widget.spectrum.state.value);
     widget.spectrum.state.addListener(_onSpectrumStateChanged);
+    widget.player?.addListener(_onPlayerChanged);
+    _syncCoverPath(notify: false);
   }
 
   @override
@@ -793,13 +782,53 @@ class _SpectrumSectionState extends State<_SpectrumSection>
       _syncFlags(widget.spectrum.state.value);
       widget.spectrum.state.addListener(_onSpectrumStateChanged);
     }
+    if (!identical(oldWidget.player, widget.player)) {
+      oldWidget.player?.removeListener(_onPlayerChanged);
+      widget.player?.addListener(_onPlayerChanged);
+      _syncCoverPath();
+    }
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _coverGeneration++;
+    widget.player?.removeListener(_onPlayerChanged);
     widget.spectrum.state.removeListener(_onSpectrumStateChanged);
     super.dispose();
+  }
+
+  void _onPlayerChanged() {
+    if (!mounted) return;
+    _syncCoverPath();
+  }
+
+  /// 按当前曲目封面路径重新取色；generation/mounted 守卫丢弃过期结果。
+  void _syncCoverPath({bool notify = true}) {
+    final path = widget.player?.current?.coverPath ?? '';
+    if (path == _coverPath) return;
+    _coverPath = path;
+    final generation = ++_coverGeneration;
+    if (_coverColors.isNotEmpty) {
+      if (notify) {
+        setState(() => _coverColors = const <Color>[]);
+      } else {
+        _coverColors = const <Color>[];
+      }
+    }
+    if (path.isEmpty) return;
+    unawaited(_loadCoverColors(path, generation));
+  }
+
+  Future<void> _loadCoverColors(String path, int generation) async {
+    List<Color> colors;
+    try {
+      colors = await loadSpectrumCoverPalette(path);
+    } catch (_) {
+      colors = const <Color>[];
+    }
+    if (!mounted || generation != _coverGeneration) return;
+    setState(() => _coverColors = colors);
   }
 
   @override
@@ -906,7 +935,7 @@ class _SpectrumSectionState extends State<_SpectrumSection>
     });
   }
 
-  Widget _buildCanvas(HomePalette palette) {
+  Widget _buildCanvas(HomePalette palette, MusicSpectrumStyle style) {
     return RepaintBoundary(
       child: Container(
         key: const ValueKey('music-eq-spectrum-canvas'),
@@ -918,20 +947,175 @@ class _SpectrumSectionState extends State<_SpectrumSection>
           borderRadius: BorderRadius.circular(10),
           border: Border.all(color: palette.line, width: 0.8),
         ),
-        child: ValueListenableBuilder<MusicSpectrumState>(
-          valueListenable: widget.spectrum.state,
-          builder: (context, state, _) {
-            return CustomPaint(
-              painter: SpectrumBarsPainter(
-                bars: state.bars,
-                barColor: palette.accentFill,
-                baselineColor: palette.line,
-              ),
-              child: const SizedBox.expand(),
-            );
-          },
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(10),
+          child: ValueListenableBuilder<MusicSpectrumState>(
+            valueListenable: widget.spectrum.state,
+            builder: (context, state, _) {
+              return CustomPaint(
+                painter: SpectrumVisualizerPainter(
+                  form: style.form,
+                  bars: state.bars,
+                  colors: resolveSpectrumColors(
+                    style.colorMode,
+                    palette,
+                    coverColors: _coverColors,
+                  ),
+                  baselineColor: palette.line,
+                ),
+                child: const SizedBox.expand(),
+              );
+            },
+          ),
         ),
       ),
+    );
+  }
+
+  String _formLabel(AppLocalizations l10n, SpectrumForm form) {
+    switch (form) {
+      case SpectrumForm.neonBars:
+        return l10n.musicSpectrumFormNeonBars;
+      case SpectrumForm.classicMirror:
+        return l10n.musicSpectrumFormClassicMirror;
+      case SpectrumForm.dotMatrix:
+        return l10n.musicSpectrumFormDotMatrix;
+      case SpectrumForm.flowWave:
+        return l10n.musicSpectrumFormFlowWave;
+      case SpectrumForm.radialAurora:
+        return l10n.musicSpectrumFormRadialAurora;
+    }
+  }
+
+  String _colorModeLabel(AppLocalizations l10n, SpectrumColorMode mode) {
+    switch (mode) {
+      case SpectrumColorMode.theme:
+        return l10n.musicSpectrumColorTheme;
+      case SpectrumColorMode.neon:
+        return l10n.musicSpectrumColorNeon;
+      case SpectrumColorMode.rainbow:
+        return l10n.musicSpectrumColorRainbow;
+      case SpectrumColorMode.aurora:
+        return l10n.musicSpectrumColorAurora;
+      case SpectrumColorMode.cover:
+        return l10n.musicSpectrumColorCover;
+    }
+  }
+
+  Widget _buildChoiceChip({
+    required HomePalette palette,
+    required Key key,
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    return ChoiceChip(
+      key: key,
+      label: Text(label),
+      selected: selected,
+      showCheckmark: false,
+      onSelected: (_) {
+        if (selected) return;
+        onTap();
+      },
+      labelStyle: TextStyle(
+        fontSize: 13,
+        fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+        color: selected ? palette.onAccent : palette.ink,
+      ),
+      selectedColor: palette.accentFill,
+      backgroundColor: palette.surface,
+      disabledColor: palette.surface,
+      surfaceTintColor: Colors.transparent,
+      shadowColor: Colors.transparent,
+      side: BorderSide(
+        color: selected ? palette.accentFill : palette.line,
+        width: 0.8,
+      ),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+      visualDensity: VisualDensity.compact,
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    );
+  }
+
+  Widget _buildStyleRow({
+    required HomePalette palette,
+    required String label,
+    required List<Widget> chips,
+  }) {
+    return Row(
+      children: [
+        Text(
+          label,
+          style: TextStyle(
+            fontSize: 12.5,
+            fontWeight: FontWeight.w500,
+            color: palette.muted,
+          ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (var i = 0; i < chips.length; i++) ...[
+                  if (i > 0) const SizedBox(width: 6),
+                  chips[i],
+                ],
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildStyleSelectors(
+    HomePalette palette,
+    AppLocalizations l10n,
+    MusicSpectrumStyle style,
+  ) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _buildStyleRow(
+          palette: palette,
+          label: l10n.musicSpectrumFormLabel,
+          chips: [
+            for (final form in SpectrumForm.values)
+              _buildChoiceChip(
+                palette: palette,
+                key: ValueKey('music-spectrum-form-${form.name}'),
+                label: _formLabel(l10n, form),
+                selected: style.form == form,
+                onTap: () =>
+                    widget.onSpectrumStyleChanged(style.copyWith(form: form)),
+              ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        _buildStyleRow(
+          palette: palette,
+          label: l10n.musicSpectrumColorLabel,
+          chips: [
+            for (final mode in SpectrumColorMode.values)
+              _buildChoiceChip(
+                palette: palette,
+                key: ValueKey('music-spectrum-color-${mode.name}'),
+                label: _colorModeLabel(l10n, mode),
+                selected: style.colorMode == mode,
+                onTap: () => widget.onSpectrumStyleChanged(
+                  style.copyWith(colorMode: mode),
+                ),
+              ),
+          ],
+        ),
+      ],
     );
   }
 
@@ -1050,7 +1234,21 @@ class _SpectrumSectionState extends State<_SpectrumSection>
             style: TextStyle(fontSize: 12, height: 1.35, color: palette.muted),
           ),
         ],
-        if (showCanvas) ...[const SizedBox(height: 8), _buildCanvas(palette)],
+        if (showCanvas) ...[
+          const SizedBox(height: 8),
+          ValueListenableBuilder<MusicSpectrumStyle>(
+            valueListenable: widget.spectrumStyle,
+            builder: (context, style, _) => Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _buildCanvas(palette, style),
+                const SizedBox(height: 8),
+                _buildStyleSelectors(palette, l10n, style),
+              ],
+            ),
+          ),
+        ],
       ],
     );
   }

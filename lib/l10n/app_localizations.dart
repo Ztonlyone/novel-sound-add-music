@@ -298,6 +298,21 @@ class AppLocalizations {
       lookup('musicDesktopLyricsUnsupported');
   String get musicDesktopLyricsFailed => lookup('musicDesktopLyricsFailed');
 
+  String get musicSpectrumFormLabel => lookup('musicSpectrumFormLabel');
+  String get musicSpectrumFormNeonBars => lookup('musicSpectrumFormNeonBars');
+  String get musicSpectrumFormClassicMirror =>
+      lookup('musicSpectrumFormClassicMirror');
+  String get musicSpectrumFormDotMatrix => lookup('musicSpectrumFormDotMatrix');
+  String get musicSpectrumFormFlowWave => lookup('musicSpectrumFormFlowWave');
+  String get musicSpectrumFormRadialAurora =>
+      lookup('musicSpectrumFormRadialAurora');
+  String get musicSpectrumColorLabel => lookup('musicSpectrumColorLabel');
+  String get musicSpectrumColorTheme => lookup('musicSpectrumColorTheme');
+  String get musicSpectrumColorNeon => lookup('musicSpectrumColorNeon');
+  String get musicSpectrumColorRainbow => lookup('musicSpectrumColorRainbow');
+  String get musicSpectrumColorAurora => lookup('musicSpectrumColorAurora');
+  String get musicSpectrumColorCover => lookup('musicSpectrumColorCover');
+
   static const Map<String, String> _zhMessages = <String, String>{
     'appTitle': '什锦铺',
     'navHome': '首页',
@@ -460,6 +475,18 @@ class AppLocalizations {
     'musicDesktopLyricsPermissionDenied': '未获得悬浮窗权限，桌面歌词未开启',
     'musicDesktopLyricsUnsupported': '当前设备不支持桌面歌词',
     'musicDesktopLyricsFailed': '桌面歌词开启失败',
+    'musicSpectrumFormLabel': '形态',
+    'musicSpectrumFormNeonBars': '霓虹柱状',
+    'musicSpectrumFormClassicMirror': '经典镜像',
+    'musicSpectrumFormDotMatrix': '圆点矩阵',
+    'musicSpectrumFormFlowWave': '流光曲线',
+    'musicSpectrumFormRadialAurora': '环形极光',
+    'musicSpectrumColorLabel': '配色',
+    'musicSpectrumColorTheme': '跟随主题',
+    'musicSpectrumColorNeon': '霓虹',
+    'musicSpectrumColorRainbow': '彩虹',
+    'musicSpectrumColorAurora': '极光',
+    'musicSpectrumColorCover': '封面取色',
   };
 
   static const Map<String, String> _zhHantMessages = <String, String>{
@@ -624,6 +651,18 @@ class AppLocalizations {
     'musicDesktopLyricsPermissionDenied': '未取得懸浮窗權限，桌面歌詞未開啟',
     'musicDesktopLyricsUnsupported': '目前裝置不支援桌面歌詞',
     'musicDesktopLyricsFailed': '桌面歌詞開啟失敗',
+    'musicSpectrumFormLabel': '形態',
+    'musicSpectrumFormNeonBars': '霓虹柱狀',
+    'musicSpectrumFormClassicMirror': '經典鏡像',
+    'musicSpectrumFormDotMatrix': '圓點矩陣',
+    'musicSpectrumFormFlowWave': '流光曲線',
+    'musicSpectrumFormRadialAurora': '環形極光',
+    'musicSpectrumColorLabel': '配色',
+    'musicSpectrumColorTheme': '跟隨主題',
+    'musicSpectrumColorNeon': '霓虹',
+    'musicSpectrumColorRainbow': '彩虹',
+    'musicSpectrumColorAurora': '極光',
+    'musicSpectrumColorCover': '封面取色',
   };
 
   static const Map<String, String> _enMessages = <String, String>{
@@ -802,6 +841,18 @@ class AppLocalizations {
     'musicDesktopLyricsUnsupported':
         'Desktop lyrics are not supported on this device',
     'musicDesktopLyricsFailed': 'Could not enable desktop lyrics',
+    'musicSpectrumFormLabel': 'Style',
+    'musicSpectrumFormNeonBars': 'Neon bars',
+    'musicSpectrumFormClassicMirror': 'Classic mirror',
+    'musicSpectrumFormDotMatrix': 'Dot matrix',
+    'musicSpectrumFormFlowWave': 'Flow wave',
+    'musicSpectrumFormRadialAurora': 'Radial aurora',
+    'musicSpectrumColorLabel': 'Palette',
+    'musicSpectrumColorTheme': 'Theme',
+    'musicSpectrumColorNeon': 'Neon',
+    'musicSpectrumColorRainbow': 'Rainbow',
+    'musicSpectrumColorAurora': 'Aurora',
+    'musicSpectrumColorCover': 'Cover',
   };
 }
 

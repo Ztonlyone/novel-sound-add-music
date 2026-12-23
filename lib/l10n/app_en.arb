@@ -158,5 +158,17 @@
   "musicDesktopLyricsPermissionNeeded": "Allow \"display over other apps\" in system settings to enable desktop lyrics",
   "musicDesktopLyricsPermissionDenied": "Overlay permission was denied; desktop lyrics not enabled",
   "musicDesktopLyricsUnsupported": "Desktop lyrics are not supported on this device",
-  "musicDesktopLyricsFailed": "Could not enable desktop lyrics"
+  "musicDesktopLyricsFailed": "Could not enable desktop lyrics",
+  "musicSpectrumFormLabel": "Style",
+  "musicSpectrumFormNeonBars": "Neon bars",
+  "musicSpectrumFormClassicMirror": "Classic mirror",
+  "musicSpectrumFormDotMatrix": "Dot matrix",
+  "musicSpectrumFormFlowWave": "Flow wave",
+  "musicSpectrumFormRadialAurora": "Radial aurora",
+  "musicSpectrumColorLabel": "Palette",
+  "musicSpectrumColorTheme": "Theme",
+  "musicSpectrumColorNeon": "Neon",
+  "musicSpectrumColorRainbow": "Rainbow",
+  "musicSpectrumColorAurora": "Aurora",
+  "musicSpectrumColorCover": "Cover"
 }

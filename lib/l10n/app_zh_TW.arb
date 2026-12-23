@@ -158,5 +158,17 @@
   "musicDesktopLyricsPermissionNeeded": "請在系統設定中允許「顯示在其他應用上層」以開啟桌面歌詞",
   "musicDesktopLyricsPermissionDenied": "未取得懸浮窗權限，桌面歌詞未開啟",
   "musicDesktopLyricsUnsupported": "目前裝置不支援桌面歌詞",
-  "musicDesktopLyricsFailed": "桌面歌詞開啟失敗"
+  "musicDesktopLyricsFailed": "桌面歌詞開啟失敗",
+  "musicSpectrumFormLabel": "形態",
+  "musicSpectrumFormNeonBars": "霓虹柱狀",
+  "musicSpectrumFormClassicMirror": "經典鏡像",
+  "musicSpectrumFormDotMatrix": "圓點矩陣",
+  "musicSpectrumFormFlowWave": "流光曲線",
+  "musicSpectrumFormRadialAurora": "環形極光",
+  "musicSpectrumColorLabel": "配色",
+  "musicSpectrumColorTheme": "跟隨主題",
+  "musicSpectrumColorNeon": "霓虹",
+  "musicSpectrumColorRainbow": "彩虹",
+  "musicSpectrumColorAurora": "極光",
+  "musicSpectrumColorCover": "封面取色"
 }

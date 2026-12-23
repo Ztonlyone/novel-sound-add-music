@@ -25,10 +25,12 @@ import 'package:fqapp/services/music_lyrics_store.dart';
 import 'package:fqapp/services/music_picker.dart';
 import 'package:fqapp/services/music_player.dart';
 import 'package:fqapp/services/music_spectrum.dart';
+import 'package:fqapp/services/music_spectrum_style.dart';
 import 'package:fqapp/services/native_player.dart';
 import 'package:fqapp/services/platform_channel.dart';
 import 'package:fqapp/services/shell_dock_state.dart';
 import 'package:fqapp/widgets/home/home_design.dart';
+import 'package:fqapp/widgets/spectrum_visualizer.dart';
 
 import 'support/temp_dir.dart';
 
@@ -132,6 +134,21 @@ class _FakeStore extends MusicLibraryStore {
 
   @override
   Future<void> warmUp() async {}
+
+  Map<String, dynamic>? spectrumConfig;
+  final List<Map<String, dynamic>> savedSpectrumConfigs =
+      <Map<String, dynamic>>[];
+
+  @override
+  Map<String, dynamic>? spectrumStyleConfig() =>
+      spectrumConfig == null ? null : Map<String, dynamic>.of(spectrumConfig!);
+
+  @override
+  Future<void> saveSpectrumStyleConfig(Map<String, dynamic> config) async {
+    final copy = Map<String, dynamic>.of(config);
+    savedSpectrumConfigs.add(copy);
+    spectrumConfig = copy;
+  }
 
   @override
   List<MusicTrack> tracks() {
@@ -3254,9 +3271,14 @@ void main() {
         final paint = tester.widget<CustomPaint>(
           find.descendant(of: canvas, matching: find.byType(CustomPaint)),
         );
-        final painter = paint.painter! as SpectrumBarsPainter;
+        final painter = paint.painter! as SpectrumVisualizerPainter;
         expect(painter.bars, hasLength(kSpectrumBarCount));
         expect(painter.bars, spectrum.state.value.bars);
+        expect(painter.form, SpectrumForm.neonBars);
+        expect(
+          painter.colors,
+          resolveSpectrumColors(SpectrumColorMode.neon, palette),
+        );
 
         // 关闭面板：不触发 stop，state 保持 active；迷你播放条出现频谱层。
         await tester.tap(find.byKey(const ValueKey('music-eq-close')));
@@ -3270,10 +3292,14 @@ void main() {
         final barPaint = tester.widget<CustomPaint>(
           find.descendant(of: barSpectrum, matching: find.byType(CustomPaint)),
         );
-        final barPainter = barPaint.painter! as SpectrumBarsPainter;
+        final barPainter = barPaint.painter! as SpectrumVisualizerPainter;
         expect(barPainter.bars, spectrum.state.value.bars);
-        expect(barPainter.barColor, palette.accentFill.withValues(alpha: 0.16));
-        expect(barPainter.baselineColor, Colors.transparent);
+        expect(barPainter.form, SpectrumForm.neonBars);
+        expect(
+          barPainter.colors,
+          resolveSpectrumColors(SpectrumColorMode.neon, palette),
+        );
+        expect(barPainter.opacity, 0.20);
 
         final nextBars = List<double>.generate(
           kSpectrumBarCount,
@@ -3288,7 +3314,7 @@ void main() {
         final nextPaint = tester.widget<CustomPaint>(
           find.descendant(of: barSpectrum, matching: find.byType(CustomPaint)),
         );
-        final nextPainter = nextPaint.painter! as SpectrumBarsPainter;
+        final nextPainter = nextPaint.painter! as SpectrumVisualizerPainter;
         expect(nextPainter.bars, nextBars);
         expect(nextPainter.shouldRepaint(barPainter), isTrue);
 
@@ -3419,17 +3445,21 @@ void main() {
         );
         await tester.pump();
         expect(layer, findsOneWidget);
-        SpectrumBarsPainter barPainter() {
+        SpectrumVisualizerPainter barPainter() {
           final paint = tester.widget<CustomPaint>(
             find.descendant(of: layer, matching: find.byType(CustomPaint)),
           );
-          return paint.painter! as SpectrumBarsPainter;
+          return paint.painter! as SpectrumVisualizerPainter;
         }
 
         final first = barPainter();
         expect(first.bars, firstBars);
-        expect(first.barColor, palette.accentFill.withValues(alpha: 0.16));
-        expect(first.baselineColor, Colors.transparent);
+        expect(first.form, SpectrumForm.neonBars);
+        expect(
+          first.colors,
+          resolveSpectrumColors(SpectrumColorMode.neon, palette),
+        );
+        expect(first.opacity, 0.20);
 
         final secondBars = List<double>.generate(
           kSpectrumBarCount,
@@ -3972,6 +4002,255 @@ void main() {
       expect(MusicAppearanceStore.instance.loaded, isTrue);
       await unmountPage(tester);
       expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('多彩频谱 UI 接线（§6）', () {
+    const coverPngBase64 =
+        'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAF0lEQVR4nGN4pqHxHxlrBDxDwQwjQwEAEA2SQVp+RvMAAAAASUVORK5CYII=';
+
+    testWidgets('迷你条频谱：均衡器面板选择形态/配色后同步更新并持久化；cover 回退霓虹；不拦截点击', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final file = audioFile('bar-style.mp3');
+      final track = trackFromMap(
+        trackMap(
+          id: 'bs2',
+          title: '样式曲',
+          filePath: file.path,
+          addedAt: 1,
+          durationMs: 60000,
+        ),
+      );
+      store = _FakeStore(tracks: [track]);
+      final player = _FakePlayer([track]);
+      final spectrum = _FakeSpectrum(
+        initial: MusicSpectrumState(
+          active: true,
+          bars: List<double>.filled(kSpectrumBarCount, 0.5),
+        ),
+      );
+      final appearance = MusicAppearanceStore(library: store);
+      final fx = _FakeAudioFx()
+        ..loadResult = const EqualizerState(
+          available: true,
+          bands: <EqualizerBand>[],
+          config: EqualizerConfig(
+            enabled: false,
+            presetId: 'flat',
+            levelsMb: <int>[],
+          ),
+        );
+      try {
+        await mountPage(
+          tester,
+          player: player,
+          spectrum: spectrum,
+          appearance: appearance,
+          audioFx: fx,
+        );
+        expect(player.current?.id, 'bs2');
+        final palette = HomePalette.of(
+          tester.element(find.byType(MusicLibraryPage)),
+        );
+        final layer = find.byKey(const ValueKey('music-player-spectrum'));
+        expect(layer, findsOneWidget);
+        SpectrumVisualizerPainter painter() {
+          final paint = tester.widget<CustomPaint>(
+            find.descendant(of: layer, matching: find.byType(CustomPaint)),
+          );
+          return paint.painter! as SpectrumVisualizerPainter;
+        }
+
+        final initial = painter();
+        expect(initial.form, SpectrumForm.neonBars);
+        expect(
+          initial.colors,
+          resolveSpectrumColors(SpectrumColorMode.neon, palette),
+        );
+        expect(initial.opacity, 0.20);
+
+        // 打开均衡器面板 → 选择形态与配色 → 关闭。
+        await tester.tap(find.byKey(const ValueKey('music-eq-open')));
+        await tester.pumpAndSettle();
+        expect(find.byType(MusicEqualizerSheet), findsOneWidget);
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('music-spectrum-form-flowWave')),
+        );
+        await tester.tap(
+          find.byKey(const ValueKey('music-spectrum-form-flowWave')),
+        );
+        await tester.pump();
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('music-spectrum-color-aurora')),
+        );
+        await tester.tap(
+          find.byKey(const ValueKey('music-spectrum-color-aurora')),
+        );
+        await tester.pump();
+        await tester.tap(find.byKey(const ValueKey('music-eq-close')));
+        await tester.pumpAndSettle();
+        expect(find.byType(MusicEqualizerSheet), findsNothing);
+        expect(
+          appearance.spectrumStyle.value,
+          const MusicSpectrumStyle(
+            form: SpectrumForm.flowWave,
+            colorMode: SpectrumColorMode.aurora,
+          ),
+        );
+        expect(store.savedSpectrumConfigs, hasLength(2));
+        expect(store.spectrumConfig, <String, dynamic>{
+          'form': 'flowWave',
+          'colorMode': 'aurora',
+        });
+        final styled = painter();
+        expect(styled.form, SpectrumForm.flowWave);
+        expect(
+          styled.colors,
+          resolveSpectrumColors(SpectrumColorMode.aurora, palette),
+        );
+        expect(styled.opacity, 0.20);
+
+        // 外部样式改为 cover 且当前曲目无封面 → 回退霓虹。
+        appearance.spectrumStyle.value = const MusicSpectrumStyle(
+          form: SpectrumForm.classicMirror,
+          colorMode: SpectrumColorMode.cover,
+        );
+        await tester.pump();
+        final covered = painter();
+        expect(covered.form, SpectrumForm.classicMirror);
+        expect(
+          covered.colors,
+          resolveSpectrumColors(
+            SpectrumColorMode.cover,
+            palette,
+            coverColors: const <Color>[],
+          ),
+        );
+        expect(
+          covered.colors,
+          resolveSpectrumColors(SpectrumColorMode.neon, palette),
+        );
+
+        // 频谱层不拦截播放条按钮点击。
+        expect(player.playing, isFalse);
+        await tester.tap(find.byKey(const ValueKey('music-play-toggle')));
+        await tester.pump();
+        expect(player.playing, isTrue);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await unmountPage(tester);
+        appearance.dispose();
+      }
+    });
+
+    testWidgets('迷你条频谱封面取色：随当前曲目封面加载，缺失/切换后回退霓虹', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      clearSpectrumCoverPaletteCache();
+      addTearDown(clearSpectrumCoverPaletteCache);
+      final dir = Directory.systemTemp.createTempSync('lib-spectrum-cover-');
+      addTearDown(() {
+        if (dir.existsSync()) dir.deleteSync(recursive: true);
+      });
+      final coverFile = File('${dir.path}${Platform.pathSeparator}cover.png')
+        ..writeAsBytesSync(base64Decode(coverPngBase64));
+      final expectedPalette = await tester.runAsync<List<Color>>(
+        () => loadSpectrumCoverPalette(coverFile.path),
+      );
+      expect(expectedPalette, isNotNull);
+      expect(expectedPalette!, isNotEmpty);
+      final missingPath = '${dir.path}${Platform.pathSeparator}missing.png';
+      await tester.runAsync(() => loadSpectrumCoverPalette(missingPath));
+
+      final audio = audioFile('cover-track.mp3');
+      final withCover = trackFromMap(<String, dynamic>{
+        ...trackMap(
+          id: 'cv1',
+          title: '封面曲',
+          filePath: audio.path,
+          addedAt: 1,
+          durationMs: 60000,
+        ),
+        'coverPath': coverFile.path,
+      });
+      final missingCover = trackFromMap(<String, dynamic>{
+        ...trackMap(
+          id: 'cv2',
+          title: '缺失封面曲',
+          filePath: audio.path,
+          addedAt: 2,
+          durationMs: 60000,
+        ),
+        'coverPath': missingPath,
+      });
+      store = _FakeStore(tracks: [withCover, missingCover]);
+      final player = _FakePlayer([withCover, missingCover]);
+      final spectrum = _FakeSpectrum(
+        initial: MusicSpectrumState(
+          active: true,
+          bars: List<double>.filled(kSpectrumBarCount, 0.5),
+        ),
+      );
+      final appearance = MusicAppearanceStore(
+        library: store,
+        initialSpectrumStyle: const MusicSpectrumStyle(
+          colorMode: SpectrumColorMode.cover,
+        ),
+      );
+      try {
+        await mountPage(
+          tester,
+          player: player,
+          spectrum: spectrum,
+          appearance: appearance,
+        );
+        await tester.pumpAndSettle();
+        final palette = HomePalette.of(
+          tester.element(find.byType(MusicLibraryPage)),
+        );
+        final layer = find.byKey(const ValueKey('music-player-spectrum'));
+        SpectrumVisualizerPainter painter() {
+          final paint = tester.widget<CustomPaint>(
+            find.descendant(of: layer, matching: find.byType(CustomPaint)),
+          );
+          return paint.painter! as SpectrumVisualizerPainter;
+        }
+
+        expect(
+          painter().colors,
+          resolveSpectrumColors(
+            SpectrumColorMode.cover,
+            palette,
+            coverColors: expectedPalette,
+          ),
+        );
+        expect(
+          painter().colors,
+          isNot(equals(resolveSpectrumColors(SpectrumColorMode.neon, palette))),
+        );
+
+        // 切到封面缺失的曲目：取色为空 → 回退霓虹调色板。
+        await player.next();
+        await tester.pumpAndSettle();
+        expect(player.current?.id, 'cv2');
+        expect(
+          painter().colors,
+          resolveSpectrumColors(
+            SpectrumColorMode.cover,
+            palette,
+            coverColors: const <Color>[],
+          ),
+        );
+        expect(
+          painter().colors,
+          resolveSpectrumColors(SpectrumColorMode.neon, palette),
+        );
+        expect(tester.takeException(), isNull);
+      } finally {
+        await unmountPage(tester);
+        appearance.dispose();
+      }
     });
   });
 }

@@ -16,7 +16,9 @@ import '../services/music_lyrics_store.dart';
 import '../services/music_picker.dart';
 import '../services/music_player.dart';
 import '../services/music_spectrum.dart';
+import '../services/music_spectrum_style.dart';
 import '../widgets/home/home_design.dart';
+import '../widgets/spectrum_visualizer.dart';
 
 /// 全屏播放页：背景图、全屏同步/纯文本歌词与底部播放控制。
 ///
@@ -71,7 +73,13 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage>
   late MusicPicker _picker;
   late MusicImagePicker _imagePicker;
   late MusicAppearanceStore _appearance;
+  late MusicSpectrum _spectrum;
   bool _ownsAppearance = false;
+
+  /// 当前曲目封面取色（cover 配色）；空表示无封面/失败，回退霓虹。
+  String _coverPath = '';
+  List<Color> _coverColors = const <Color>[];
+  int _coverGeneration = 0;
 
   final ScrollController _scrollController = ScrollController();
   final Map<int, GlobalKey> _lineKeys = <int, GlobalKey>{};
@@ -96,9 +104,11 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage>
     WidgetsBinding.instance.addObserver(this);
     _picker = widget.picker ?? MusicPicker.forPlatform();
     _imagePicker = widget.imagePicker ?? MusicImagePicker.forPlatform();
+    _spectrum = widget.spectrum ?? MusicSpectrum.instance;
     _attachAppearance();
     widget.player.addListener(_onPlayerChanged);
     widget.lyricsStore.changes.addListener(_onLyricsStoreChanged);
+    _syncSpectrumCover();
     unawaited(_loadLyrics());
   }
 
@@ -117,6 +127,10 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage>
     if (!identical(oldWidget.player, widget.player)) {
       oldWidget.player.removeListener(_onPlayerChanged);
       widget.player.addListener(_onPlayerChanged);
+      _syncSpectrumCover();
+    }
+    if (!identical(oldWidget.spectrum, widget.spectrum)) {
+      _spectrum = widget.spectrum ?? MusicSpectrum.instance;
     }
     if (!identical(oldWidget.lyricsStore, widget.lyricsStore)) {
       oldWidget.lyricsStore.changes.removeListener(_onLyricsStoreChanged);
@@ -141,6 +155,7 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _loadGeneration++;
+    _coverGeneration++;
     _feedbackTimer?.cancel();
     _feedbackTimer = null;
     widget.player.removeListener(_onPlayerChanged);
@@ -243,15 +258,39 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage>
     }
     _appearance.lyricsStyle.addListener(_onAppearanceChanged);
     _appearance.background.addListener(_onAppearanceChanged);
+    _appearance.spectrumStyle.addListener(_onAppearanceChanged);
   }
 
   void _detachAppearance() {
     _appearance.lyricsStyle.removeListener(_onAppearanceChanged);
     _appearance.background.removeListener(_onAppearanceChanged);
+    _appearance.spectrumStyle.removeListener(_onAppearanceChanged);
   }
 
   void _onAppearanceChanged() {
     if (mounted) setState(() {});
+  }
+
+  /// 按当前曲目封面路径重新提取配色；路径不变直接跳过，过期结果丢弃。
+  void _syncSpectrumCover() {
+    final path = widget.player.current?.coverPath ?? '';
+    if (path == _coverPath) return;
+    _coverPath = path;
+    final generation = ++_coverGeneration;
+    _coverColors = const <Color>[];
+    if (path.isEmpty) return;
+    unawaited(_loadSpectrumCover(path, generation));
+  }
+
+  Future<void> _loadSpectrumCover(String path, int generation) async {
+    List<Color> colors;
+    try {
+      colors = await loadSpectrumCoverPalette(path);
+    } catch (_) {
+      colors = const <Color>[];
+    }
+    if (!mounted || generation != _coverGeneration) return;
+    setState(() => _coverColors = colors);
   }
 
   MusicTrack? _latestCurrentTrack() {
@@ -315,6 +354,7 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage>
 
   void _onPlayerChanged() {
     if (!mounted) return;
+    _syncSpectrumCover();
     final player = widget.player;
     final currentId = player.current?.id;
     if (currentId != _loadedTrackId) {
@@ -1380,6 +1420,38 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage>
               ),
             ),
           ],
+          if (!eink)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: ValueListenableBuilder<MusicSpectrumState>(
+                  valueListenable: _spectrum.state,
+                  builder: (context, spectrumState, _) {
+                    if (!spectrumState.active || spectrumState.bars.isEmpty) {
+                      return const SizedBox.shrink();
+                    }
+                    return ValueListenableBuilder<MusicSpectrumStyle>(
+                      valueListenable: _appearance.spectrumStyle,
+                      builder: (context, spectrumStyle, _) => RepaintBoundary(
+                        child: CustomPaint(
+                          key: const ValueKey('music-now-playing-spectrum'),
+                          painter: SpectrumVisualizerPainter(
+                            form: spectrumStyle.form,
+                            bars: spectrumState.bars,
+                            colors: resolveSpectrumColors(
+                              spectrumStyle.colorMode,
+                              palette,
+                              coverColors: _coverColors,
+                            ),
+                            opacity: 0.32,
+                          ),
+                          child: const SizedBox.expand(),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ),
           SafeArea(
             child: LayoutBuilder(
               builder: (context, outer) {

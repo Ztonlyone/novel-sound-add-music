@@ -4166,6 +4166,110 @@ void main() {
   );
 
   test(
+    'state:spectrum_style round-trips without bumping changes or touching other records',
+    () async {
+      final track = await importOne('01 - 频谱样式.mp3');
+      await store.savePlaybackState(
+        const MusicPlaybackState(
+          queueIds: ['music_spectrum'],
+          index: 1,
+          positionMs: 1200,
+        ),
+      );
+      final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+      final schemaBefore = box.get('meta:schemaVersion');
+      final changesBefore = store.changes.value;
+      final config = <String, dynamic>{
+        'form': 'radialAurora',
+        'colorMode': 'cover',
+        'tags': ['a', 'b'],
+      };
+
+      await store.saveSpectrumStyleConfig(config);
+
+      expect(box.get('state:spectrum_style'), config);
+      expect(store.changes.value, changesBefore);
+      expect(box.get('meta:schemaVersion'), schemaBefore);
+      final playback = await store.playbackState();
+      expect(playback?.queueIds, ['music_spectrum']);
+      expect(playback?.index, 1);
+      expect(playback?.positionMs, 1200);
+      expect(store.trackById(track.id), isNotNull);
+      expect(box.get('state:lyrics_style'), isNull);
+      expect(box.get('state:player_background'), isNull);
+      expect(box.get('state:desktop_lyrics'), isNull);
+      expect(store.changes.value, changesBefore);
+
+      final read = store.spectrumStyleConfig();
+      expect(read, config);
+      read!['form'] = 'neonBars';
+      (read['tags'] as List).add('c');
+      expect(store.spectrumStyleConfig(), config);
+    },
+  );
+
+  test(
+    'spectrumStyleConfig tolerates corrupt records and unavailable boxes',
+    () async {
+      final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+      expect(store.spectrumStyleConfig(), isNull);
+      for (final raw in <Object?>[
+        'oops',
+        42,
+        [1, 2],
+        true,
+      ]) {
+        await box.put('state:spectrum_style', raw);
+        expect(store.spectrumStyleConfig(), isNull, reason: '$raw');
+      }
+      await box.put('state:spectrum_style', {
+        'form': 'flowWave',
+        'colorMode': 'aurora',
+      });
+      expect(store.spectrumStyleConfig(), {
+        'form': 'flowWave',
+        'colorMode': 'aurora',
+      });
+      await box.delete('state:spectrum_style');
+
+      final unavailable = MusicLibraryStore(
+        hive: _BrokenHive(),
+        directoryResolver: () async => temp,
+      );
+      expect(unavailable.spectrumStyleConfig(), isNull);
+      await expectLater(
+        unavailable.saveSpectrumStyleConfig({
+          'form': 'dotMatrix',
+          'colorMode': 'theme',
+        }),
+        throwsA(
+          isA<StateError>().having(
+            (error) => error.message,
+            'message',
+            '音乐库存储不可用',
+          ),
+        ),
+      );
+
+      final putHive = _FailPutHive();
+      final failing = MusicLibraryStore(
+        hive: putHive,
+        directoryResolver: () async => temp,
+      );
+      await failing.warmUp();
+      await failing.saveSpectrumStyleConfig({'form': 'flowWave'});
+      expect(failing.changes.value, 0);
+      putHive.failPut = true;
+      await expectLater(
+        failing.saveSpectrumStyleConfig({'form': 'neonBars'}),
+        throwsA(isA<HiveError>()),
+      );
+      expect(failing.changes.value, 0);
+      expect(failing.spectrumStyleConfig(), {'form': 'flowWave'});
+    },
+  );
+
+  test(
     'saveLyricsStyleConfig propagates put failures without bumping changes',
     () async {
       final hive = _FailPutHive();

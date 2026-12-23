@@ -22,7 +22,10 @@ import 'package:fqapp/services/music_lyrics.dart';
 import 'package:fqapp/services/music_lyrics_store.dart';
 import 'package:fqapp/services/music_picker.dart';
 import 'package:fqapp/services/music_player.dart';
+import 'package:fqapp/services/music_spectrum.dart';
+import 'package:fqapp/services/music_spectrum_style.dart';
 import 'package:fqapp/widgets/home/home_design.dart';
+import 'package:fqapp/widgets/spectrum_visualizer.dart';
 
 /// 1x1 透明 PNG，供自定义/封面背景落盘解码使用。
 final Uint8List _testPng = base64Decode(
@@ -271,6 +274,34 @@ class _FakeLibraryStore extends MusicLibraryStore {
     final error = saveImageError;
     if (error != null) throw error;
     return nextSavedPath;
+  }
+}
+
+/// 内存 [MusicSpectrum] 替身：不触碰真实通道，状态由测试直接驱动。
+class _FakeSpectrum implements MusicSpectrum {
+  _FakeSpectrum({MusicSpectrumState initial = const MusicSpectrumState()})
+    : state = ValueNotifier<MusicSpectrumState>(initial);
+
+  @override
+  final ValueNotifier<MusicSpectrumState> state;
+
+  int startCalls = 0;
+  int stopCalls = 0;
+
+  @override
+  Future<MusicSpectrumStartOutcome> start() async {
+    startCalls++;
+    return MusicSpectrumStartOutcome.started;
+  }
+
+  @override
+  Future<void> stop() async {
+    stopCalls++;
+  }
+
+  @override
+  void dispose() {
+    state.dispose();
   }
 }
 
@@ -529,6 +560,7 @@ Future<void> _pumpPage(
   _FakeImagePicker? imagePicker,
   MusicAppearanceStore? appearance,
   MusicDesktopLyrics? desktopLyrics,
+  MusicSpectrum? spectrum,
   bool disableAnimations = false,
   bool eink = false,
   double textScale = 1.0,
@@ -548,6 +580,7 @@ Future<void> _pumpPage(
         imagePicker: imagePicker ?? _FakeImagePicker(),
         appearance: appearance,
         desktopLyrics: desktopLyrics,
+        spectrum: spectrum,
       ),
       disableAnimations: disableAnimations,
       eink: eink,
@@ -4361,5 +4394,180 @@ void main() {
     );
     expect(tester.takeException(), isNull);
     semanticsHandle.dispose();
+  });
+
+  testWidgets('环境频谱层：active 时显示于背景之上，样式/帧更新 painter 且不拦截底部按钮', (tester) async {
+    final track = _track('t1', title: '频谱曲');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore();
+    final appearance = MusicAppearanceStore(library: store);
+    final spectrum = _FakeSpectrum(
+      initial: MusicSpectrumState(
+        active: true,
+        bars: List<double>.filled(kSpectrumBarCount, 0.4),
+        samplingRate: 44100,
+      ),
+    );
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: appearance,
+      spectrum: spectrum,
+    );
+    final palette = HomePalette.of(
+      tester.element(find.byType(MusicNowPlayingPage)),
+    );
+    final layer = find.byKey(const ValueKey('music-now-playing-spectrum'));
+    expect(layer, findsOneWidget);
+    expect(
+      find.ancestor(of: layer, matching: find.byType(IgnorePointer)),
+      findsWidgets,
+    );
+    expect(
+      find.ancestor(of: layer, matching: find.byType(RepaintBoundary)),
+      findsWidgets,
+    );
+    SpectrumVisualizerPainter painter() =>
+        tester.widget<CustomPaint>(layer).painter! as SpectrumVisualizerPainter;
+
+    final first = painter();
+    expect(first.form, SpectrumForm.neonBars);
+    expect(
+      first.colors,
+      resolveSpectrumColors(SpectrumColorMode.neon, palette),
+    );
+    expect(first.opacity, 0.32);
+    expect(first.bars, spectrum.state.value.bars);
+    // 背景层 + 内容（SafeArea）仍在，频谱层不替换现有结构。
+    expect(
+      find.byKey(const ValueKey('music-now-playing-close')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('music-now-playing-play-toggle')),
+      findsOneWidget,
+    );
+
+    // 切换样式 notifier：painter 形态与配色同步更新。
+    appearance.spectrumStyle.value = const MusicSpectrumStyle(
+      form: SpectrumForm.radialAurora,
+      colorMode: SpectrumColorMode.theme,
+    );
+    await tester.pump();
+    final styled = painter();
+    expect(styled.form, SpectrumForm.radialAurora);
+    expect(
+      styled.colors,
+      resolveSpectrumColors(SpectrumColorMode.theme, palette),
+    );
+    expect(styled.colors.every((color) => color == palette.accentFill), isTrue);
+    expect(styled.opacity, 0.32);
+
+    // bars 更新 → 新 painter 且 shouldRepaint 为 true。
+    final nextBars = List<double>.generate(
+      kSpectrumBarCount,
+      (i) => (i + 1) / kSpectrumBarCount,
+    );
+    spectrum.state.value = MusicSpectrumState(
+      active: true,
+      bars: nextBars,
+      samplingRate: 44100,
+    );
+    await tester.pump();
+    final next = painter();
+    expect(next.bars, nextBars);
+    expect(next.shouldRepaint(styled), isTrue);
+
+    // 频谱层不拦截底部控制按钮点击。
+    expect(player.toggleCalls, 0);
+    await tester.tap(
+      find.byKey(const ValueKey('music-now-playing-play-toggle')),
+    );
+    await tester.pump();
+    expect(player.toggleCalls, 1);
+    expect(spectrum.stopCalls, 0, reason: '页面不主动启停频谱');
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    appearance.dispose();
+  });
+
+  testWidgets('环境频谱层：inactive/空 bars 不显示，active 后出现，再次 inactive 移除', (
+    tester,
+  ) async {
+    final track = _track('t1', title: '频谱曲');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore();
+    final appearance = MusicAppearanceStore(library: store);
+    final spectrum = _FakeSpectrum();
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: appearance,
+      spectrum: spectrum,
+    );
+    final layer = find.byKey(const ValueKey('music-now-playing-spectrum'));
+    expect(layer, findsNothing);
+
+    // inactive 但 bars 非空：仍不显示。
+    spectrum.state.value = MusicSpectrumState(
+      active: false,
+      bars: List<double>.filled(kSpectrumBarCount, 0.5),
+    );
+    await tester.pump();
+    expect(layer, findsNothing);
+
+    // active 但 bars 为空：不显示。
+    spectrum.state.value = const MusicSpectrumState(active: true);
+    await tester.pump();
+    expect(layer, findsNothing);
+
+    // active + bars 非空：出现。
+    spectrum.state.value = MusicSpectrumState(
+      active: true,
+      bars: List<double>.filled(kSpectrumBarCount, 0.5),
+    );
+    await tester.pump();
+    expect(layer, findsOneWidget);
+
+    // 再次 inactive：移除。
+    spectrum.state.value = const MusicSpectrumState();
+    await tester.pump();
+    expect(layer, findsNothing);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    appearance.dispose();
+  });
+
+  testWidgets('环境频谱层：墨水屏不渲染（即使 active + 注入样式）', (tester) async {
+    final track = _track('t1', title: '频谱曲');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore();
+    final spectrum = _FakeSpectrum(
+      initial: MusicSpectrumState(
+        active: true,
+        bars: List<double>.filled(kSpectrumBarCount, 0.5),
+      ),
+    );
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      spectrum: spectrum,
+      eink: true,
+    );
+    expect(
+      find.byKey(const ValueKey('music-now-playing-spectrum')),
+      findsNothing,
+    );
+    expect(find.byType(CustomPaint), findsWidgets);
+    expect(tester.takeException(), isNull);
   });
 }

@@ -5,6 +5,44 @@
 
 ---
 
+## 2026-12-23（中午）多彩频谱：5 形态 + 5 配色（计划 §12，用户确认）
+
+### 结论 / 决策
+
+- 用户确认将频谱升级为千千静听/QQ 音乐风格：**5 种形态**（霓虹柱状 `neonBars` / 经典镜像 `classicMirror` / 圆点矩阵 `dotMatrix` / 流光曲线 `flowWave` / 环形极光 `radialAurora`）× **5 种配色**（跟随主题 `theme` / 霓虹 `neon` / 彩虹 `rainbow` / 极光 `aurora` / 封面取色 `cover`）；应用于均衡器面板与全屏播放页，迷你播放条保持低透明度（0.20）但跟随形态/配色；样式持久化、墨水屏黑白降级；复用现有 `MusicSpectrum` 32 频段与 `RECORD_AUDIO`/`Visualizer` 权限，不改原生采集。
+- **样式与持久化（S1）**：新 `lib/services/music_spectrum_style.dart`：`SpectrumForm`/`SpectrumColorMode`/`MusicSpectrumStyle`（默认 `neonBars`+`neon`；`copyWith/toMap/fromMap` 容错/`==`）；`extractSpectrumCoverColors(rgba,{width,height,maxColors})`（alpha≥128、过暗/过灰过滤、4bit 桶权重=饱和度×亮度、Int64 累加、贪心 64 RGB 距离去重、确定性）；`loadSpectrumCoverPalette(path)`（`dart:ui` `targetWidth:32` 解码 + `rawStraightRgba` 直通 RGBA、按路径缓存含失败 []、并发去重、`_cacheEpoch` 防 clear 竞态、返回不可变、永不抛）。`MusicLibraryStore` 新增同箱 `state:spectrum_style`（`spectrumStyleConfig/saveSpectrumStyleConfig`）；`MusicAppearanceStore` 新增 `spectrumStyle` notifier/`initialSpectrumStyle`/`setSpectrumStyle`（先通知后持久化吞错、dispose 后 no-op），`load()` 读取并把该 key 纳入「三配置均 null 且库未就绪不锁定」判定，`dispose` 释放。
+- **绘制器（S1）**：新 `lib/widgets/spectrum_visualizer.dart`：`resolveSpectrumColors(mode, HomePalette, {coverColors,count})`（eink 全黑；theme=accentFill；neon 青紫粉、aurora 绿青蓝紫 4 停靠点插值；rainbow HSV 色轮 `i/count*330`；cover 封面色插值/空回退 neon）；`SpectrumVisualizerPainter(form,bars,colors,opacity,baselineColor)` 5 形态与 `shouldRepaint`。**关键稳定性修复**：初版 flowWave 使用「`MaskFilter.blur` + 渐变 Shader 同 Paint」在 headless 模拟器 SwiftShader 下反复触发宿主 qemu `SIGSEGV (exit 139)`（3 次复现，约 40–70s 或横滑后）；修复为去掉 blur 后仍在横滑后复现，最终**完全移除所有 `Shader`（Linear/Sweep/RadialGradient）与 `MaskFilter.blur`**，5 形态全部改为纯色圆角矩形/圆点/分段贝塞尔路径/圆弧/放射线绘制（辉光用半透明叠层、flowWave 填充用 clipPath+频段彩条、描边用 32 段纯色二次曲线、radial 内环 32 段纯色圆弧对齐柱子），最终包连续运行 ~17.5 分钟（含 flowWave≥75s+横滑、环形极光等）零崩溃、零新增异常；同时消除每帧 32+ Shader/blur 分配，性能更好。eink 全黑调色板下提亮幅度压低保持灰度可读。测试 43 项（模型、取色边界/8.5M 像素不溢出、PNG 缩放/并发/清缓存竞态、配色、5 形态像素级断言：eink 灰度、opacity alpha、radial 重心/四向色对齐、classic 上下对称、flowWave 基线、shouldRepaint）。
+- **均衡器面板（S2）**：`MusicEqualizerSheet` 可选 `appearance`/`player`（曲库页传入共享 `_appearance`/`_player`）；`_SpectrumSection` 用 `ValueListenableBuilder<MusicSpectrumStyle>` + 新绘制器；画布容器内 `ClipRRect(10)` 裁剪 glow 防溢出；封面取色按 `player.current?.coverPath` 异步加载（generation/mounted 守卫，空/失败回退空列表→neon）；频谱激活时画布下显示「形态」5 chips（`music-spectrum-form-${form.name}`）与「配色」5 chips（`music-spectrum-color-${mode.name}`），点击即时更新/持久化（相同项不重复写盘）；无外观注入时本地 notifier 不落盘；墨水屏仍不渲染区块。
+- **全屏播放页（S2）**：启用预留 `spectrum` 参数（默认 `MusicSpectrum.instance`、`didUpdateWidget` 处理更换）；`_appearance.spectrumStyle` 监听随样式刷新；封面取色异步加载；在背景/scrim 之上、SafeArea 内容之下渲染 `music-now-playing-spectrum` 环境频谱层（仅 `!eink && active && bars 非空`，opacity 0.32，`IgnorePointer`/`RepaintBoundary`，不拦截交互/不改既有布局 keys）。
+- **迷你播放条（S2）**：`MusicLibraryPage` 维护封面色（随 player.coverPath 变化异步加载、generation/mounted 守卫）；`_MusicPlayerBar` 频谱层改新绘制器（样式 ValueListenable + spectrum.state，opacity 0.20，保留 key `music-player-spectrum`/ClipRect/RepaintBoundary/IgnorePointer，eink 隐藏，不拦截点击）。
+- **l10n/CI**：新增 12 个三语 key（`musicSpectrumFormLabel` + 5 形态 + `musicSpectrumColorLabel` + 5 配色），三份 ARB 各 **171 message keys**；CI 27→28（加 `test/music_spectrum_style_test.dart`）。
+- **独立审查（2 个只读代理：core / UI）修复**：radial 内环 SweepGradient 90° 错位（改为同源 count 色 + `GradientRotation(-π/2)`，最终纯色圆弧同序）；`extractSpectrumCoverColors` Int32 累加溢出→Int64List；`rawRgba` 预乘→`rawStraightRgba`；封面缓存 clear 在途竞态→epoch + pending identity；性能优化（classic 暗段只画未亮段并合批 Path、dot blur 移出循环/最终移除）；eink/opacity/几何/缩放/并发测试加强；EQ 画布 `ClipRRect` 裁剪；ChoiceChip 重复点击不写盘；`didUpdateWidget` 换 appearance/320dp 滚动点击测试；合并共享外观加载/冷启重试已有修复。
+
+### 完成
+
+1. 服务/绘制器：新 `lib/services/music_spectrum_style.dart`、`lib/widgets/spectrum_visualizer.dart`；`lib/services/music_appearance.dart`（spectrumStyle）、`lib/services/music_library_store.dart`（state:spectrum_style）。
+2. UI：`lib/pages/music_equalizer_sheet.dart`（选择器/新画布/封面取色/ClipRRect）、`lib/pages/music_library_page.dart`（传入 appearance/player、封面取色、迷你条新绘制器）、`lib/pages/music_now_playing_page.dart`（环境频谱层/样式监听/封面取色）。
+3. l10n：三份 ARB + `app_localizations.dart`（+12 key，共 171 message keys）。
+4. 测试：新 `test/music_spectrum_style_test.dart`（**43**）；`music_appearance_test` 61→**69**、`music_library_store_test` 99→**101**、`music_lyrics_store_test` 桩；`music_equalizer_sheet_test` 49→**54**、`music_library_page_test` 46→**48**、`music_now_playing_page_test` 75→**78**；合并 **28 文件 985 项全过**。
+5. 文档：`../后续功能详细计划-2026-12-22.md` §12 与执行状态/交付；新 `../交接文档-2026-12-23-多彩频谱.md`；`D:/flutter-install/verify/RUNBOOK.md` §18。
+
+### 验证结果
+
+- `flutter analyze --no-pub`：**No issues found**；改动/新增 Dart 文件 `dart format` 0 changed、新文件 LF、`git diff --check` 干净；全量 **28 测试文件 985 项全过**。
+- APK（`D:/flutter-install/apk/`）：
+  - 最终修复包 `spectrumstyle2`（纯色绘制器版）：普通 `novel-sound-music-debug-arm64-1.0.207-spectrumstyle2-20261223.apk`（109,287,391 B，sha1 `c28cf2da8e169565dc0dc4b42ac3c2603332da4c`，`com.fqapp.fqapp`/什锦铺）；共存 `novel-sound-music-coexist-debug-arm64-1.0.207-spectrumstyle2-20261223.apk`（109,287,395 B，sha1 `d7e209770b91ccf6ff3299ca88b662047b07aeb1`，`com.fqapp.fqapp.mod`/什锦铺·改，`FQAPP_COEXIST=true`）。
+  - 历史对照（保留）：`spectrumstyle-20261223` 普通 109,311,463 B `2fb33180…`、共存 109,312,431 B `6c10e782…`；首版 `spectrumstyle2`（blur 后去 blur 版）`dab15356…`/`96aaedd8…`（均有模拟器崩溃风险，弃用）。
+- 模拟器首轮/前两版（`ss_*`/`ss2_*`）：默认多样配色/形态渲染正常，但 flowWave（blur+shader 版）多次导致宿主 qemu SIGSEGV（exit 139）；定位 flowWave 相关后，最终版彻底移除 Shader/MaskFilter 稳定。
+- 模拟器最终修复包定向复验（`ss3_*`，11:52–12:09，8/8 PASS）：安装保留 13 曲/4 lrc/1 背景/1 封面；EQ 面板默认多彩（6 色相族、帧间变化 3.6–8.7%），两行 5 形态/5 配色 chips；5 形态像素验证（霓虹柱状/经典镜像上下对称/圆点矩阵/流光曲线≥75s 含横滑稳定/环形极光环+放射柱 16s+）；5 配色像素差异（跟随主题单一红橙 1 族、霓虹 6 族青紫粉、彩虹 11 族 0–330°、极光 4 族绿青蓝紫、封面取色：无封面回退霓虹 / `测试歌曲A` 封面取金橙 30–60° 1 族）；持久化（环形极光+彩虹关面板重开、冷启仍保留，Hive `state:spectrum_style`）；全屏页环境频谱（环形彩虹环/霓虹柱状同步，on/off 底部 diff 24.6%，不拦截返回/播放/样式/桌面歌词按钮）；迷你条半透明多彩（on/off diff 6.9%，不拦截）；回归（逐字卡拉OK、桌面歌词悬浮窗、EQ 摇滚/重置、歌单 1/1/0、TAB 顺序、切歌 session 重建）；logcat 0 FATAL/ANR/E flutter/overflow/Unhandled（系统 MediaControlProfile 2 条 W 非 app）、app.log `[E]` 0、Native Heap 18,676–18,728 KB、TOTAL PSS 798–806 MB；共存 `.mod` 安装两包并存/冷启首页+音乐页空曲库/force-stop 后普通包数据完好；连续运行 ~17.5 分钟零崩溃。无新增功能性 bug。
+
+### 遗留 / 注意
+
+- 绘制器最终为纯色分段/圆弧/矩形实现（为规避 SwiftShader 崩溃与降低分配）：无模糊辉光/平滑渐变，视觉为多层半透明叠加与频段纯色渐变；如未来真机验证可恢复渐变 shader（需真机/其他渲染后端验证，不建议在 emulator SwiftShader 上使用）。
+- 模拟器无音频输出，频谱形状数据有限；5 形态 × 5 配色未做 25 组全交叉（覆盖 5 形态×霓虹、霓虹柱状×5 配色、环形×彩虹、封面×有封面曲目、全屏/迷你条 2 组同步）；eink 黑白为 widget 像素测试覆盖（设备未实测）；封面取色对低饱和封面可能提取为空→回退霓虹。
+- 形态/配色 chips 横向滚动（390dp 下形态第 5 个需横滑）；封面解码/提取为本地异步（≤32px），不联网。
+
+---
+
 ## 2026-12-23 逐字卡拉 OK 时间标签 + 桌面歌词（候选功能，计划 §11）
 
 ### 结论 / 决策

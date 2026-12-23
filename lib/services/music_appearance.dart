@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 
 import 'music_library_store.dart';
+import 'music_spectrum_style.dart';
 
 /// 自定义播放背景图字节上限（8 MiB），与选图端/存储端保持一致。
 const int kMaxMusicBackgroundBytes = 8 * 1024 * 1024;
@@ -289,27 +290,33 @@ class MusicAppearanceStore {
     required this.library,
     MusicLyricsStyle? initialStyle,
     MusicBackground? initialBackground,
+    MusicSpectrumStyle? initialSpectrumStyle,
   }) : lyricsStyle = ValueNotifier<MusicLyricsStyle>(
          initialStyle ?? const MusicLyricsStyle(),
        ),
        background = ValueNotifier<MusicBackground>(
          initialBackground ?? const MusicBackground(),
+       ),
+       spectrumStyle = ValueNotifier<MusicSpectrumStyle>(
+         initialSpectrumStyle ?? const MusicSpectrumStyle(),
        );
 
   final MusicLibraryStore library;
 
   final ValueNotifier<MusicLyricsStyle> lyricsStyle;
   final ValueNotifier<MusicBackground> background;
+  final ValueNotifier<MusicSpectrumStyle> spectrumStyle;
 
   bool _loaded = false;
   bool _disposed = false;
 
   bool get loaded => _loaded;
 
-  /// 从库中加载已保存的样式与背景；幂等，读取/解析异常全部吞掉。
+  /// 从库中加载已保存的样式、背景与频谱样式；幂等，读取/解析异常全部吞掉。
   ///
-  /// 两条记录都缺失且库尚未就绪（`isReady == false` 或读取该属性抛错）时
-  /// 不置 [loaded]，允许调用方在库就绪后重试；库就绪且确实无配置时才锁定。
+  /// 三条记录都缺失且库尚未就绪（`isReady == false` 或读取该属性抛错）时
+  /// 不置 [loaded]，允许调用方在库就绪后重试；库就绪且确实无配置时才锁定；
+  /// 任一记录非 null 时正常加载并锁定。
   Future<void> load() async {
     if (_loaded || _disposed) return;
     Map<String, dynamic>? rawStyle;
@@ -321,6 +328,12 @@ class MusicAppearanceStore {
     Map<String, dynamic>? rawBackground;
     try {
       rawBackground = library.playerBackgroundConfig();
+    } catch (_) {
+      // 读取失败保持当前值。
+    }
+    Map<String, dynamic>? rawSpectrum;
+    try {
+      rawSpectrum = library.spectrumStyleConfig();
     } catch (_) {
       // 读取失败保持当前值。
     }
@@ -338,7 +351,14 @@ class MusicAppearanceStore {
         // 解析/通知失败保持当前值。
       }
     }
-    if (rawStyle == null && rawBackground == null) {
+    if (rawSpectrum != null && !_disposed) {
+      try {
+        spectrumStyle.value = MusicSpectrumStyle.fromMap(rawSpectrum);
+      } catch (_) {
+        // 解析/通知失败保持当前值。
+      }
+    }
+    if (rawStyle == null && rawBackground == null && rawSpectrum == null) {
       var ready = false;
       try {
         ready = library.isReady;
@@ -467,11 +487,28 @@ class MusicAppearanceStore {
     }
   }
 
-  /// 释放两个 notifier；重复调用安全。
+  /// 先更新 [spectrumStyle]，再尽力持久化；持久化失败被吞掉。
+  /// dispose 后为 no-op。
+  Future<void> setSpectrumStyle(MusicSpectrumStyle style) async {
+    if (_disposed) return;
+    try {
+      spectrumStyle.value = style;
+    } catch (_) {
+      // 通知失败不阻断持久化。
+    }
+    try {
+      await library.saveSpectrumStyleConfig(style.toMap());
+    } catch (_) {
+      // 持久化失败不影响当前会话。
+    }
+  }
+
+  /// 释放三个 notifier；重复调用安全。
   void dispose() {
     if (_disposed) return;
     _disposed = true;
     lyricsStyle.dispose();
     background.dispose();
+    spectrumStyle.dispose();
   }
 }

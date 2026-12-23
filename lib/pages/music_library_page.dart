@@ -18,8 +18,10 @@ import '../services/music_lyrics_store.dart';
 import '../services/music_picker.dart';
 import '../services/music_player.dart';
 import '../services/music_spectrum.dart';
+import '../services/music_spectrum_style.dart';
 import '../services/shell_dock_state.dart';
 import '../widgets/home/home_design.dart';
+import '../widgets/spectrum_visualizer.dart';
 import '../widgets/tablet_layout.dart';
 import 'music_equalizer_sheet.dart';
 import 'music_now_playing_page.dart';
@@ -94,6 +96,11 @@ class _MusicLibraryPageState extends State<MusicLibraryPage>
   StreamSubscription<MusicImportProgress>? _progressSubscription;
   String? _loadError;
 
+  /// 当前曲目封面取色（cover 配色）；空表示无封面/失败，回退霓虹。
+  String _coverPath = '';
+  List<Color> _coverColors = const <Color>[];
+  int _coverGeneration = 0;
+
   @override
   void initState() {
     super.initState();
@@ -142,6 +149,7 @@ class _MusicLibraryPageState extends State<MusicLibraryPage>
     WidgetsBinding.instance.addObserver(this);
     _store.changes.addListener(_reload);
     _player.addListener(_onPlayerChanged);
+    _syncSpectrumCover();
     unawaited(_desktopLyrics.attach());
     unawaited(_player.restore());
     _reload();
@@ -150,6 +158,7 @@ class _MusicLibraryPageState extends State<MusicLibraryPage>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _coverGeneration++;
     _cancelProgressSubscription();
     _store.changes.removeListener(_reload);
     _player.removeListener(_onPlayerChanged);
@@ -202,7 +211,31 @@ class _MusicLibraryPageState extends State<MusicLibraryPage>
   }
 
   void _onPlayerChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    _syncSpectrumCover();
+    setState(() {});
+  }
+
+  /// 按当前曲目封面路径重新提取配色；路径不变直接跳过，过期结果丢弃。
+  void _syncSpectrumCover() {
+    final path = _player.current?.coverPath ?? '';
+    if (path == _coverPath) return;
+    _coverPath = path;
+    final generation = ++_coverGeneration;
+    _coverColors = const <Color>[];
+    if (path.isEmpty) return;
+    unawaited(_loadSpectrumCover(path, generation));
+  }
+
+  Future<void> _loadSpectrumCover(String path, int generation) async {
+    List<Color> colors;
+    try {
+      colors = await loadSpectrumCoverPalette(path);
+    } catch (_) {
+      colors = const <Color>[];
+    }
+    if (!mounted || generation != _coverGeneration) return;
+    setState(() => _coverColors = colors);
   }
 
   Future<void> _reload() async {
@@ -665,8 +698,12 @@ class _MusicLibraryPageState extends State<MusicLibraryPage>
       showDragHandle: false,
       backgroundColor: Colors.transparent,
       elevation: 0,
-      builder: (_) =>
-          MusicEqualizerSheet(audioFx: _audioFx, spectrum: _spectrum),
+      builder: (_) => MusicEqualizerSheet(
+        audioFx: _audioFx,
+        spectrum: _spectrum,
+        appearance: _appearance,
+        player: _player,
+      ),
     );
   }
 
@@ -730,6 +767,8 @@ class _MusicLibraryPageState extends State<MusicLibraryPage>
                 player: _player,
                 palette: palette,
                 spectrum: _spectrum,
+                spectrumStyle: _appearance.spectrumStyle,
+                coverColors: _coverColors,
                 onOpenNowPlaying: _openNowPlaying,
               ),
             if (embedded)
@@ -1269,12 +1308,16 @@ class _MusicPlayerBar extends StatelessWidget {
     required this.player,
     required this.palette,
     required this.spectrum,
+    required this.spectrumStyle,
+    required this.coverColors,
     required this.onOpenNowPlaying,
   });
 
   final MusicPlayer player;
   final HomePalette palette;
   final MusicSpectrum spectrum;
+  final ValueListenable<MusicSpectrumStyle> spectrumStyle;
+  final List<Color> coverColors;
   final VoidCallback onOpenNowPlaying;
 
   @override
@@ -1297,23 +1340,34 @@ class _MusicPlayerBar extends StatelessWidget {
           Positioned.fill(
             child: ClipRect(
               child: RepaintBoundary(
-                child: ValueListenableBuilder<MusicSpectrumState>(
-                  valueListenable: spectrum.state,
-                  builder: (context, spectrumState, _) {
-                    if (palette.eink ||
-                        !spectrumState.active ||
-                        spectrumState.bars.isEmpty) {
-                      return const SizedBox.shrink();
-                    }
-                    return IgnorePointer(
-                      key: const ValueKey('music-player-spectrum'),
-                      child: CustomPaint(
-                        painter: SpectrumBarsPainter(
-                          bars: spectrumState.bars,
-                          barColor: palette.accentFill.withValues(alpha: 0.16),
-                          baselineColor: Colors.transparent,
-                        ),
-                      ),
+                child: ValueListenableBuilder<MusicSpectrumStyle>(
+                  valueListenable: spectrumStyle,
+                  builder: (context, style, _) {
+                    return ValueListenableBuilder<MusicSpectrumState>(
+                      valueListenable: spectrum.state,
+                      builder: (context, spectrumState, _) {
+                        if (palette.eink ||
+                            !spectrumState.active ||
+                            spectrumState.bars.isEmpty) {
+                          return const SizedBox.shrink();
+                        }
+                        return IgnorePointer(
+                          key: const ValueKey('music-player-spectrum'),
+                          child: CustomPaint(
+                            painter: SpectrumVisualizerPainter(
+                              form: style.form,
+                              bars: spectrumState.bars,
+                              colors: resolveSpectrumColors(
+                                style.colorMode,
+                                palette,
+                                coverColors: coverColors,
+                              ),
+                              opacity: 0.20,
+                            ),
+                            child: const SizedBox.expand(),
+                          ),
+                        );
+                      },
                     );
                   },
                 ),

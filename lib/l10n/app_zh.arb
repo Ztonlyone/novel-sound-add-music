@@ -158,5 +158,17 @@
   "musicDesktopLyricsPermissionNeeded": "请在系统设置中允许「显示在其他应用上层」以开启桌面歌词",
   "musicDesktopLyricsPermissionDenied": "未获得悬浮窗权限，桌面歌词未开启",
   "musicDesktopLyricsUnsupported": "当前设备不支持桌面歌词",
-  "musicDesktopLyricsFailed": "桌面歌词开启失败"
+  "musicDesktopLyricsFailed": "桌面歌词开启失败",
+  "musicSpectrumFormLabel": "形态",
+  "musicSpectrumFormNeonBars": "霓虹柱状",
+  "musicSpectrumFormClassicMirror": "经典镜像",
+  "musicSpectrumFormDotMatrix": "圆点矩阵",
+  "musicSpectrumFormFlowWave": "流光曲线",
+  "musicSpectrumFormRadialAurora": "环形极光",
+  "musicSpectrumColorLabel": "配色",
+  "musicSpectrumColorTheme": "跟随主题",
+  "musicSpectrumColorNeon": "霓虹",
+  "musicSpectrumColorRainbow": "彩虹",
+  "musicSpectrumColorAurora": "极光",
+  "musicSpectrumColorCover": "封面取色"
 }

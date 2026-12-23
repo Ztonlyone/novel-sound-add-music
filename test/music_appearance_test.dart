@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 
 import 'package:fqapp/services/music_appearance.dart';
 import 'package:fqapp/services/music_library_store.dart';
+import 'package:fqapp/services/music_spectrum_style.dart';
 
 import 'support/temp_dir.dart';
 
@@ -24,27 +25,34 @@ Map<String, dynamic>? _copyConfig(Map<String, dynamic>? source) {
 class _FakeLibrary extends Fake implements MusicLibraryStore {
   Map<String, dynamic>? styleConfig;
   Map<String, dynamic>? backgroundConfig;
+  Map<String, dynamic>? spectrumConfig;
 
   bool ready = true;
   bool throwOnIsReady = false;
 
   int styleReads = 0;
   int backgroundReads = 0;
+  int spectrumReads = 0;
   int styleSaves = 0;
   int backgroundSaves = 0;
+  int spectrumSaves = 0;
   int imageSaves = 0;
   final List<String> deletedBackgrounds = <String>[];
 
   bool throwStyleRead = false;
   bool throwBackgroundRead = false;
+  bool throwSpectrumRead = false;
   bool throwStyleSave = false;
   bool throwBackgroundSave = false;
+  bool throwSpectrumSave = false;
   bool throwOnDeleteBackground = false;
 
   Completer<void>? styleSaveGate;
   Completer<void>? backgroundSaveGate;
+  Completer<void>? spectrumSaveGate;
   void Function()? onStyleSave;
   void Function()? onBackgroundSave;
+  void Function()? onSpectrumSave;
 
   Object? imageError;
   String? saveImageResult;
@@ -97,6 +105,23 @@ class _FakeLibrary extends Fake implements MusicLibraryStore {
     if (gate != null) await gate.future;
     if (throwBackgroundSave) throw StateError('background save failed');
     backgroundConfig = _copyConfig(config);
+  }
+
+  @override
+  Map<String, dynamic>? spectrumStyleConfig() {
+    spectrumReads++;
+    if (throwSpectrumRead) throw StateError('spectrum read failed');
+    return _copyConfig(spectrumConfig);
+  }
+
+  @override
+  Future<void> saveSpectrumStyleConfig(Map<String, dynamic> config) async {
+    spectrumSaves++;
+    onSpectrumSave?.call();
+    final gate = spectrumSaveGate;
+    if (gate != null) await gate.future;
+    if (throwSpectrumSave) throw StateError('spectrum save failed');
+    spectrumConfig = _copyConfig(config);
   }
 
   @override
@@ -1007,19 +1032,27 @@ void main() {
       expect(store.loaded, isFalse);
       expect(store.lyricsStyle.value, const MusicLyricsStyle());
       expect(store.background.value, const MusicBackground());
+      expect(store.spectrumStyle.value, const MusicSpectrumStyle());
       expect(fake.styleReads, 0);
       expect(fake.backgroundReads, 0);
+      expect(fake.spectrumReads, 0);
 
       const style = MusicLyricsStyle(fontSize: MusicLyricFontSize.small);
       const background = MusicBackground(presetId: 'dusk');
+      const spectrum = MusicSpectrumStyle(
+        form: SpectrumForm.flowWave,
+        colorMode: SpectrumColorMode.cover,
+      );
       final custom = MusicAppearanceStore(
         library: fake,
         initialStyle: style,
         initialBackground: background,
+        initialSpectrumStyle: spectrum,
       );
       addTearDown(custom.dispose);
       expect(custom.lyricsStyle.value, style);
       expect(custom.background.value, background);
+      expect(custom.spectrumStyle.value, spectrum);
       expect(custom.loaded, isFalse);
     });
 
@@ -1655,6 +1688,7 @@ void main() {
       var notices = 0;
       store.lyricsStyle.addListener(() => notices++);
       store.background.addListener(() => notices++);
+      store.spectrumStyle.addListener(() => notices++);
 
       store.dispose();
       expect(store.dispose, returnsNormally);
@@ -1665,6 +1699,10 @@ void main() {
         throwsA(disposedError),
       );
       expect(() => store.background.addListener(() {}), throwsA(disposedError));
+      expect(
+        () => store.spectrumStyle.addListener(() {}),
+        throwsA(disposedError),
+      );
 
       await expectLater(
         store.setLyricsStyle(
@@ -1676,16 +1714,219 @@ void main() {
         store.setBackground(const MusicBackground(presetId: 'ocean')),
         completes,
       );
+      await expectLater(
+        store.setSpectrumStyle(
+          const MusicSpectrumStyle(form: SpectrumForm.radialAurora),
+        ),
+        completes,
+      );
       expect(
         await store.importCustomBackground(<int>[1, 2, 3], 'a.png'),
         isNull,
       );
       expect(fake.styleSaves, 0);
       expect(fake.backgroundSaves, 0);
+      expect(fake.spectrumSaves, 0);
       expect(fake.imageSaves, 0);
       expect(fake.deletedBackgrounds, isEmpty);
       expect(fake.styleConfig, isNull);
       expect(fake.backgroundConfig, isNull);
+      expect(fake.spectrumConfig, isNull);
+    });
+
+    test(
+      'load restores spectrum style and locks even if the library is not ready',
+      () async {
+        final fake = _FakeLibrary()
+          ..ready = false
+          ..spectrumConfig = const MusicSpectrumStyle(
+            form: SpectrumForm.dotMatrix,
+            colorMode: SpectrumColorMode.cover,
+          ).toMap();
+        final store = MusicAppearanceStore(library: fake);
+        addTearDown(store.dispose);
+        var notices = 0;
+        store.spectrumStyle.addListener(() => notices++);
+
+        await store.load();
+
+        expect(store.loaded, isTrue);
+        expect(fake.spectrumReads, 1);
+        expect(notices, 1);
+        expect(
+          store.spectrumStyle.value,
+          const MusicSpectrumStyle(
+            form: SpectrumForm.dotMatrix,
+            colorMode: SpectrumColorMode.cover,
+          ),
+        );
+      },
+    );
+
+    test(
+      'load falls back to the default spectrum style for invalid config',
+      () async {
+        final fake = _FakeLibrary()
+          ..spectrumConfig = <String, dynamic>{
+            'form': 'bogus',
+            'colorMode': 42,
+          };
+        final store = MusicAppearanceStore(
+          library: fake,
+          initialSpectrumStyle: const MusicSpectrumStyle(
+            form: SpectrumForm.flowWave,
+            colorMode: SpectrumColorMode.rainbow,
+          ),
+        );
+        addTearDown(store.dispose);
+        var notices = 0;
+        store.spectrumStyle.addListener(() => notices++);
+
+        await store.load();
+
+        expect(store.loaded, isTrue);
+        expect(store.spectrumStyle.value, const MusicSpectrumStyle());
+        expect(notices, 1);
+
+        fake.spectrumConfig = <String, dynamic>{
+          'form': 'radialAurora',
+          'colorMode': 7,
+        };
+        final partial = MusicAppearanceStore(library: fake);
+        addTearDown(partial.dispose);
+        await partial.load();
+        expect(
+          partial.spectrumStyle.value,
+          const MusicSpectrumStyle(form: SpectrumForm.radialAurora),
+        );
+      },
+    );
+
+    test(
+      'load stays retryable until ready when all three configs are missing',
+      () async {
+        final fake = _FakeLibrary()..ready = false;
+        final store = MusicAppearanceStore(library: fake);
+        addTearDown(store.dispose);
+
+        await store.load();
+        expect(store.loaded, isFalse);
+        expect(fake.styleReads, 1);
+        expect(fake.backgroundReads, 1);
+        expect(fake.spectrumReads, 1);
+
+        fake
+          ..ready = true
+          ..spectrumConfig = const MusicSpectrumStyle(
+            form: SpectrumForm.classicMirror,
+            colorMode: SpectrumColorMode.rainbow,
+          ).toMap();
+        await store.load();
+
+        expect(store.loaded, isTrue);
+        expect(fake.spectrumReads, 2);
+        expect(
+          store.spectrumStyle.value,
+          const MusicSpectrumStyle(
+            form: SpectrumForm.classicMirror,
+            colorMode: SpectrumColorMode.rainbow,
+          ),
+        );
+      },
+    );
+
+    test(
+      'load swallows spectrum read errors and stays retryable when nothing loads',
+      () async {
+        final fake = _FakeLibrary()
+          ..ready = false
+          ..throwSpectrumRead = true;
+        final store = MusicAppearanceStore(library: fake);
+        addTearDown(store.dispose);
+
+        await store.load();
+        expect(store.loaded, isFalse);
+        expect(store.spectrumStyle.value, const MusicSpectrumStyle());
+
+        fake
+          ..throwSpectrumRead = false
+          ..ready = true
+          ..spectrumConfig = const MusicSpectrumStyle(
+            colorMode: SpectrumColorMode.theme,
+          ).toMap();
+        await store.load();
+
+        expect(store.loaded, isTrue);
+        expect(
+          store.spectrumStyle.value,
+          const MusicSpectrumStyle(colorMode: SpectrumColorMode.theme),
+        );
+      },
+    );
+
+    test(
+      'load swallows spectrum read errors and still loads other records',
+      () async {
+        final fake = _FakeLibrary()
+          ..throwSpectrumRead = true
+          ..backgroundConfig = const MusicBackground(
+            kind: MusicBackgroundKind.cover,
+          ).toMap();
+        final store = MusicAppearanceStore(library: fake);
+        addTearDown(store.dispose);
+
+        await store.load();
+
+        expect(store.loaded, isTrue);
+        expect(store.spectrumStyle.value, const MusicSpectrumStyle());
+        expect(
+          store.background.value,
+          const MusicBackground(kind: MusicBackgroundKind.cover),
+        );
+      },
+    );
+
+    test(
+      'setSpectrumStyle updates notifier before persistence finishes',
+      () async {
+        final fake = _FakeLibrary()..spectrumSaveGate = Completer<void>();
+        final store = MusicAppearanceStore(library: fake);
+        addTearDown(store.dispose);
+        var notices = 0;
+        store.spectrumStyle.addListener(() => notices++);
+        const next = MusicSpectrumStyle(
+          form: SpectrumForm.radialAurora,
+          colorMode: SpectrumColorMode.aurora,
+        );
+
+        final future = store.setSpectrumStyle(next);
+
+        expect(store.spectrumStyle.value, next);
+        expect(notices, 1);
+        expect(fake.spectrumSaves, 1);
+        expect(fake.spectrumConfig, isNull);
+
+        fake.spectrumSaveGate!.complete();
+        await future;
+        expect(fake.spectrumConfig, next.toMap());
+        expect(store.spectrumStyle.value, next);
+      },
+    );
+
+    test('setSpectrumStyle swallows persistence failures', () async {
+      final fake = _FakeLibrary()..throwSpectrumSave = true;
+      final store = MusicAppearanceStore(library: fake);
+      addTearDown(store.dispose);
+      const next = MusicSpectrumStyle(
+        form: SpectrumForm.flowWave,
+        colorMode: SpectrumColorMode.cover,
+      );
+
+      await expectLater(store.setSpectrumStyle(next), completes);
+
+      expect(fake.spectrumSaves, 1);
+      expect(fake.spectrumConfig, isNull);
+      expect(store.spectrumStyle.value, next);
     });
   });
 
@@ -1742,6 +1983,36 @@ void main() {
       expect(second.loaded, isTrue);
       expect(second.lyricsStyle.value, style);
       expect(second.background.value, background);
+    });
+
+    test('persists spectrum style and restores it on a new store', () async {
+      final first = MusicAppearanceStore(library: library);
+      addTearDown(first.dispose);
+      await first.load();
+      expect(first.loaded, isTrue);
+      const style = MusicSpectrumStyle(
+        form: SpectrumForm.dotMatrix,
+        colorMode: SpectrumColorMode.cover,
+      );
+      final changesBefore = library.changes.value;
+      final schemaBefore = Hive.box<dynamic>(
+        MusicLibraryStore.boxName,
+      ).get('meta:schemaVersion');
+
+      await first.setSpectrumStyle(style);
+
+      expect(library.spectrumStyleConfig(), style.toMap());
+      expect(library.changes.value, changesBefore);
+      expect(
+        Hive.box<dynamic>(MusicLibraryStore.boxName).get('meta:schemaVersion'),
+        schemaBefore,
+      );
+
+      final second = MusicAppearanceStore(library: library);
+      addTearDown(second.dispose);
+      await second.load();
+      expect(second.loaded, isTrue);
+      expect(second.spectrumStyle.value, style);
     });
 
     test('importCustomBackground writes a real file and restores it', () async {
