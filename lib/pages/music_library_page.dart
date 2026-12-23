@@ -12,6 +12,7 @@ import '../l10n/app_localizations.dart';
 import '../services/desktop_platform.dart';
 import '../services/music_appearance.dart';
 import '../services/music_audio_fx.dart';
+import '../services/music_desktop_lyrics.dart';
 import '../services/music_library_store.dart';
 import '../services/music_lyrics_store.dart';
 import '../services/music_picker.dart';
@@ -36,6 +37,7 @@ class MusicLibraryPage extends StatefulWidget {
     this.spectrum,
     this.appearance,
     this.imagePicker,
+    this.desktopLyrics,
     this.dockHidden,
   });
 
@@ -51,6 +53,7 @@ class MusicLibraryPage extends StatefulWidget {
   final MusicSpectrum? spectrum;
   final MusicAppearanceStore? appearance;
   final MusicImagePicker? imagePicker;
+  final MusicDesktopLyrics? desktopLyrics;
 
   /// 根壳层浮动 dock 是否随滚动隐藏；为空时回退到全局 [shellDockHidden]。
   final ValueListenable<bool>? dockHidden;
@@ -69,8 +72,11 @@ class _MusicLibraryPageState extends State<MusicLibraryPage>
   late final MusicSpectrum _spectrum;
   late final MusicAppearanceStore _appearance;
   late final MusicImagePicker _imagePicker;
+  late final MusicDesktopLyrics _desktopLyrics;
   late final bool _ownsLyricsStore;
   late final bool _ownsAppearance;
+  late final bool _ownsDesktopLyrics;
+  late final bool _usesSharedResources;
 
   ValueListenable<bool> get _dockHidden => widget.dockHidden ?? shellDockHidden;
 
@@ -94,17 +100,49 @@ class _MusicLibraryPageState extends State<MusicLibraryPage>
     _store = widget.store ?? MusicLibraryStore.instance;
     _player = widget.player ?? MusicPlayer.instance;
     _picker = widget.picker ?? MusicPicker.forPlatform();
-    _ownsLyricsStore = widget.lyricsStore == null;
-    _lyricsStore = widget.lyricsStore ?? MusicLyricsStore(library: _store);
+    final useShared =
+        widget.lyricsStore == null &&
+        widget.appearance == null &&
+        widget.desktopLyrics == null &&
+        identical(_player, MusicPlayer.instance) &&
+        identical(_store, MusicLibraryStore.instance);
+    _usesSharedResources = useShared;
+    if (useShared) {
+      _lyricsStore = MusicLyricsStore.instance;
+      _ownsLyricsStore = false;
+    } else {
+      _ownsLyricsStore = widget.lyricsStore == null;
+      _lyricsStore = widget.lyricsStore ?? MusicLyricsStore(library: _store);
+    }
     _audioFx = widget.audioFx ?? MusicAudioFx.instance;
     _spectrum = widget.spectrum ?? MusicSpectrum.instance;
-    _ownsAppearance = widget.appearance == null;
-    _appearance = widget.appearance ?? MusicAppearanceStore(library: _store);
-    if (_ownsAppearance) unawaited(_appearance.load());
+    if (useShared) {
+      _appearance = MusicAppearanceStore.instance;
+      _ownsAppearance = false;
+    } else {
+      _ownsAppearance = widget.appearance == null;
+      _appearance = widget.appearance ?? MusicAppearanceStore(library: _store);
+    }
+    if (_ownsAppearance || useShared) unawaited(_appearance.load());
+    if (useShared) {
+      _desktopLyrics = MusicDesktopLyricsController.instance;
+      _ownsDesktopLyrics = false;
+    } else {
+      _ownsDesktopLyrics = widget.desktopLyrics == null;
+      _desktopLyrics =
+          widget.desktopLyrics ??
+          MusicDesktopLyricsController(
+            player: _player,
+            lyricsStore: _lyricsStore,
+            library: _store,
+            appearance: _appearance,
+          );
+    }
     _imagePicker = widget.imagePicker ?? MusicImagePicker.forPlatform();
     WidgetsBinding.instance.addObserver(this);
     _store.changes.addListener(_reload);
     _player.addListener(_onPlayerChanged);
+    unawaited(_desktopLyrics.attach());
     unawaited(_player.restore());
     _reload();
   }
@@ -115,6 +153,7 @@ class _MusicLibraryPageState extends State<MusicLibraryPage>
     _cancelProgressSubscription();
     _store.changes.removeListener(_reload);
     _player.removeListener(_onPlayerChanged);
+    if (_ownsDesktopLyrics) _desktopLyrics.dispose();
     if (_ownsLyricsStore) _lyricsStore.dispose();
     if (_ownsAppearance) _appearance.dispose();
     // 从 Settings 等入口 pushed 的页面与根壳层页共享 MusicSpectrum.instance：
@@ -170,6 +209,10 @@ class _MusicLibraryPageState extends State<MusicLibraryPage>
     try {
       await _store.warmUp();
       if (!mounted) return;
+      // 冷启动时 box 可能尚未就绪：warmUp 成功后重试一次外观加载（幂等）。
+      if (_ownsAppearance || _usesSharedResources) {
+        unawaited(_appearance.load());
+      }
       final playlists = _store.playlists();
       final favorites = _store.playlistById(
         MusicLibraryStore.favoritesPlaylistId,
@@ -591,6 +634,7 @@ class _MusicLibraryPageState extends State<MusicLibraryPage>
               spectrum: _spectrum,
               appearance: _appearance,
               imagePicker: _imagePicker,
+              desktopLyrics: _desktopLyrics,
             ),
         transitionsBuilder: (context, animation, secondaryAnimation, child) {
           if (HomePalette.of(context).eink ||

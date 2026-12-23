@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../l10n/app_localizations.dart';
 import '../services/music_appearance.dart';
+import '../services/music_desktop_lyrics.dart';
 import '../services/music_library_store.dart';
 import '../services/music_lyrics.dart';
 import '../services/music_lyrics_store.dart';
@@ -31,6 +32,7 @@ class MusicNowPlayingPage extends StatefulWidget {
     this.spectrum,
     this.appearance,
     this.imagePicker,
+    this.desktopLyrics,
   });
 
   /// 播放器：监听进度 / 当前曲目 / 播放状态，驱动歌词高亮与底部控制。
@@ -55,11 +57,15 @@ class MusicNowPlayingPage extends StatefulWidget {
   /// 背景图选择器；为空时回退到平台实现。
   final MusicImagePicker? imagePicker;
 
+  /// 桌面歌词服务；为空时不渲染顶栏桌面歌词按钮。
+  final MusicDesktopLyrics? desktopLyrics;
+
   @override
   State<MusicNowPlayingPage> createState() => _MusicNowPlayingPageState();
 }
 
-class _MusicNowPlayingPageState extends State<MusicNowPlayingPage> {
+class _MusicNowPlayingPageState extends State<MusicNowPlayingPage>
+    with WidgetsBindingObserver {
   static const Color _einkInactiveTrackColor = Color(0xFFBDBDBD);
 
   late MusicPicker _picker;
@@ -82,10 +88,12 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage> {
   int _loadGeneration = 0;
   double? _dragValue;
   bool _lastPlaying = false;
+  bool _awaitingDesktopLyricsPermission = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _picker = widget.picker ?? MusicPicker.forPlatform();
     _imagePicker = widget.imagePicker ?? MusicImagePicker.forPlatform();
     _attachAppearance();
@@ -97,6 +105,9 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage> {
   @override
   void didUpdateWidget(covariant MusicNowPlayingPage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.desktopLyrics, widget.desktopLyrics)) {
+      _awaitingDesktopLyricsPermission = false;
+    }
     if (!identical(oldWidget.picker, widget.picker)) {
       _picker = widget.picker ?? MusicPicker.forPlatform();
     }
@@ -128,6 +139,7 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _loadGeneration++;
     _feedbackTimer?.cancel();
     _feedbackTimer = null;
@@ -137,6 +149,81 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage> {
     if (_ownsAppearance) _appearance.dispose();
     _scrollController.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) return;
+    final desktopLyrics = widget.desktopLyrics;
+    if (!_awaitingDesktopLyricsPermission || desktopLyrics == null) return;
+    _awaitingDesktopLyricsPermission = false;
+    unawaited(_enableDesktopLyricsAfterPermission(desktopLyrics));
+  }
+
+  Future<void> _enableDesktopLyricsAfterPermission(
+    MusicDesktopLyrics desktopLyrics,
+  ) async {
+    MusicDesktopLyricsOutcome outcome;
+    try {
+      outcome = await desktopLyrics.enableAfterPermission();
+    } catch (_) {
+      outcome = MusicDesktopLyricsOutcome.failed;
+    }
+    if (!mounted || !identical(desktopLyrics, widget.desktopLyrics)) return;
+    final l10n = AppLocalizations.of(context);
+    String? message;
+    switch (outcome) {
+      case MusicDesktopLyricsOutcome.enabled:
+        message = l10n.musicDesktopLyricsEnabled;
+      case MusicDesktopLyricsOutcome.permissionDenied:
+        message = l10n.musicDesktopLyricsPermissionDenied;
+      case MusicDesktopLyricsOutcome.unsupported:
+        message = l10n.musicDesktopLyricsUnsupported;
+      case MusicDesktopLyricsOutcome.failed:
+        message = l10n.musicDesktopLyricsFailed;
+      case MusicDesktopLyricsOutcome.disabled:
+      case MusicDesktopLyricsOutcome.permissionRequired:
+        message = null;
+    }
+    if (message != null) _showMessage(message);
+  }
+
+  String _desktopLyricsOutcomeMessage(
+    AppLocalizations l10n,
+    MusicDesktopLyricsOutcome outcome,
+  ) {
+    switch (outcome) {
+      case MusicDesktopLyricsOutcome.enabled:
+        return l10n.musicDesktopLyricsEnabled;
+      case MusicDesktopLyricsOutcome.disabled:
+        return l10n.musicDesktopLyricsDisabled;
+      case MusicDesktopLyricsOutcome.permissionRequired:
+        return l10n.musicDesktopLyricsPermissionNeeded;
+      case MusicDesktopLyricsOutcome.permissionDenied:
+        return l10n.musicDesktopLyricsPermissionDenied;
+      case MusicDesktopLyricsOutcome.unsupported:
+        return l10n.musicDesktopLyricsUnsupported;
+      case MusicDesktopLyricsOutcome.failed:
+        return l10n.musicDesktopLyricsFailed;
+    }
+  }
+
+  Future<void> _toggleDesktopLyrics() async {
+    final desktopLyrics = widget.desktopLyrics;
+    if (desktopLyrics == null) return;
+    MusicDesktopLyricsOutcome outcome;
+    try {
+      outcome = await desktopLyrics.toggle();
+    } catch (_) {
+      outcome = MusicDesktopLyricsOutcome.failed;
+    }
+    if (!mounted || !identical(desktopLyrics, widget.desktopLyrics)) return;
+    if (outcome == MusicDesktopLyricsOutcome.permissionRequired) {
+      _awaitingDesktopLyricsPermission = true;
+    }
+    _showMessage(
+      _desktopLyricsOutcomeMessage(AppLocalizations.of(context), outcome),
+    );
   }
 
   void _attachAppearance() {
@@ -590,6 +677,28 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage> {
               ),
             ),
           ),
+          if (widget.desktopLyrics != null)
+            ValueListenableBuilder<bool>(
+              valueListenable: widget.desktopLyrics!.enabled,
+              builder: (context, enabled, _) {
+                final color = enabled
+                    ? (eink ? Colors.black : palette.accentFill)
+                    : ink;
+                return MergeSemantics(
+                  child: Semantics(
+                    button: true,
+                    toggled: enabled,
+                    label: l10n.musicDesktopLyricsTitle,
+                    child: IconButton(
+                      key: const ValueKey('music-now-playing-desktop-lyrics'),
+                      tooltip: l10n.musicDesktopLyricsTitle,
+                      onPressed: _toggleDesktopLyrics,
+                      icon: Icon(LucideIcons.captions, size: 22, color: color),
+                    ),
+                  ),
+                );
+              },
+            ),
           if (!eink)
             IconButton(
               key: const ValueKey('music-now-playing-background'),
@@ -806,8 +915,20 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage> {
         style: activeStyle.copyWith(color: highlightColor),
       );
     }
+    final position = widget.player.positionTick.value;
+    if (line.words.isNotEmpty) {
+      return _buildWordTimedLine(
+        index,
+        line,
+        activeStyle: activeStyle,
+        baseColor: baseColor,
+        highlightColor: highlightColor,
+        position: position,
+        lineEnd: lineEnd,
+      );
+    }
     final progress = karaokeLineProgress(
-      position: widget.player.position,
+      position: position,
       lineStart: line.timestamp,
       lineEnd: lineEnd,
       trackDuration: widget.player.duration,
@@ -845,6 +966,98 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage> {
     );
   }
 
+  /// 逐词时间渲染：每个词按自身区间显示基础色 / 渐变 / 高亮色。
+  Widget _buildWordTimedLine(
+    int index,
+    LrcLine line, {
+    required TextStyle activeStyle,
+    required Color baseColor,
+    required Color highlightColor,
+    required Duration position,
+    Duration? lineEnd,
+  }) {
+    final words = line.words;
+    final spans = <InlineSpan>[];
+    for (var i = 0; i < words.length; i++) {
+      final word = words[i];
+      final start = word.timestamp;
+      Duration end;
+      if (i + 1 < words.length) {
+        end = words[i + 1].timestamp;
+      } else {
+        end =
+            line.wordEnd ??
+            karaokeLineEnd(
+              lineStart: line.timestamp,
+              lineEnd: lineEnd,
+              trackDuration: widget.player.duration,
+              charCount: line.text.characters.length,
+            );
+      }
+      if (end <= start) {
+        end = start + const Duration(milliseconds: 1);
+      }
+      final progress = karaokeRangeProgress(position, start, end);
+      final wordKey = ValueKey<String>('music-now-playing-word-$index-$i');
+      // WidgetSpan 会按外层 textScaler 对子组件统一缩放一次；内部 Text
+      // 必须禁用自身缩放，否则系统字体放大时会被二次（如 2x2=4x）放大。
+      const wordTextScaler = TextScaler.noScaling;
+      final Widget wordWidget;
+      if (progress <= 0) {
+        wordWidget = Text(
+          word.text,
+          key: wordKey,
+          textScaler: wordTextScaler,
+          style: activeStyle.copyWith(color: baseColor),
+        );
+      } else if (progress >= 1) {
+        wordWidget = Text(
+          word.text,
+          key: wordKey,
+          textScaler: wordTextScaler,
+          style: activeStyle.copyWith(color: highlightColor),
+        );
+      } else {
+        wordWidget = ShaderMask(
+          key: ValueKey<String>('music-now-playing-word-gradient-$index-$i'),
+          blendMode: BlendMode.srcIn,
+          shaderCallback: (bounds) => LinearGradient(
+            begin: Alignment.centerLeft,
+            end: Alignment.centerRight,
+            colors: <Color>[
+              highlightColor,
+              highlightColor,
+              baseColor,
+              baseColor,
+            ],
+            stops: <double>[0, progress, progress, 1],
+          ).createShader(bounds),
+          // 占位白色：实际颜色由 ShaderMask 的渐变换入。
+          child: Text(
+            word.text,
+            key: wordKey,
+            textScaler: wordTextScaler,
+            style: activeStyle.copyWith(color: Colors.white),
+          ),
+        );
+      }
+      spans.add(
+        WidgetSpan(
+          alignment: PlaceholderAlignment.baseline,
+          baseline: TextBaseline.alphabetic,
+          child: wordWidget,
+        ),
+      );
+    }
+    return KeyedSubtree(
+      key: ValueKey('music-now-playing-gradient-$index'),
+      child: Text.rich(
+        TextSpan(style: activeStyle, children: spans),
+        textAlign: TextAlign.center,
+      ),
+    );
+  }
+
   Widget _buildLine(
     int index,
     LrcLine line, {
@@ -870,9 +1083,9 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage> {
     }
     final Widget text;
     if (synced && active) {
-      // 活动行依赖播放进度（逐字渐变）；播放 tick 时仅重建这一行。
+      // 活动行依赖播放进度（逐字渐变）；positionTick 高频 tick 时仅重建这一行。
       text = AnimatedBuilder(
-        animation: widget.player,
+        animation: widget.player.positionTick,
         builder: (context, _) => _buildLineText(
           index,
           line,

@@ -287,6 +287,17 @@ class AppLocalizations {
   String get musicNowPlayingColorBlue => lookup('musicNowPlayingColorBlue');
   String get musicNowPlayingColorPurple => lookup('musicNowPlayingColorPurple');
 
+  String get musicDesktopLyricsTitle => lookup('musicDesktopLyricsTitle');
+  String get musicDesktopLyricsEnabled => lookup('musicDesktopLyricsEnabled');
+  String get musicDesktopLyricsDisabled => lookup('musicDesktopLyricsDisabled');
+  String get musicDesktopLyricsPermissionNeeded =>
+      lookup('musicDesktopLyricsPermissionNeeded');
+  String get musicDesktopLyricsPermissionDenied =>
+      lookup('musicDesktopLyricsPermissionDenied');
+  String get musicDesktopLyricsUnsupported =>
+      lookup('musicDesktopLyricsUnsupported');
+  String get musicDesktopLyricsFailed => lookup('musicDesktopLyricsFailed');
+
   static const Map<String, String> _zhMessages = <String, String>{
     'appTitle': '什锦铺',
     'navHome': '首页',
@@ -442,6 +453,13 @@ class AppLocalizations {
     'musicNowPlayingColorCyan': '青色',
     'musicNowPlayingColorBlue': '蓝色',
     'musicNowPlayingColorPurple': '紫色',
+    'musicDesktopLyricsTitle': '桌面歌词',
+    'musicDesktopLyricsEnabled': '桌面歌词已开启',
+    'musicDesktopLyricsDisabled': '桌面歌词已关闭',
+    'musicDesktopLyricsPermissionNeeded': '请在系统设置中允许「显示在其他应用上层」以开启桌面歌词',
+    'musicDesktopLyricsPermissionDenied': '未获得悬浮窗权限，桌面歌词未开启',
+    'musicDesktopLyricsUnsupported': '当前设备不支持桌面歌词',
+    'musicDesktopLyricsFailed': '桌面歌词开启失败',
   };
 
   static const Map<String, String> _zhHantMessages = <String, String>{
@@ -599,6 +617,13 @@ class AppLocalizations {
     'musicNowPlayingColorCyan': '青色',
     'musicNowPlayingColorBlue': '藍色',
     'musicNowPlayingColorPurple': '紫色',
+    'musicDesktopLyricsTitle': '桌面歌詞',
+    'musicDesktopLyricsEnabled': '桌面歌詞已開啟',
+    'musicDesktopLyricsDisabled': '桌面歌詞已關閉',
+    'musicDesktopLyricsPermissionNeeded': '請在系統設定中允許「顯示在其他應用上層」以開啟桌面歌詞',
+    'musicDesktopLyricsPermissionDenied': '未取得懸浮窗權限，桌面歌詞未開啟',
+    'musicDesktopLyricsUnsupported': '目前裝置不支援桌面歌詞',
+    'musicDesktopLyricsFailed': '桌面歌詞開啟失敗',
   };
 
   static const Map<String, String> _enMessages = <String, String>{
@@ -767,6 +792,16 @@ class AppLocalizations {
     'musicNowPlayingColorCyan': 'Cyan',
     'musicNowPlayingColorBlue': 'Blue',
     'musicNowPlayingColorPurple': 'Purple',
+    'musicDesktopLyricsTitle': 'Desktop lyrics',
+    'musicDesktopLyricsEnabled': 'Desktop lyrics on',
+    'musicDesktopLyricsDisabled': 'Desktop lyrics off',
+    'musicDesktopLyricsPermissionNeeded':
+        'Allow "display over other apps" in system settings to enable desktop lyrics',
+    'musicDesktopLyricsPermissionDenied':
+        'Overlay permission was denied; desktop lyrics not enabled',
+    'musicDesktopLyricsUnsupported':
+        'Desktop lyrics are not supported on this device',
+    'musicDesktopLyricsFailed': 'Could not enable desktop lyrics',
   };
 }
 

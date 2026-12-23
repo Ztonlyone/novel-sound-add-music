@@ -37,12 +37,24 @@ class _FakePlayer extends ChangeNotifier implements MusicPlayer {
   MusicTrack? _current;
   bool _playing = false;
 
+  @override
+  final ValueNotifier<Duration> positionTick = ValueNotifier<Duration>(
+    Duration.zero,
+  );
+
+  void _syncPositionTick() {
+    if (positionTick.value != Duration.zero) {
+      positionTick.value = Duration.zero;
+    }
+  }
+
   final List<({List<MusicTrack> queue, int index})> playCalls =
       <({List<MusicTrack> queue, int index})>[];
   Object? playError;
 
   void setCurrent(MusicTrack? track) {
     _current = track;
+    _syncPositionTick();
     notifyListeners();
   }
 
@@ -77,6 +89,7 @@ class _FakePlayer extends ChangeNotifier implements MusicPlayer {
     if (error != null) throw error;
     if (tracks.isEmpty) return;
     _current = tracks[index.clamp(0, tracks.length - 1)];
+    _syncPositionTick();
     notifyListeners();
   }
 
@@ -108,7 +121,9 @@ class _FakePlayer extends ChangeNotifier implements MusicPlayer {
   Future<void> previous() async {}
 
   @override
-  Future<void> seek(Duration position) async {}
+  Future<void> seek(Duration position) async {
+    _syncPositionTick();
+  }
 
   @override
   Future<void> stop() async {
@@ -120,6 +135,7 @@ class _FakePlayer extends ChangeNotifier implements MusicPlayer {
   Future<void> stopIfTrack(String id) async {
     if (_current?.id != id) return;
     _current = null;
+    _syncPositionTick();
     notifyListeners();
   }
 }

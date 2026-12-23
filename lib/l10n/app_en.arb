@@ -151,5 +151,12 @@
   "musicNowPlayingColorGreen": "Green",
   "musicNowPlayingColorCyan": "Cyan",
   "musicNowPlayingColorBlue": "Blue",
-  "musicNowPlayingColorPurple": "Purple"
+  "musicNowPlayingColorPurple": "Purple",
+  "musicDesktopLyricsTitle": "Desktop lyrics",
+  "musicDesktopLyricsEnabled": "Desktop lyrics on",
+  "musicDesktopLyricsDisabled": "Desktop lyrics off",
+  "musicDesktopLyricsPermissionNeeded": "Allow \"display over other apps\" in system settings to enable desktop lyrics",
+  "musicDesktopLyricsPermissionDenied": "Overlay permission was denied; desktop lyrics not enabled",
+  "musicDesktopLyricsUnsupported": "Desktop lyrics are not supported on this device",
+  "musicDesktopLyricsFailed": "Could not enable desktop lyrics"
 }

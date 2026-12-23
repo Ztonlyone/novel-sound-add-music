@@ -5,6 +5,49 @@
 
 ---
 
+## 2026-12-23 逐字卡拉 OK 时间标签 + 桌面歌词（候选功能，计划 §11）
+
+### 结论 / 决策
+
+- 用户选定先做两项候选功能：**K（逐字卡拉 OK 时间标签）** 与 **D（Android 系统悬浮桌面歌词）**；均按契约 `D:/flutter-install/verify/karaoke-desktop-lyrics-contract.md` 完成，并更新计划 §11/状态表/交付摘要。
+- **K1 增强 LRC 逐字解析**：`lib/services/music_lyrics.dart` 新增 `LrcWord`、扩展 `LrcLine`（`words`/`wordEnd`/`hasWordTimings`/相等性/toString）；内联 `<mm:ss.xx>` / `<mm:ss:xx>` / `<mm:ss.xxx>` / `<m:ss>` 解析为逐词时间：词/行/wordEnd 统一应用 `[offset:]`，`words` 拼接严格等于 `text`（首词去前导、末词去尾随、内部空白保留）、空白块并入前词、连续空标签后者生效、尾标签作 `wordEnd`、多行时间展开共享不可变 `words`/`wordEnd`、空/仅标签行保留占位；无标签行保持旧行为（纯文本 `synced=false`、稳定排序、旧测试全兼容）。新增 fixture `test/fixtures/music/lyrics/karaoke.lrc`（中文逐字/英文按词/尾标签/offset/多行/空白/无标签）。
+- **K2 高频位置 ticker**：`MusicPlayer.positionTick`（`ValueNotifier<Duration>`）在每个原生 position 事件（约 200ms）立即更新，不改变既有 1s `notifyListeners` 节流；`restore`/`_load`/`seek`（含无 player）/`stop`/`_haltPlayer`/`_releasePlayer`/队列清空/完成回零等位置变化处同步；4 个 `implements MusicPlayer` 测试 fake 补 `positionTick`。`lib/services/music_appearance.dart` 新增 `karaokeLineEnd`（`lineEnd > lineStart` → `trackDuration > lineStart` → `lineStart + max(1200ms, chars*220ms)`）、`karaokeRangeProgress`（微秒精度、clamp 0..1、`end<=start` 语义）与 `MusicAppearanceStore.instance` 共享实例。
+- **K UI**：`lib/pages/music_now_playing_page.dart` 活动同步行 `AnimatedBuilder` 改监听 `player.positionTick`；活动行且 `!eink && karaokeGradient && line.words.isNotEmpty` 按词渲染：每词 `start=word.timestamp`、`end=下一词/line.wordEnd/karaokeLineEnd`，`progress<=0` 基础色、`>=1` 高亮色、中间 `ShaderMask(BlendMode.srcIn)` 左→右渐变；每词 `Text` 显式 `textScaler: TextScaler.noScaling`（修复 `WidgetSpan` 二次缩放），`Text.rich` + baseline `WidgetSpan` 正常换行居中（不再 `FittedBox` 整行缩小），外层 key `music-now-playing-gradient-$index`、每词 key `music-now-playing-word-$index-$wi`、渐变 key `music-now-playing-word-gradient-$index-$wi`；无词行/渐变关/墨水屏走既有整行逻辑。
+- **D1 原生悬浮歌词**：新 `android/app/src/main/kotlin/com/fqapp/fqapp/MusicDesktopLyricsPlugin.kt`（插件 + `OverlayLyricsView` + 缓存 `OverlayPlan`）；MethodChannel `fqapp/music_desktop_lyrics`：`isSupported`/`hasPermission`/`requestPermission`（`ACTION_MANAGE_OVERLAY_PERMISSION` + package Uri + NEW_TASK）/`show`/`update`/`hide`/`isShowing`；EventChannel `fqapp/music_desktop_lyrics/events` 发 `{type:"closed"}`；`TYPE_APPLICATION_OVERLAY`（API<26 `TYPE_PHONE`）`FLAG_NOT_FOCUSABLE|FLAG_LAYOUT_IN_SCREEN`；自绘半透明圆角面板：当前行大字（自动缩字）+下一行小字、按 `words[].startMs/endMs` 逐词 `clipRect` 高亮/无词整行进度/`karaokeGradient=false` 整行高亮、fallback 标题/副标题、文字阴影、`basePosition + elapsedRealtime` 按帧平滑（30fps 缓存计划）、**独立右侧 40dp 关闭列**（文本裁在内容区、× 热区只在关闭列，不再与歌词重叠）、`OverlaySafeArea`（API30+ `maximumWindowMetrics` + systemBars/displayCutout insets；低版本 displayMetrics + status/nav 资源）clamp 初始/拖动/旋转、失效 view 重建与权限收回清理、`fontSize` clamp 8–48、面板高 ≤ 安全高 60%、未拖动非关闭才 `performClick`、`contentDescription` 随当前行、全路径 try/catch 日志 Tag `MusicDesktopLyrics`；`MainActivity` 注册一行；Manifest 新增 `SYSTEM_ALERT_WINDOW`（带注释）、README 隐私第 5 条。
+- **D2 Dart 控制**：新 `lib/services/music_desktop_lyrics.dart`：`MusicDesktopLyrics` 抽象接口 + `MusicDesktopLyricsOutcome{enabled,disabled,permissionRequired,permissionDenied,unsupported,failed}` + `MusicDesktopLyricsController`（`instance` 共享单例；`enabled` notifier；**单 Future 链串行队列**串行化 `toggle`/`enableAfterPermission`/`disable`/`attach` 监听回调/`_activate`/`_syncTrack`；show 返回后复核 disposed/无当前曲目/切歌，stale 不误 hide 新窗口、dispose 强制最终 hide；`attach` 先查支持再订阅事件避免缺插件异常；恢复持久化开启并检查权限；`closed` 事件回写关闭；曲目/歌词/样式/播放变化驱动 `show`/`update`/`hide`；payload 纯函数 `buildDesktopLyricsPayload/buildDesktopLyricsStyle/buildDesktopLyricsUpdate` 与颜色/字号映射（auto/白/粉/红/橙/黄/绿/青/蓝/紫与全屏页一致，字号 17/20/24））；`MusicLibraryStore` 新增同箱 `state:desktop_lyrics`（`desktopLyricsConfig/saveDesktopLyricsConfig` 容错/`_serialize`/不 bump changes/schema 不变）。
+- **D UI**：`MusicLibraryPage` 可选 `desktopLyrics`；生产默认单例（默认 player/store/lyricsStore/appearance 相同）走 `useShared`：共享 `MusicLyricsStore.instance`、`MusicAppearanceStore.instance`（**并在 `.load()` 未就绪时随 `_reload` warmUp 后重试**）、`MusicDesktopLyricsController.instance`；非共享自建 controller 并 `attach`，仅 owned 时 dispose；`NowPlayingPage` 顶栏背景按钮左侧新增 `music-now-playing-desktop-lyrics`（`LucideIcons.captions`，`ValueListenableBuilder` 驱动 on 高亮，`MergeSemantics`+`Semantics(button/toggled/label)`），按 outcome 显示 6 种 l10n 反馈；页面混入 `WidgetsBindingObserver`，`permissionRequired` 后 `resumed` 自动 `enableAfterPermission` 并反馈（成功/拒绝/不支持/失败），await 后 `mounted && identical` 守卫、换 controller 复位。
+- **l10n**：新增 7 个三语 key（`musicDesktopLyricsTitle/Enabled/Disabled/PermissionNeeded/PermissionDenied/Unsupported/Failed`），三份 ARB 各 **159 message keys**。
+- **独立审查（3 个只读代理：原生 / Dart 解析与控制 / UI 契约）修复**：`MusicAppearanceStore.instance` 从未 `load()`（生产共享路径持久化样式/背景重启丢失）→ 共享路径 `load()` + `_reload` warmUp 后重试；控制器并发/代际误隐藏幽灵窗 → 单 Future 链串行队列 + show 后复核 + dispose 无条件 hide（+8 项 showGate 竞态测试）；`WidgetSpan` 内 Text 二次缩放 → `TextScaler.noScaling`；整行 `FittedBox` 不换行/行高跳变 → 直接 `Text.rich` 换行居中；`useShared` 补 `widget.lyricsStore == null`；原生 × 热区压字/误关闭、无安全区 clamp、失效 view 复用/权限收回清理、拉丁字距基础/高亮两层坐标、逐帧重建排版、字号上限、performClick/无障碍、clamp try/catch；补 `karaokeLineEnd/karaokeRangeProgress` 直接测试 12 项、解析边界 5 项、`useShared` 回归测试。
+
+### 完成
+
+1. 服务：`lib/services/music_lyrics.dart`（LrcWord/words/wordEnd）；`music_player.dart`（positionTick）；`music_appearance.dart`（karaokeLineEnd/karaokeRangeProgress/instance）；`music_desktop_lyrics.dart`（新）；`music_library_store.dart`（state:desktop_lyrics）。
+2. 原生/权限：新 `MusicDesktopLyricsPlugin.kt`；`MainActivity.kt` 注册；`AndroidManifest.xml` +`SYSTEM_ALERT_WINDOW`；`README.md` 隐私第 5 条。
+3. UI：`lib/pages/music_now_playing_page.dart`（逐词渲染/ticker/桌面歌词按钮+生命周期）；`lib/pages/music_library_page.dart`（controller 共享/自建/attach/透传、shared 外观加载与 warmUp 重试）。
+4. l10n：三份 ARB + `app_localizations.dart`（+7 key，共 159 message keys）。
+5. 测试：新 `music_desktop_lyrics_test.dart`（**52**）、`test/fixtures/music/lyrics/karaoke.lrc`；`music_lyrics_test` 48→**53**；`music_player_test` 16→**19**；`music_now_playing_page_test` 66→**75**（另 4 测试文件 fake 补 `positionTick`）；`music_appearance_test` 49→**61**；`music_library_store_test` 97→**99**；`music_library_page_test` 44→**46**；`music_lyrics_store_test` 桩补 `desktopLyricsConfig`；CI 清单 26→**27**。
+6. 文档：`../后续功能详细计划-2026-12-22.md` §11 与执行状态/交付；新 `../交接文档-2026-12-23-卡拉OK与桌面歌词.md`；`D:/flutter-install/verify/RUNBOOK.md` §17。
+
+### 验证结果
+
+- `flutter analyze --no-pub`：**No issues found**；改动/新增 Dart 文件 `dart format --output=none --set-exit-if-changed` **0 changed**；`git diff --check` 干净；新文件 LF。
+- 合并 **27 个测试文件 922 项全过**（`music_desktop_lyrics_test` 52、`music_now_playing_page_test` 75、`music_library_page_test` 46、`music_appearance_test` 61、`music_lyrics_test` 53、`music_player_test` 19、`music_library_store_test` 99 等）；Android `:app:compileDebugKotlin` BUILD SUCCESSFUL。
+- APK（`D:/flutter-install/apk/`）：
+  - 首轮验证包 `karaoke-20261223`：普通 109,244,675 B sha1 `769a3df75cdbfe46c0367de56806a80a996a052b`；共存 109,247,275 B sha1 `6e2d893f988d00059b1b41ca697daf35211a41bf`。
+  - 最终修复包 `karaoke2-20261223`：普通 `D:/flutter-install/apk/novel-sound-music-debug-arm64-1.0.207-karaoke2-20261223.apk`（109,229,955 B，sha1 `f5c17697fca7c96486a1ab95d98a19fab70afefc`，`com.fqapp.fqapp`/什锦铺）；共存 `D:/flutter-install/apk/novel-sound-music-coexist-debug-arm64-1.0.207-karaoke2-20261223.apk`（109,229,955 B，sha1 `04b6c658e2d3ab1c4b75686edaa86cab8f02db37`，`com.fqapp.fqapp.mod`/什锦铺·改，`FQAPP_COEXIST=true` 构建）。
+- 模拟器首轮（`karaoke-20261223`，`kd_*` 证据）：逐字全屏页 5 行新歌词正常；像素探针 0.72/0.81/0.96/1.23/1.40/1.53/1.73s 中文按词边界推进（OK 分割点匹配）；英文 2.49/2.82/3.33s 按词；末行 1.7/7.0/7.4/7.7s 逐字；无标签行 6.50/6.55s 整行左粉右黄；渐变关整行纯粉；权限流程：按钮→系统「Display over other apps」→ BACK 拒绝提示「未获得悬浮窗权限，桌面歌词未开启」、无悬浮窗、按钮 off；再次进入设置开启→返回自动续开「桌面歌词已开启」+ `TYPE_APPLICATION_OVERLAY` 出现；HOME 跨应用逐帧像素证实逐字/整行进度实时推进；拖动 `[42,315]→[443,666]→[45,238]`；样式联动（白/青/大）生效；× 关闭→overlay 移除+按钮 off+持久化 false；重开恢复上次位置；`force-stop` 冷启→附着后打开音乐 tab 自动恢复 overlay（`lines=5 positionMs=628`）；无歌词 `large 60m` fallback「large 60m」不崩；回归/日志无异常（`kd_logcat_full.txt`/`kd_applog.txt`）。发现：冷启后样式面板回默认（初始包未含共享外观加载与就绪重试）；6.29s 处 ticker 有 ~0.3s 滞后（调试模拟器卡顿观察）。
+- 模拟器二轮（`karaoke2` 修复包，`kd2_*` 证据）：安装保留 13 曲/4 lrc/1 背景；强杀冷启后歌词样式面板保持持久化「标准/绿色/青色/逐字渐变开」；开启桌面歌词→HOME 显示悬浮窗（持久化绿/青样式、`large 60m`+本地音乐 fallback、× 位于独立右列不压字），窗口 `TYPE_APPLICATION_OVERLAY` `appop=SYSTEM_ALERT_WINDOW`；拖到左上角被 clamp 至 `(0,128)`（状态栏安全区内）；切逐字曲 `lyrics demo track` 悬浮窗 `lines=5` 显示逐词高亮（截屏 `kd2_ov_k1.png`）；点 × → 窗口移除、按钮 `checked=false`、日志 `native close`；logcat 0 FATAL/ANR/E flutter/overflow/Unhandled、app.log `[E]` 0；共存 `karaoke2` 安装 `.mod`/什锦铺·改、两包并存（冷启共存包出现既有共存环境启动加载慢/超时，普通包数据 4 lrc/1 背景完好）。无新增功能性 bug。
+
+### 遗留 / 注意
+
+- 桌面歌词仅 Android（系统悬浮窗 `SYSTEM_ALERT_WINDOW` 特殊权限，需用户主动开启并在系统设置授权）；iOS/桌面/iPad 不显示该功能（`isSupported=false` 安全降级）；OEM（MIUI/HyperOS/ColorOS 等）可能有独立悬浮窗开关或受限设置，权限页跳转失败/无法授权时安全返回 failed，未在真机验证。
+- 锁屏/系统敏感界面下 `TYPE_APPLICATION_OVERLAY` 可能被系统隐藏（平台行为）；息屏深睡依赖 Dart 每秒 update 对齐；悬浮窗随应用进程结束消失（前台服务保活期间跨应用显示）。
+- 无原生 Kotlin 单测（悬浮窗与 Canvas 绘制靠编译 + 模拟器实测）；渐细 `FittedBox` 已移除，极长无空格词由内部 Text 换行；桌面歌词 `contentDescription` 仅作基础无障碍，未实现 ExploreByTouchHelper。
+- 逐字渐变更新节拍约 200ms（原生 position 事件），调试模拟器偶有 ~0.3s 卡顿观察；旧 `MusicLyricsSheet` 仍不渲染逐字（全屏播放页与桌面歌词支持）。
+- 共存包冷启动偶发启动超时/加载慢为既有共存环境问题（后端端口 18921 占用回退 18922），非本轮改动引入。
+
+---
+
 ## 2026-12-22（夜·改进）音乐体验 5 项：全屏播放页/背景 + 控制栏沉底与播放条频谱 + TAB 调序 + 频谱保持 + 歌词样式
 
 ### 结论 / 决策

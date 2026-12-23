@@ -5,6 +5,34 @@ import 'dart:typed_data';
 import 'package:charset/charset.dart' show gbk;
 import 'package:flutter/foundation.dart';
 
+/// 增强 LRC 内联标签解析出的逐词时间片段。
+///
+/// [timestamp] 是**已应用 `[offset:]` 后的有效时间**，可直接与播放位置比较。
+@immutable
+class LrcWord {
+  const LrcWord({required this.timestamp, required this.text});
+
+  /// 有效时间（已应用 `[offset:]`）。
+  final Duration timestamp;
+
+  /// 该词片段的文本；所有词拼接后严格等于所在 [LrcLine.text]。
+  final String text;
+
+  /// 与计划文档命名兼容的别名。
+  Duration get time => timestamp;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is LrcWord && other.timestamp == timestamp && other.text == text;
+
+  @override
+  int get hashCode => Object.hash(timestamp, text);
+
+  @override
+  String toString() => 'LrcWord(${timestamp.inMilliseconds}ms, "$text")';
+}
+
 /// 一行已解析的 LRC 歌词。
 ///
 /// [timestamp] 是**已应用 `[offset:]` 后的有效时间**：原始时间减去
@@ -12,7 +40,12 @@ import 'package:flutter/foundation.dart';
 /// 也可直接作为点击跳转的 seek 目标。
 @immutable
 class LrcLine {
-  const LrcLine({required this.timestamp, required this.text});
+  const LrcLine({
+    required this.timestamp,
+    required this.text,
+    this.words = const <LrcWord>[],
+    this.wordEnd,
+  });
 
   /// 有效显示时间（已应用 `[offset:]`；负数允许，表示早于 0 秒）。
   final Duration timestamp;
@@ -21,8 +54,17 @@ class LrcLine {
   /// 空字符串（空白文本行）代表间奏等占位行，保留在时间轴上但不参与高亮。
   final String text;
 
+  /// 逐词时间片段（不可变列表）；没有内联标签时为 `const []`。
+  final List<LrcWord> words;
+
+  /// 行尾内联结束标签的时间（已应用 `[offset:]`）；无则 `null`。
+  final Duration? wordEnd;
+
   /// 与计划文档命名兼容的别名。
   Duration get time => timestamp;
+
+  /// 是否带逐词时间标签。
+  bool get hasWordTimings => words.isNotEmpty;
 
   /// 空文本占位行。
   bool get isBlank => text.trim().isEmpty;
@@ -30,13 +72,25 @@ class LrcLine {
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is LrcLine && other.timestamp == timestamp && other.text == text;
+      other is LrcLine &&
+          other.timestamp == timestamp &&
+          other.text == text &&
+          listEquals(other.words, words) &&
+          other.wordEnd == wordEnd;
 
   @override
-  int get hashCode => Object.hash(timestamp, text);
+  int get hashCode =>
+      Object.hash(timestamp, text, Object.hashAll(words), wordEnd);
 
   @override
-  String toString() => 'LrcLine(${timestamp.inMilliseconds}ms, "$text")';
+  String toString() {
+    final extras = <String>[
+      if (words.isNotEmpty) 'words: ${words.length}',
+      if (wordEnd != null) 'wordEnd: ${wordEnd!.inMilliseconds}ms',
+    ];
+    return 'LrcLine(${timestamp.inMilliseconds}ms, "$text"'
+        '${extras.isEmpty ? '' : ', ${extras.join(', ')}'})';
+  }
 }
 
 /// LRC 头部的元数据标签（`[ti:]`、`[ar:]`、`[al:]`、`[by:]`、`[offset:]`）。
@@ -224,7 +278,7 @@ abstract final class LrcParser {
   static final RegExp _metadataPattern = RegExp(r'^\[([A-Za-z]+):(.*)\]$');
   static final RegExp _genericTagPattern = RegExp(r'^\[[^\[\]:]+:.*\]$');
   static final RegExp _inlineTimePattern = RegExp(
-    r'<\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?>',
+    r'<(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?>',
   );
   static final RegExp _offsetPattern = RegExp(r'^[+-]?\d+$');
 
@@ -352,9 +406,9 @@ abstract final class LrcParser {
       }
 
       if (times.isNotEmpty) {
-        final lyricText = _cleanLyricText(line.substring(cursor));
+        final lyric = _parseInlineLyric(line.substring(cursor), times.first);
         for (final time in times) {
-          timedEntries.add(_TimedEntry(time, lyricText));
+          timedEntries.add(_TimedEntry(time, lyric));
         }
         continue;
       }
@@ -379,13 +433,13 @@ abstract final class LrcParser {
 
     if (timedEntries.isNotEmpty) {
       final shift = Duration(milliseconds: metadata.offsetMs);
-      final indexed = <({Duration timestamp, int order, String text})>[];
+      final indexed = <({Duration timestamp, int order, _TimedEntry entry})>[];
       for (var i = 0; i < timedEntries.length; i++) {
         final entry = timedEntries[i];
         indexed.add((
           timestamp: entry.timestamp - shift,
           order: i,
-          text: entry.text,
+          entry: entry,
         ));
       }
       // 显式按输入顺序决胜，保证相同时间戳的稳定排序（List.sort 不保证稳定）。
@@ -393,9 +447,47 @@ abstract final class LrcParser {
         final byTime = a.timestamp.compareTo(b.timestamp);
         return byTime != 0 ? byTime : a.order.compareTo(b.order);
       });
+      // 多行时间展开共享同一行正文（同一组不可变 words/wordEnd）：同源
+      // 解析结果只做一次 offset 平移。
+      final shifted =
+          <_ParsedLyric, ({List<LrcWord> words, Duration? wordEnd})>{};
+      ({List<LrcWord> words, Duration? wordEnd}) shiftLyric(
+        _ParsedLyric lyric,
+      ) {
+        return shifted.putIfAbsent(lyric, () {
+          if (lyric.rawWords.isEmpty) {
+            return (
+              words: const <LrcWord>[],
+              wordEnd: lyric.rawWordEnd == null
+                  ? null
+                  : lyric.rawWordEnd! - shift,
+            );
+          }
+          return (
+            words: List<LrcWord>.unmodifiable(<LrcWord>[
+              for (final word in lyric.rawWords)
+                LrcWord(timestamp: word.timestamp - shift, text: word.text),
+            ]),
+            wordEnd: lyric.rawWordEnd == null
+                ? null
+                : lyric.rawWordEnd! - shift,
+          );
+        });
+      }
+
       final lines = List<LrcLine>.unmodifiable(<LrcLine>[
-        for (final entry in indexed)
-          LrcLine(timestamp: entry.timestamp, text: entry.text),
+        for (final item in indexed)
+          () {
+            final entry = item.entry;
+            final lyric = entry.lyric;
+            final timing = shiftLyric(lyric);
+            return LrcLine(
+              timestamp: item.timestamp,
+              text: lyric.text,
+              words: timing.words,
+              wordEnd: timing.wordEnd,
+            );
+          }(),
       ]);
       return LrcDocument(lines: lines, metadata: metadata);
     }
@@ -409,6 +501,108 @@ abstract final class LrcParser {
     }
 
     return LrcDocument(lines: const <LrcLine>[], metadata: metadata);
+  }
+
+  /// 解析一行正文（已去掉行首时间标签）的内联逐词时间。
+  ///
+  /// 返回的 [LrcWord.timestamp] / [_ParsedLyric.rawWordEnd] 仍是未应用
+  /// `[offset:]` 的原始时间。
+  static _ParsedLyric _parseInlineLyric(
+    String rawBody,
+    Duration lineTimestamp,
+  ) {
+    final matches = _inlineTimePattern.allMatches(rawBody).toList();
+    if (matches.isEmpty) {
+      return _ParsedLyric(
+        text: _cleanLyricText(rawBody),
+        rawWords: const <LrcWord>[],
+      );
+    }
+
+    // 逐个标签切分：首个标签前的文本归属行时间，其余文本归属其前一个标签。
+    final pieces = <({Duration timestamp, String text})>[];
+    final first = matches.first;
+    if (first.start > 0) {
+      pieces.add((
+        timestamp: lineTimestamp,
+        text: rawBody.substring(0, first.start),
+      ));
+    }
+    for (var i = 0; i < matches.length; i++) {
+      final match = matches[i];
+      final start = match.end;
+      final end = i + 1 < matches.length
+          ? matches[i + 1].start
+          : rawBody.length;
+      pieces.add((
+        timestamp: _durationFromMatch(match),
+        text: rawBody.substring(start, end),
+      ));
+    }
+
+    final stripped = pieces.map((piece) => piece.text).join();
+    final text = stripped.trim();
+    if (text.isEmpty) {
+      Duration? wordEnd;
+      final last = matches.last;
+      if (rawBody.substring(last.end).trim().isEmpty) {
+        wordEnd = _durationFromMatch(last);
+      }
+      return _ParsedLyric(
+        text: '',
+        rawWords: const <LrcWord>[],
+        rawWordEnd: wordEnd,
+      );
+    }
+
+    // 仅裁剪整体首尾空白，保证 words 拼接严格等于 text（块内空白保留）。
+    final startIndex = stripped.indexOf(text);
+    final endIndex = startIndex + text.length;
+    var offset = 0;
+    final clipped = <({Duration timestamp, String text})>[];
+    for (final piece in pieces) {
+      final pieceStart = offset;
+      final pieceEnd = offset + piece.text.length;
+      offset = pieceEnd;
+      if (pieceEnd <= startIndex || pieceStart >= endIndex) continue;
+      final from = pieceStart < startIndex ? startIndex : pieceStart;
+      final to = pieceEnd > endIndex ? endIndex : pieceEnd;
+      if (to > from) {
+        clipped.add((
+          timestamp: piece.timestamp,
+          text: piece.text.substring(from - pieceStart, to - pieceStart),
+        ));
+      }
+    }
+
+    final words = <LrcWord>[];
+    for (final piece in clipped) {
+      if (piece.text.trim().isEmpty) {
+        // 标签间仅空白的块并入前一词，避免产生空词并保持拼接一致。
+        if (words.isNotEmpty) {
+          final previous = words.removeLast();
+          words.add(
+            LrcWord(
+              timestamp: previous.timestamp,
+              text: previous.text + piece.text,
+            ),
+          );
+        }
+        continue;
+      }
+      words.add(LrcWord(timestamp: piece.timestamp, text: piece.text));
+    }
+
+    Duration? wordEnd;
+    final last = matches.last;
+    if (rawBody.substring(last.end).trim().isEmpty) {
+      wordEnd = _durationFromMatch(last);
+    }
+    return _ParsedLyric(
+      text: text,
+      rawWords: List<LrcWord>.unmodifiable(words),
+      rawWordEnd: wordEnd,
+    );
   }
 
   static Duration _durationFromMatch(Match match) {
@@ -548,8 +742,21 @@ String _decodeUtf16(Uint8List bytes, int start, {required bool littleEndian}) {
 }
 
 class _TimedEntry {
-  const _TimedEntry(this.timestamp, this.text);
+  const _TimedEntry(this.timestamp, this.lyric);
 
   final Duration timestamp;
+  final _ParsedLyric lyric;
+}
+
+/// 单行正文解析结果（内联标签时间仍为未应用 offset 的原始时间）。
+class _ParsedLyric {
+  const _ParsedLyric({
+    required this.text,
+    required this.rawWords,
+    this.rawWordEnd,
+  });
+
   final String text;
+  final List<LrcWord> rawWords;
+  final Duration? rawWordEnd;
 }

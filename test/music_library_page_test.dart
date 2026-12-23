@@ -18,6 +18,7 @@ import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/music_appearance.dart';
 import 'package:fqapp/services/music_audio_fx.dart';
+import 'package:fqapp/services/music_desktop_lyrics.dart';
 import 'package:fqapp/services/music_library_store.dart';
 import 'package:fqapp/services/music_lyrics.dart';
 import 'package:fqapp/services/music_lyrics_store.dart';
@@ -484,6 +485,58 @@ class _FakeImagePicker implements MusicImagePicker {
 }
 
 /// Controllable picker double; records every contract call.
+/// No-op desktop lyrics double so page tests never touch real channels.
+class _FakeDesktopLyrics implements MusicDesktopLyrics {
+  _FakeDesktopLyrics({bool initialEnabled = false})
+    : enabled = ValueNotifier<bool>(initialEnabled);
+
+  @override
+  final ValueNotifier<bool> enabled;
+
+  int attachCalls = 0;
+  int toggleCalls = 0;
+  int enableAfterPermissionCalls = 0;
+  int disableCalls = 0;
+  int disposeCalls = 0;
+  MusicDesktopLyricsOutcome toggleOutcome = MusicDesktopLyricsOutcome.enabled;
+
+  @override
+  Future<void> attach() async {
+    attachCalls++;
+  }
+
+  @override
+  Future<MusicDesktopLyricsOutcome> toggle() async {
+    toggleCalls++;
+    final outcome = toggleOutcome;
+    if (outcome == MusicDesktopLyricsOutcome.enabled) {
+      enabled.value = true;
+    } else if (outcome == MusicDesktopLyricsOutcome.disabled) {
+      enabled.value = false;
+    }
+    return outcome;
+  }
+
+  @override
+  Future<MusicDesktopLyricsOutcome> enableAfterPermission() async {
+    enableAfterPermissionCalls++;
+    enabled.value = true;
+    return MusicDesktopLyricsOutcome.enabled;
+  }
+
+  @override
+  Future<void> disable() async {
+    disableCalls++;
+    enabled.value = false;
+  }
+
+  @override
+  void dispose() {
+    disposeCalls++;
+    enabled.dispose();
+  }
+}
+
 class _FakePicker implements MusicPicker {
   MusicPickOutcome outcome = const MusicPickOutcome(cancelled: true);
   Object? pickError;
@@ -818,6 +871,17 @@ class _FakePlayer extends ChangeNotifier implements MusicPlayer {
   bool _playing = false;
 
   @override
+  final ValueNotifier<Duration> positionTick = ValueNotifier<Duration>(
+    Duration.zero,
+  );
+
+  void _syncPositionTick() {
+    if (positionTick.value != _position) {
+      positionTick.value = _position;
+    }
+  }
+
+  @override
   MusicTrack? get current =>
       _index >= 0 && _index < _queue.length ? _queue[_index] : null;
 
@@ -853,6 +917,7 @@ class _FakePlayer extends ChangeNotifier implements MusicPlayer {
       ..addAll(tracks);
     _index = tracks.isEmpty ? -1 : index.clamp(0, tracks.length - 1);
     _position = Duration.zero;
+    _syncPositionTick();
     notifyListeners();
   }
 
@@ -867,6 +932,7 @@ class _FakePlayer extends ChangeNotifier implements MusicPlayer {
     if (!hasPrevious) return;
     _index--;
     _position = Duration.zero;
+    _syncPositionTick();
     notifyListeners();
   }
 
@@ -875,18 +941,21 @@ class _FakePlayer extends ChangeNotifier implements MusicPlayer {
     if (!hasNext) return;
     _index++;
     _position = Duration.zero;
+    _syncPositionTick();
     notifyListeners();
   }
 
   @override
   Future<void> seek(Duration position) async {
     _position = position < Duration.zero ? Duration.zero : position;
+    _syncPositionTick();
     notifyListeners();
   }
 
   @override
   Future<void> stop() async {
     _position = Duration.zero;
+    _syncPositionTick();
     notifyListeners();
   }
 
@@ -989,6 +1058,7 @@ void main() {
     MusicSpectrum? spectrum,
     MusicAppearanceStore? appearance,
     MusicImagePicker? imagePicker,
+    MusicDesktopLyrics? desktopLyrics,
     ValueListenable<bool>? dockHidden,
     bool embeddedInShell = false,
     EdgeInsets? mediaPadding,
@@ -1005,6 +1075,7 @@ void main() {
       spectrum: spectrum,
       appearance: appearance,
       imagePicker: imagePicker ?? _FakeImagePicker(),
+      desktopLyrics: desktopLyrics ?? _FakeDesktopLyrics(),
       dockHidden: dockHidden,
     );
     Widget home = textScale == 1.0
@@ -3836,6 +3907,70 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(MusicNowPlayingPage), findsNothing);
       expect(find.byType(MusicLibraryPage), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('桌面歌词', () {
+    testWidgets('注入桌面歌词控制器会 attach 并传给全屏播放页，卸载时不 dispose 注入实例', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final file = audioFile('desktop-lyrics.mp3');
+      final track = trackFromMap(
+        trackMap(
+          id: 'dl1',
+          title: '桌面歌词曲',
+          filePath: file.path,
+          addedAt: 1,
+          durationMs: 60000,
+        ),
+      );
+      store = _FakeStore(tracks: [track]);
+      final player = _FakePlayer([track]);
+      final desktopLyrics = _FakeDesktopLyrics();
+      await mountPage(tester, player: player, desktopLyrics: desktopLyrics);
+      expect(desktopLyrics.attachCalls, 1);
+
+      await tester.tap(find.byKey(const ValueKey('music-open-now-playing')));
+      await tester.pumpAndSettle();
+      expect(find.byType(MusicNowPlayingPage), findsOneWidget);
+      final button = find.byKey(
+        const ValueKey('music-now-playing-desktop-lyrics'),
+      );
+      expect(button, findsOneWidget);
+      expect(desktopLyrics.enabled.value, isFalse);
+      final icon = find
+          .descendant(of: button, matching: find.byType(Icon))
+          .first;
+      expect(tester.widget<Icon>(icon).color, Colors.white);
+
+      await tester.tap(button);
+      await tester.pump();
+      expect(desktopLyrics.toggleCalls, 1);
+      expect(desktopLyrics.enabled.value, isTrue);
+      expect(tester.widget<Icon>(icon).color, isNot(Colors.white));
+      expect(find.text('桌面歌词已开启'), findsOneWidget);
+
+      await unmountPage(tester);
+      expect(desktopLyrics.disposeCalls, 0);
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('共享路径外观加载', () {
+    testWidgets('默认共享曲库页触发 MusicAppearanceStore.instance.load', (tester) async {
+      // 真实 Hive 写入在整文件 widget 测试环境下会排队挂起；改以
+      // MusicAppearanceStore.instance.loaded 由 false → true 证明 useShared
+      // 分支确实调用了共享实例的 load()（未调用则保持 false 并失败的回归）。
+      expect(MusicAppearanceStore.instance.loaded, isFalse);
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.pumpWidget(_app(const MusicLibraryPage()));
+      await tester.pumpAndSettle();
+
+      expect(MusicAppearanceStore.instance.loaded, isTrue);
+      await unmountPage(tester);
       expect(tester.takeException(), isNull);
     });
   });

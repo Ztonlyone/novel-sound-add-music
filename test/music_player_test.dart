@@ -709,6 +709,140 @@ void main() {
     await _settle();
     expect(host.callsOf('release'), hasLength(1));
   });
+
+  test(
+    'positionTick follows every native position event while notifications stay per-second',
+    () async {
+      final player = MusicPlayer.forTesting();
+      final track = _track(temp, 'tick', durationMs: 60000);
+      await player.playQueue([track], 0);
+      await _settle();
+
+      final ticks = <Duration>[];
+      void onTick() => ticks.add(player.positionTick.value);
+      player.positionTick.addListener(onTick);
+      addTearDown(() => player.positionTick.removeListener(onTick));
+      final notifications = <int>[];
+      void onNotify() => notifications.add(notifications.length + 1);
+      player.addListener(onNotify);
+      addTearDown(() => player.removeListener(onNotify));
+      ticks.clear();
+      notifications.clear();
+
+      // 同一秒内的连续 position 事件：ticker 每次都立即更新，通知只发一次。
+      await host.emit('position', 100);
+      await host.emit('position', 300);
+      expect(ticks, [
+        const Duration(milliseconds: 100),
+        const Duration(milliseconds: 300),
+      ]);
+      expect(player.positionTick.value, const Duration(milliseconds: 300));
+      expect(player.position, const Duration(milliseconds: 300));
+      expect(notifications, hasLength(1));
+
+      await host.emit('position', 700);
+      expect(ticks.last, const Duration(milliseconds: 700));
+      expect(notifications, hasLength(1));
+
+      // 进入下一秒后通知一次。
+      await host.emit('position', 1100);
+      expect(player.positionTick.value, const Duration(milliseconds: 1100));
+      expect(ticks, hasLength(4));
+      expect(notifications, hasLength(2));
+
+      // 相同值不重复写入 ticker。
+      await host.emit('position', 1100);
+      expect(ticks, hasLength(4));
+      expect(notifications, hasLength(2));
+
+      await player.stop();
+      await _settle();
+    },
+  );
+
+  test(
+    'positionTick stays in sync across restore, pending seek, load, native seek and stop',
+    () async {
+      final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+      final track = _track(temp, 'tick-sync', durationMs: 60000, addedAt: 1);
+      await box.putAll({
+        'track:${track.id}': track.toMap(),
+        'state:playback': {
+          'queueIds': [track.id],
+          'index': 0,
+          'positionMs': 5000,
+        },
+      });
+      final player = MusicPlayer.forTesting();
+      expect(player.positionTick.value, Duration.zero);
+
+      await player.restore();
+      expect(player.positionTick.value, const Duration(milliseconds: 5000));
+      expect(player.positionTick.value, player.position);
+
+      // 无 player 时 seek 直接同步 pending 位置与 ticker。
+      await player.seek(const Duration(seconds: 9));
+      expect(player.positionTick.value, const Duration(seconds: 9));
+
+      await player.toggle();
+      await _settle();
+      expect(player.positionTick.value, const Duration(seconds: 9));
+      final create = host.lastCall('create').arguments as Map;
+      expect(create['startPositionMs'], 9000);
+
+      await player.seek(const Duration(seconds: 14));
+      expect(player.positionTick.value, const Duration(seconds: 14));
+      expect(player.position, const Duration(seconds: 14));
+
+      await host.emit('position', 15500);
+      expect(player.positionTick.value, const Duration(milliseconds: 15500));
+
+      await player.stop();
+      await _settle();
+      expect(player.positionTick.value, Duration.zero);
+      expect(player.position, Duration.zero);
+
+      await player.seek(const Duration(seconds: 3));
+      expect(player.positionTick.value, const Duration(seconds: 3));
+    },
+  );
+
+  test(
+    'positionTick resets on failed load and stays aligned after player error release',
+    () async {
+      final player = MusicPlayer.forTesting();
+      final t0 = _track(temp, 'tick-fail0', durationMs: 60000, addedAt: 1);
+      final t1 = _track(temp, 'tick-fail1', durationMs: 60000, addedAt: 2);
+      await player.playQueue([t0, t1], 0);
+      await _settle();
+      await host.emit('position', 4200);
+      expect(player.positionTick.value, const Duration(milliseconds: 4200));
+
+      host.failCreate = true;
+      await player.playQueue([t0, t1], 1);
+      await _settle();
+      expect(player.error, isNotNull);
+      expect(player.positionTick.value, Duration.zero);
+      expect(player.positionTick.value, player.position);
+
+      host.failCreate = false;
+      await player.toggle();
+      await _settle();
+      expect(player.positionTick.value, Duration.zero);
+      await host.emit('position', 2500);
+      expect(player.positionTick.value, const Duration(milliseconds: 2500));
+
+      await host.emit('error', 'boom');
+      await _settle();
+      expect(player.error, isNotNull);
+      expect(player.position, const Duration(milliseconds: 2500));
+      expect(player.positionTick.value, const Duration(milliseconds: 2500));
+
+      await player.stop();
+      await _settle();
+      expect(player.positionTick.value, Duration.zero);
+    },
+  );
 }
 
 Future<void> _wait([int milliseconds = 40]) async {

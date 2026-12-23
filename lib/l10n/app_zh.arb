@@ -151,5 +151,12 @@
   "musicNowPlayingColorGreen": "绿色",
   "musicNowPlayingColorCyan": "青色",
   "musicNowPlayingColorBlue": "蓝色",
-  "musicNowPlayingColorPurple": "紫色"
+  "musicNowPlayingColorPurple": "紫色",
+  "musicDesktopLyricsTitle": "桌面歌词",
+  "musicDesktopLyricsEnabled": "桌面歌词已开启",
+  "musicDesktopLyricsDisabled": "桌面歌词已关闭",
+  "musicDesktopLyricsPermissionNeeded": "请在系统设置中允许「显示在其他应用上层」以开启桌面歌词",
+  "musicDesktopLyricsPermissionDenied": "未获得悬浮窗权限，桌面歌词未开启",
+  "musicDesktopLyricsUnsupported": "当前设备不支持桌面歌词",
+  "musicDesktopLyricsFailed": "桌面歌词开启失败"
 }

@@ -29,22 +29,36 @@ class _FakePlayer extends ChangeNotifier implements MusicPlayer {
   _FakePlayer({MusicTrack? current, Duration position = Duration.zero}) {
     _current = current;
     _position = position;
+    _syncPositionTick();
   }
 
   MusicTrack? _current;
   Duration _position = Duration.zero;
   bool _playing = false;
 
+  @override
+  final ValueNotifier<Duration> positionTick = ValueNotifier<Duration>(
+    Duration.zero,
+  );
+
+  void _syncPositionTick() {
+    if (positionTick.value != _position) {
+      positionTick.value = _position;
+    }
+  }
+
   final List<Duration> seeks = <Duration>[];
 
   void setPosition(Duration position) {
     _position = position;
+    _syncPositionTick();
     notifyListeners();
   }
 
   void setCurrent(MusicTrack? track, {Duration position = Duration.zero}) {
     _current = track;
     _position = position;
+    _syncPositionTick();
     notifyListeners();
   }
 
@@ -78,6 +92,7 @@ class _FakePlayer extends ChangeNotifier implements MusicPlayer {
     if (tracks.isEmpty) return;
     _current = tracks[index.clamp(0, tracks.length - 1)];
     _position = Duration.zero;
+    _syncPositionTick();
     notifyListeners();
   }
 
@@ -112,6 +127,7 @@ class _FakePlayer extends ChangeNotifier implements MusicPlayer {
   Future<void> seek(Duration position) async {
     seeks.add(position);
     _position = position;
+    _syncPositionTick();
     notifyListeners();
   }
 
@@ -126,6 +142,7 @@ class _FakePlayer extends ChangeNotifier implements MusicPlayer {
     if (_current?.id != id) return;
     _current = null;
     _position = Duration.zero;
+    _syncPositionTick();
     notifyListeners();
   }
 }

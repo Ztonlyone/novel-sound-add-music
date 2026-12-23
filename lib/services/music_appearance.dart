@@ -244,10 +244,47 @@ double karaokeLineProgress({
   return ((positionMs - startMs) / span).clamp(0.0, 1.0).toDouble();
 }
 
+/// 当前行的结束时间（逐词/整行进度终点）。
+///
+/// 规则：`lineEnd` 非空且晚于 `lineStart` 时取 `lineEnd`；否则
+/// `trackDuration` 非空且晚于 `lineStart` 时取 `trackDuration`；否则
+/// `lineStart + max(1200ms, charCount * 220ms)`（`charCount` 默认 8）。
+Duration karaokeLineEnd({
+  required Duration lineStart,
+  Duration? lineEnd,
+  Duration? trackDuration,
+  int charCount = 8,
+}) {
+  if (lineEnd != null && lineEnd > lineStart) return lineEnd;
+  if (trackDuration != null && trackDuration > lineStart) {
+    return trackDuration;
+  }
+  return lineStart + Duration(milliseconds: math.max(1200, charCount * 220));
+}
+
+/// 任意时间区间 `[start, end]` 内的线性进度 0..1（按微秒计算）。
+///
+/// `end <= start` 时：`position >= start` 返回 1，否则 0；
+/// `position <= start` 返回 0；`position >= end` 返回 1；其余按比例并
+/// clamp 到 0..1。
+double karaokeRangeProgress(Duration position, Duration start, Duration end) {
+  if (end <= start) return position >= start ? 1.0 : 0.0;
+  if (position <= start) return 0.0;
+  if (position >= end) return 1.0;
+  final span = end.inMicroseconds - start.inMicroseconds;
+  final elapsed = position.inMicroseconds - start.inMicroseconds;
+  return (elapsed / span).clamp(0.0, 1.0).toDouble();
+}
+
 /// 歌词样式与播放背景的持久化门面。
 ///
 /// 通知先于持久化：任何存储失败只会被吞掉，不影响当前会话的视觉状态。
 class MusicAppearanceStore {
+  /// 应用级共享实例（供桌面歌词等后台模块与页面共用同一状态）。
+  static final MusicAppearanceStore instance = MusicAppearanceStore(
+    library: MusicLibraryStore.instance,
+  );
+
   MusicAppearanceStore({
     required this.library,
     MusicLyricsStyle? initialStyle,

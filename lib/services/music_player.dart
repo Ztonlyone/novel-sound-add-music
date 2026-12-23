@@ -37,8 +37,21 @@ class MusicPlayer extends ChangeNotifier {
   Timer? _stateTimer;
   Timer? _seekSaveTimer;
   Object? _error;
+
+  /// 高频位置通知（每个原生 position 事件，约 200ms）；不触发
+  /// [notifyListeners]。
+  final ValueNotifier<Duration> positionTick = ValueNotifier<Duration>(
+    Duration.zero,
+  );
+
   final List<StreamSubscription<dynamic>> _subscriptions =
       <StreamSubscription<dynamic>>[];
+
+  void _setPositionTick(Duration value) {
+    if (positionTick.value != value) {
+      positionTick.value = value;
+    }
+  }
 
   List<MusicTrack> get queue => _queue;
   MusicTrack? get current =>
@@ -92,6 +105,7 @@ class MusicPlayer extends ChangeNotifier {
     _pendingPosition = Duration(
       milliseconds: state.positionMs < 0 ? 0 : state.positionMs,
     );
+    _setPositionTick(_pendingPosition);
     _completedHandled = false;
     notifyListeners();
   }
@@ -129,6 +143,7 @@ class MusicPlayer extends ChangeNotifier {
         await player.seek(Duration.zero);
         if (generation != _generation) return;
         _pendingPosition = Duration.zero;
+        _setPositionTick(Duration.zero);
         _lastPositionSecond = -1;
       }
       _completedHandled = false;
@@ -181,6 +196,7 @@ class MusicPlayer extends ChangeNotifier {
     final player = _player;
     if (player == null) {
       _pendingPosition = target;
+      _setPositionTick(target);
       notifyListeners();
       return;
     }
@@ -196,6 +212,7 @@ class MusicPlayer extends ChangeNotifier {
     }
     if (generation != _generation) return;
     _pendingPosition = target;
+    _setPositionTick(target);
     _completedHandled = false;
     notifyListeners();
     _scheduleSeekPersist(generation);
@@ -219,6 +236,7 @@ class MusicPlayer extends ChangeNotifier {
       ]);
       _index = -1;
       _pendingPosition = Duration.zero;
+      _setPositionTick(Duration.zero);
       _completedHandled = false;
       notifyListeners();
       await _saveState();
@@ -253,6 +271,7 @@ class MusicPlayer extends ChangeNotifier {
     _playingSynced = false;
     _durationSynced = false;
     _pendingPosition = Duration(milliseconds: startMs);
+    _setPositionTick(_pendingPosition);
     notifyListeners();
 
     await _releasePlayer();
@@ -300,6 +319,7 @@ class MusicPlayer extends ChangeNotifier {
 
     add(player.positionStream, (event) {
       final position = event as Duration;
+      _setPositionTick(position);
       if (position.inSeconds == _lastPositionSecond) return;
       _lastPositionSecond = position.inSeconds;
       notifyListeners();
@@ -369,6 +389,7 @@ class MusicPlayer extends ChangeNotifier {
     }
     if (generation != _generation) return;
     _pendingPosition = Duration.zero;
+    _setPositionTick(Duration.zero);
     _lastPositionSecond = -1;
     await _saveState();
     if (generation != _generation) return;
@@ -400,6 +421,7 @@ class MusicPlayer extends ChangeNotifier {
       }
     }
     _pendingPosition = Duration.zero;
+    _setPositionTick(Duration.zero);
     _lastPositionSecond = -1;
     _completedHandled = false;
     await _releasePlayer();
@@ -516,6 +538,7 @@ class MusicPlayer extends ChangeNotifier {
     _subscriptions.clear();
     final player = _player;
     _player = null;
+    _setPositionTick(_pendingPosition);
     if (player != null) {
       try {
         await player.dispose();

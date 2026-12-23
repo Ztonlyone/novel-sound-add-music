@@ -18,6 +18,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <!-- 频谱可视化（方案 C Visualizer）：仅在用户主动开启频谱显示时运行时申请；只分析当前播放音频，不录音、不保存 -->
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+    <!-- 桌面歌词（悬浮歌词窗）：仅在用户主动开启桌面歌词时检查并引导到系统「显示在其他应用上层」授权；用于在其他应用上层显示当前歌曲歌词 -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
     <!-- Device identity and reading data stay on-device; see
          .agents/notes/implemented/bug-fix/2026-09-18-home-geometry-and-backup.md -->
     <application

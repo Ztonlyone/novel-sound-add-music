@@ -667,6 +667,337 @@ void main() {
     });
   });
 
+  group('karaokeLineEnd 与 karaokeRangeProgress', () {
+    test('karaokeLineEnd 优先取晚于 lineStart 的 lineEnd', () {
+      expect(
+        karaokeLineEnd(
+          lineStart: const Duration(seconds: 1),
+          lineEnd: const Duration(seconds: 3),
+          trackDuration: const Duration(seconds: 10),
+          charCount: 100,
+        ),
+        const Duration(seconds: 3),
+      );
+      expect(
+        karaokeLineEnd(
+          lineStart: Duration.zero,
+          lineEnd: const Duration(seconds: 5),
+        ),
+        const Duration(seconds: 5),
+      );
+    });
+
+    test('karaokeLineEnd 在 lineEnd 为空或不晚于 lineStart 时回退 trackDuration', () {
+      expect(
+        karaokeLineEnd(
+          lineStart: const Duration(seconds: 1),
+          trackDuration: const Duration(seconds: 10),
+        ),
+        const Duration(seconds: 10),
+      );
+      expect(
+        karaokeLineEnd(
+          lineStart: const Duration(seconds: 1),
+          lineEnd: const Duration(seconds: 1),
+          trackDuration: const Duration(seconds: 10),
+        ),
+        const Duration(seconds: 10),
+      );
+      expect(
+        karaokeLineEnd(
+          lineStart: const Duration(seconds: 1),
+          lineEnd: const Duration(milliseconds: 500),
+          trackDuration: const Duration(seconds: 10),
+        ),
+        const Duration(seconds: 10),
+      );
+    });
+
+    test('karaokeLineEnd 在 trackDuration 为空或不晚于 lineStart 时按字符数回退', () {
+      expect(
+        karaokeLineEnd(lineStart: const Duration(seconds: 2), charCount: 5),
+        const Duration(milliseconds: 3200),
+      );
+      expect(
+        karaokeLineEnd(
+          lineStart: const Duration(seconds: 2),
+          trackDuration: const Duration(seconds: 2),
+          charCount: 8,
+        ),
+        const Duration(milliseconds: 3760),
+      );
+      expect(
+        karaokeLineEnd(
+          lineStart: const Duration(seconds: 2),
+          lineEnd: Duration.zero,
+          trackDuration: const Duration(seconds: 1),
+          charCount: 10,
+        ),
+        const Duration(milliseconds: 4200),
+      );
+    });
+
+    test('karaokeLineEnd 默认 charCount=8 且最小回退时长为 1200ms', () {
+      expect(
+        karaokeLineEnd(lineStart: const Duration(seconds: 1)),
+        const Duration(milliseconds: 2760),
+      );
+      expect(
+        karaokeLineEnd(lineStart: const Duration(seconds: 1), charCount: 0),
+        const Duration(milliseconds: 2200),
+      );
+      expect(
+        karaokeLineEnd(lineStart: const Duration(seconds: 1), charCount: -5),
+        const Duration(milliseconds: 2200),
+      );
+      expect(
+        karaokeLineEnd(lineStart: const Duration(seconds: 1), charCount: 5),
+        const Duration(milliseconds: 2200),
+      );
+      expect(
+        karaokeLineEnd(lineStart: const Duration(seconds: 1), charCount: 6),
+        const Duration(milliseconds: 2320),
+      );
+    });
+
+    test('karaokeLineEnd 负 lineStart 仍按同一优先级计算', () {
+      expect(
+        karaokeLineEnd(
+          lineStart: const Duration(seconds: -5),
+          lineEnd: const Duration(seconds: -2),
+          trackDuration: const Duration(seconds: 1),
+        ),
+        const Duration(seconds: -2),
+      );
+      expect(
+        karaokeLineEnd(
+          lineStart: const Duration(seconds: -5),
+          lineEnd: const Duration(seconds: -6),
+          trackDuration: Duration.zero,
+        ),
+        Duration.zero,
+      );
+      expect(
+        karaokeLineEnd(
+          lineStart: const Duration(seconds: -5),
+          lineEnd: const Duration(seconds: -6),
+          charCount: 10,
+        ),
+        const Duration(milliseconds: -2800),
+      );
+      expect(
+        karaokeLineEnd(lineStart: const Duration(seconds: -5)),
+        const Duration(milliseconds: -3240),
+      );
+    });
+
+    test('karaokeRangeProgress 在区间内线性插值', () {
+      expect(
+        karaokeRangeProgress(
+          const Duration(milliseconds: 1500),
+          const Duration(milliseconds: 1000),
+          const Duration(milliseconds: 3000),
+        ),
+        0.25,
+      );
+      expect(
+        karaokeRangeProgress(
+          const Duration(milliseconds: 2000),
+          const Duration(milliseconds: 1000),
+          const Duration(milliseconds: 3000),
+        ),
+        0.5,
+      );
+      expect(
+        karaokeRangeProgress(
+          const Duration(milliseconds: 2500),
+          const Duration(milliseconds: 1000),
+          const Duration(milliseconds: 3000),
+        ),
+        0.75,
+      );
+    });
+
+    test('karaokeRangeProgress 按微秒而非截断毫秒计算', () {
+      expect(
+        karaokeRangeProgress(
+          const Duration(milliseconds: 1000, microseconds: 500),
+          const Duration(milliseconds: 1000),
+          const Duration(milliseconds: 2000),
+        ),
+        0.0005,
+      );
+      expect(
+        karaokeRangeProgress(
+          const Duration(milliseconds: 1000, microseconds: 500),
+          const Duration(milliseconds: 1000, microseconds: 250),
+          const Duration(milliseconds: 1000, microseconds: 750),
+        ),
+        0.5,
+      );
+      expect(
+        karaokeRangeProgress(
+          const Duration(milliseconds: 1),
+          Duration.zero,
+          const Duration(milliseconds: 3),
+        ),
+        1 / 3,
+      );
+    });
+
+    test('karaokeRangeProgress 在 position <= start 时返回 0', () {
+      expect(
+        karaokeRangeProgress(
+          const Duration(milliseconds: 500),
+          const Duration(milliseconds: 1000),
+          const Duration(milliseconds: 3000),
+        ),
+        0.0,
+      );
+      expect(
+        karaokeRangeProgress(
+          const Duration(milliseconds: 1000),
+          const Duration(milliseconds: 1000),
+          const Duration(milliseconds: 3000),
+        ),
+        0.0,
+      );
+      expect(
+        karaokeRangeProgress(
+          const Duration(milliseconds: -500),
+          Duration.zero,
+          const Duration(seconds: 1),
+        ),
+        0.0,
+      );
+      expect(
+        karaokeRangeProgress(
+          const Duration(milliseconds: -1000),
+          const Duration(milliseconds: -1000),
+          const Duration(seconds: 1),
+        ),
+        0.0,
+      );
+    });
+
+    test('karaokeRangeProgress 在 position >= end 时返回 1', () {
+      expect(
+        karaokeRangeProgress(
+          const Duration(milliseconds: 3000),
+          const Duration(milliseconds: 1000),
+          const Duration(milliseconds: 3000),
+        ),
+        1.0,
+      );
+      expect(
+        karaokeRangeProgress(
+          const Duration(seconds: 5),
+          const Duration(milliseconds: 1000),
+          const Duration(milliseconds: 3000),
+        ),
+        1.0,
+      );
+    });
+
+    test('karaokeRangeProgress 处理 end <= start 的退化区间', () {
+      expect(
+        karaokeRangeProgress(
+          const Duration(milliseconds: 999),
+          const Duration(milliseconds: 1000),
+          const Duration(milliseconds: 1000),
+        ),
+        0.0,
+      );
+      expect(
+        karaokeRangeProgress(
+          const Duration(milliseconds: 1000),
+          const Duration(milliseconds: 1000),
+          const Duration(milliseconds: 1000),
+        ),
+        1.0,
+      );
+      expect(
+        karaokeRangeProgress(
+          const Duration(milliseconds: 1500),
+          const Duration(milliseconds: 1000),
+          const Duration(milliseconds: 1000),
+        ),
+        1.0,
+      );
+      expect(
+        karaokeRangeProgress(
+          const Duration(milliseconds: 1999),
+          const Duration(milliseconds: 2000),
+          const Duration(milliseconds: 1000),
+        ),
+        0.0,
+      );
+      expect(
+        karaokeRangeProgress(
+          const Duration(milliseconds: 2000),
+          const Duration(milliseconds: 2000),
+          const Duration(milliseconds: 1000),
+        ),
+        1.0,
+      );
+      expect(
+        karaokeRangeProgress(
+          const Duration(milliseconds: 2500),
+          const Duration(milliseconds: 2000),
+          const Duration(milliseconds: 1000),
+        ),
+        1.0,
+      );
+    });
+
+    test('karaokeRangeProgress 始终 clamp 在 0..1 且随位置单调不减', () {
+      const start = Duration(milliseconds: 1500);
+      const end = Duration(milliseconds: 3500);
+      var previous = 0.0;
+      for (var ms = 0; ms <= 5000; ms += 125) {
+        final progress = karaokeRangeProgress(
+          Duration(milliseconds: ms),
+          start,
+          end,
+        );
+        expect(progress, inInclusiveRange(0.0, 1.0));
+        expect(progress, greaterThanOrEqualTo(previous));
+        previous = progress;
+      }
+      expect(karaokeRangeProgress(start, start, end), 0.0);
+      expect(karaokeRangeProgress(end, start, end), 1.0);
+    });
+
+    test('karaokeLineEnd 与 karaokeRangeProgress 组合计算末词进度', () {
+      const lineStart = Duration(milliseconds: 1000);
+      final end = karaokeLineEnd(lineStart: lineStart);
+      expect(end, const Duration(milliseconds: 2760));
+      expect(
+        karaokeRangeProgress(
+          const Duration(milliseconds: 1880),
+          lineStart,
+          end,
+        ),
+        0.5,
+      );
+
+      final explicitEnd = karaokeLineEnd(
+        lineStart: lineStart,
+        lineEnd: const Duration(milliseconds: 3000),
+        trackDuration: const Duration(seconds: 10),
+      );
+      expect(explicitEnd, const Duration(milliseconds: 3000));
+      expect(
+        karaokeRangeProgress(
+          const Duration(milliseconds: 2250),
+          const Duration(milliseconds: 1500),
+          explicitEnd,
+        ),
+        0.5,
+      );
+    });
+  });
+
   group('MusicAppearanceStore (fake library)', () {
     test('starts with default or injected values before load', () {
       final fake = _FakeLibrary();

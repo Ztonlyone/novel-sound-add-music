@@ -16,6 +16,7 @@ import 'package:fqapp/pages/music_now_playing_page.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/music_appearance.dart';
+import 'package:fqapp/services/music_desktop_lyrics.dart';
 import 'package:fqapp/services/music_library_store.dart';
 import 'package:fqapp/services/music_lyrics.dart';
 import 'package:fqapp/services/music_lyrics_store.dart';
@@ -40,6 +41,7 @@ class _FakePlayer extends ChangeNotifier implements MusicPlayer {
   }) {
     _current = current;
     _position = position;
+    _syncPositionTick();
     _duration = duration;
     _playing = playing;
     _hasPrevious = hasPrevious;
@@ -53,6 +55,17 @@ class _FakePlayer extends ChangeNotifier implements MusicPlayer {
   bool _hasPrevious = false;
   bool _hasNext = false;
 
+  @override
+  final ValueNotifier<Duration> positionTick = ValueNotifier<Duration>(
+    Duration.zero,
+  );
+
+  void _syncPositionTick() {
+    if (positionTick.value != _position) {
+      positionTick.value = _position;
+    }
+  }
+
   final List<Duration> seeks = <Duration>[];
   int toggleCalls = 0;
   int nextCalls = 0;
@@ -60,12 +73,14 @@ class _FakePlayer extends ChangeNotifier implements MusicPlayer {
 
   void setPosition(Duration position) {
     _position = position;
+    _syncPositionTick();
     notifyListeners();
   }
 
   void setCurrent(MusicTrack? track, {Duration position = Duration.zero}) {
     _current = track;
     _position = position;
+    _syncPositionTick();
     notifyListeners();
   }
 
@@ -115,6 +130,7 @@ class _FakePlayer extends ChangeNotifier implements MusicPlayer {
     if (tracks.isEmpty) return;
     _current = tracks[index.clamp(0, tracks.length - 1)];
     _position = Duration.zero;
+    _syncPositionTick();
     notifyListeners();
   }
 
@@ -163,6 +179,7 @@ class _FakePlayer extends ChangeNotifier implements MusicPlayer {
       await gate.future;
     }
     _position = position;
+    _syncPositionTick();
     notifyListeners();
   }
 
@@ -177,6 +194,7 @@ class _FakePlayer extends ChangeNotifier implements MusicPlayer {
     if (_current?.id != id) return;
     _current = null;
     _position = Duration.zero;
+    _syncPositionTick();
     notifyListeners();
   }
 }
@@ -369,6 +387,73 @@ class _FakeImagePicker implements MusicImagePicker {
   }
 }
 
+class _FakeDesktopLyrics implements MusicDesktopLyrics {
+  _FakeDesktopLyrics({bool enabled = false})
+    : enabled = ValueNotifier<bool>(enabled);
+
+  @override
+  final ValueNotifier<bool> enabled;
+
+  int attachCalls = 0;
+  int toggleCalls = 0;
+  int enableAfterPermissionCalls = 0;
+  int disableCalls = 0;
+  int disposeCalls = 0;
+
+  MusicDesktopLyricsOutcome toggleOutcome = MusicDesktopLyricsOutcome.enabled;
+  MusicDesktopLyricsOutcome enableOutcome = MusicDesktopLyricsOutcome.enabled;
+  Object? toggleError;
+  Object? enableError;
+  bool toggleUpdatesEnabled = true;
+
+  void setEnabled(bool value) => enabled.value = value;
+
+  @override
+  Future<void> attach() async {
+    attachCalls++;
+  }
+
+  @override
+  Future<MusicDesktopLyricsOutcome> toggle() async {
+    toggleCalls++;
+    final error = toggleError;
+    if (error != null) throw error;
+    final outcome = toggleOutcome;
+    if (toggleUpdatesEnabled) {
+      if (outcome == MusicDesktopLyricsOutcome.enabled) {
+        enabled.value = true;
+      } else if (outcome == MusicDesktopLyricsOutcome.disabled) {
+        enabled.value = false;
+      }
+    }
+    return outcome;
+  }
+
+  @override
+  Future<MusicDesktopLyricsOutcome> enableAfterPermission() async {
+    enableAfterPermissionCalls++;
+    final error = enableError;
+    if (error != null) throw error;
+    final outcome = enableOutcome;
+    if (toggleUpdatesEnabled && outcome == MusicDesktopLyricsOutcome.enabled) {
+      enabled.value = true;
+    }
+    return outcome;
+  }
+
+  @override
+  Future<void> disable() async {
+    disableCalls++;
+    enabled.value = false;
+  }
+
+  @override
+  void dispose() {
+    disposeCalls++;
+    enabled.dispose();
+  }
+}
+
 MusicTrack _track(
   String id, {
   String? title,
@@ -443,6 +528,7 @@ Future<void> _pumpPage(
   _FakePicker? picker,
   _FakeImagePicker? imagePicker,
   MusicAppearanceStore? appearance,
+  MusicDesktopLyrics? desktopLyrics,
   bool disableAnimations = false,
   bool eink = false,
   double textScale = 1.0,
@@ -461,6 +547,7 @@ Future<void> _pumpPage(
         picker: picker ?? _FakePicker(),
         imagePicker: imagePicker ?? _FakeImagePicker(),
         appearance: appearance,
+        desktopLyrics: desktopLyrics,
       ),
       disableAnimations: disableAnimations,
       eink: eink,
@@ -3433,5 +3520,846 @@ void main() {
     expect(backgroundRect.width, lessThanOrEqualTo(640.5));
     expect(backgroundRect.center.dx, closeTo(640, 0.5));
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('逐词渲染：positionTick 单推即可更新早期词高亮、当前词渐变与后续词基础色', (tester) async {
+    final document = LrcParser.parse(
+      '[00:10.00]<00:10.00>Hello <00:10.50>world<00:11.50>\n'
+      '[00:20.00]下一行',
+    );
+    final track = _track('t1');
+    final player = _FakePlayer(
+      current: track,
+      position: const Duration(milliseconds: 10750),
+      duration: const Duration(seconds: 30),
+    );
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+    );
+
+    Text wordText(int index, int word) => tester.widget<Text>(
+      find.byKey(ValueKey('music-now-playing-word-$index-$word')),
+    );
+    Finder wordGradient(int index, int word) =>
+        find.byKey(ValueKey('music-now-playing-word-gradient-$index-$word'));
+
+    // 初始 10.75s：词 0 已唱（高亮色），词 1 进行中（渐变），wordEnd 尚未到。
+    expect(
+      find.byKey(const ValueKey('music-now-playing-gradient-0')),
+      findsOneWidget,
+    );
+    expect(wordGradient(0, 0), findsNothing);
+    expect(wordText(0, 0).data, 'Hello ');
+    expect(wordText(0, 0).style?.color, Colors.white);
+    expect(wordText(0, 0).style?.fontSize, 18);
+    expect(wordText(0, 0).style?.fontWeight, FontWeight.w600);
+    expect(wordGradient(0, 1), findsOneWidget);
+    final mask = tester.widget<ShaderMask>(wordGradient(0, 1));
+    expect(mask.blendMode, BlendMode.srcIn);
+    expect(mask.child, isA<Text>());
+    expect((mask.child as Text).style?.color, Colors.white);
+    expect(wordText(0, 1).data, 'world');
+
+    // 仅推 positionTick（不 notifyListeners、不改 player.position）：切到
+    // 10.25s，词 0 进入渐变、词 1 回到基础色。
+    player.positionTick.value = const Duration(milliseconds: 10250);
+    await tester.pump();
+    expect(wordGradient(0, 0), findsOneWidget);
+    expect(wordText(0, 0).style?.color, Colors.white);
+    expect(wordGradient(0, 1), findsNothing);
+    expect(wordText(0, 1).style?.color, _baseAuto);
+    expect(player.position, const Duration(milliseconds: 10750));
+
+    // 继续单推 ticker 到 11.5s（wordEnd）：两个词都完成高亮，无渐变。
+    player.positionTick.value = const Duration(milliseconds: 11500);
+    await tester.pump();
+    expect(find.byType(ShaderMask), findsNothing);
+    expect(wordGradient(0, 0), findsNothing);
+    expect(wordGradient(0, 1), findsNothing);
+    expect(wordText(0, 0).style?.color, Colors.white);
+    expect(wordText(0, 1).style?.color, Colors.white);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('逐词末词使用 wordEnd；到达 wordEnd 后保持高亮', (tester) async {
+    final document = LrcParser.parse(
+      '[00:10.00]<00:10.00>A<00:10.50>B<00:11.50>\n'
+      '[00:20.00]下一行',
+    );
+    final track = _track('t1');
+    final player = _FakePlayer(
+      current: track,
+      position: const Duration(seconds: 11),
+      duration: const Duration(seconds: 30),
+    );
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+    );
+
+    // 11.0s：末词 10.5–11.5（wordEnd）进度 0.5。
+    expect(
+      find.byKey(const ValueKey('music-now-playing-word-gradient-0-1')),
+      findsOneWidget,
+    );
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey('music-now-playing-word-0-0')),
+          )
+          .style
+          ?.color,
+      Colors.white,
+    );
+
+    // 11.5s：末词完成，高亮且无渐变（仍停留活动行）。
+    player.positionTick.value = const Duration(milliseconds: 11500);
+    await tester.pump();
+    expect(find.byType(ShaderMask), findsNothing);
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey('music-now-playing-word-0-1')),
+          )
+          .style
+          ?.color,
+      Colors.white,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('逐词末词无 wordEnd 时回退到下一行开始时间 karaokeLineEnd', (tester) async {
+    final document = LrcParser.parse(
+      '[00:10.00]<00:10.00>A<00:10.50>B\n'
+      '[00:20.00]下一行',
+    );
+    final track = _track('t1');
+    final player = _FakePlayer(
+      current: track,
+      position: const Duration(seconds: 12),
+      duration: const Duration(seconds: 30),
+    );
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+    );
+
+    // 末词 10.5s 起，终点 = 下一行 20s；12s 时仍处于渐变中。
+    expect(
+      find.byKey(const ValueKey('music-now-playing-word-gradient-0-1')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('music-now-playing-gradient-0')),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('逐词末词无 wordEnd 与下一行时回退到 trackDuration', (tester) async {
+    final document = LrcParser.parse('[00:10.00]<00:10.00>A<00:10.50>B');
+    final track = _track('t1');
+    final player = _FakePlayer(
+      current: track,
+      position: const Duration(seconds: 15),
+      duration: const Duration(seconds: 30),
+    );
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+    );
+
+    // 末词终点 = 曲目时长 30s；15s 时进度约 0.23 → 仍渐变。
+    expect(
+      find.byKey(const ValueKey('music-now-playing-word-gradient-0-1')),
+      findsOneWidget,
+    );
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey('music-now-playing-word-0-0')),
+          )
+          .style
+          ?.color,
+      Colors.white,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('逐词末词无 wordEnd/trackDuration 时按字符数回退时长', (tester) async {
+    final document = LrcParser.parse('[00:10.00]<00:10.00>A<00:10.50>B');
+    final track = _track('t1');
+    final player = _FakePlayer(
+      current: track,
+      position: const Duration(seconds: 11),
+      duration: Duration.zero,
+    );
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+    );
+
+    // 行文本 "AB" 2 字：lineEnd = 10s + max(1200, 2*220) = 11.2s。
+    expect(
+      find.byKey(const ValueKey('music-now-playing-word-gradient-0-1')),
+      findsOneWidget,
+    );
+    player.positionTick.value = const Duration(milliseconds: 11200);
+    await tester.pump();
+    expect(find.byType(ShaderMask), findsNothing);
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey('music-now-playing-word-0-1')),
+          )
+          .style
+          ?.color,
+      Colors.white,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('关闭逐字渐变后逐词行退化为整行高亮文本且无逐词 key', (tester) async {
+    final document = LrcParser.parse(
+      '[00:10.00]<00:10.00>Hello <00:10.50>world<00:11.50>\n'
+      '[00:20.00]下一行',
+    );
+    final track = _track('t1');
+    final player = _FakePlayer(
+      current: track,
+      position: const Duration(milliseconds: 10250),
+      duration: const Duration(seconds: 30),
+    );
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    final appearance = MusicAppearanceStore(
+      library: store,
+      initialStyle: const MusicLyricsStyle(karaokeGradient: false),
+    );
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: appearance,
+    );
+
+    expect(find.byType(ShaderMask), findsNothing);
+    expect(
+      find.byKey(const ValueKey('music-now-playing-word-0-0')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey('music-now-playing-gradient-0')),
+      findsNothing,
+    );
+    final active = _lineText(tester, 0);
+    expect(active.data, 'Hello world');
+    expect(active.style?.color, Colors.white);
+    expect(active.style?.fontSize, 18);
+    expect(active.style?.fontWeight, FontWeight.w600);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('墨水屏逐词行无渐变与逐词 key，整行黑色加粗', (tester) async {
+    final document = LrcParser.parse(
+      '[00:10.00]<00:10.00>Hello <00:10.50>world<00:11.50>\n'
+      '[00:20.00]下一行',
+    );
+    final track = _track('t1');
+    final player = _FakePlayer(
+      current: track,
+      position: const Duration(milliseconds: 10250),
+      duration: const Duration(seconds: 30),
+    );
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      eink: true,
+    );
+
+    expect(find.byType(ShaderMask), findsNothing);
+    expect(
+      find.byKey(const ValueKey('music-now-playing-word-0-0')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey('music-now-playing-word-gradient-0-0')),
+      findsNothing,
+    );
+    final active = _lineText(tester, 0);
+    expect(active.data, 'Hello world');
+    expect(active.style?.color, Colors.black);
+    expect(active.style?.fontWeight, FontWeight.w600);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('混合文档：无词行保留整行 ShaderMask，逐词行仅活动时按词渲染', (tester) async {
+    final document = LrcParser.parse(
+      '[00:00.00]整行词\n'
+      '[00:10.00]<00:10.00>逐<00:10.50>词\n'
+      '[00:20.00]末尾',
+    );
+    final track = _track('t1');
+    final player = _FakePlayer(
+      current: track,
+      position: const Duration(seconds: 1),
+      duration: const Duration(seconds: 30),
+    );
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+    );
+
+    // 第 0 行无词：整行 ShaderMask 回归（key 直接落在 ShaderMask 上）。
+    final wholeMask = find.byKey(
+      const ValueKey('music-now-playing-gradient-0'),
+    );
+    expect(wholeMask, findsOneWidget);
+    expect(tester.widget<ShaderMask>(wholeMask), isA<ShaderMask>());
+    expect(
+      find.byKey(const ValueKey('music-now-playing-word-0-0')),
+      findsNothing,
+    );
+    // 非活动的逐词行仍为普通整行文本。
+    expect(
+      find.byKey(const ValueKey('music-now-playing-word-1-0')),
+      findsNothing,
+    );
+
+    // 切到第 1 行（逐词行）15s：第 1 行的末词渐变，第 0 行恢复普通文本。
+    player.setPosition(const Duration(seconds: 15));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('music-now-playing-gradient-0')),
+      findsNothing,
+    );
+    final wordLineKey = find.byKey(
+      const ValueKey('music-now-playing-gradient-1'),
+    );
+    expect(wordLineKey, findsOneWidget);
+    expect(tester.widget<KeyedSubtree>(wordLineKey), isA<KeyedSubtree>());
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey('music-now-playing-word-1-0')),
+          )
+          .data,
+      '逐',
+    );
+    expect(
+      find.byKey(const ValueKey('music-now-playing-word-gradient-1-1')),
+      findsOneWidget,
+    );
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey('music-now-playing-word-1-1')),
+          )
+          .data,
+      '词',
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('320dp 超长无空格逐词内部换行且不整行缩放', (tester) async {
+    final longWord = '超长逐词歌词片段' * 8;
+    final anotherWord = '${'很长的英文单词' * 6}word';
+    final document = LrcParser.parse(
+      '[00:00.00]<00:00.00>$longWord<00:02.00>$anotherWord<00:04.00>',
+    );
+    final track = _track('t1');
+    final player = _FakePlayer(
+      current: track,
+      position: const Duration(seconds: 1),
+      duration: const Duration(seconds: 10),
+    );
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      size: const Size(320, 640),
+    );
+
+    expect(tester.takeException(), isNull);
+    expect(
+      find.byKey(const ValueKey('music-now-playing-gradient-0')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('music-now-playing-word-gradient-0-0')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('music-now-playing-word-0-1')),
+      findsOneWidget,
+    );
+    // 不再整行包 FittedBox 等比缩小；长词由内部 Text 在可用宽度内换行。
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('music-now-playing-line-0')),
+        matching: find.byType(FittedBox),
+      ),
+      findsNothing,
+    );
+    final wordRect = tester.getRect(
+      find.byKey(const ValueKey('music-now-playing-word-0-0')),
+    );
+    expect(wordRect.left, greaterThanOrEqualTo(0));
+    expect(wordRect.right, lessThanOrEqualTo(320));
+    expect(wordRect.height, greaterThan(30));
+    final lineRect = tester.getRect(
+      find.byKey(const ValueKey('music-now-playing-line-0')),
+    );
+    expect(lineRect.height, greaterThan(55));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('320dp 长逐词行按宽度自动换行且行高正常', (tester) async {
+    final document = LrcParser.parse(
+      '[00:00.00]'
+      '<00:00.00>逐词歌词第一段'
+      '<00:00.50>逐词歌词第二段'
+      '<00:01.00>逐词歌词第三段'
+      '<00:01.50>逐词歌词第四段'
+      '<00:02.00>逐词歌词第五段'
+      '<00:02.50>逐词歌词第六段'
+      '<00:03.00>逐词歌词第七段'
+      '<00:03.50>逐词歌词第八段',
+    );
+    final track = _track('t1');
+    final player = _FakePlayer(
+      current: track,
+      position: const Duration(milliseconds: 1750),
+      duration: const Duration(seconds: 10),
+    );
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      size: const Size(320, 640),
+    );
+
+    expect(tester.takeException(), isNull);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('music-now-playing-line-0')),
+        matching: find.byType(FittedBox),
+      ),
+      findsNothing,
+    );
+    final firstRect = tester.getRect(
+      find.byKey(const ValueKey('music-now-playing-word-0-0')),
+    );
+    final lastRect = tester.getRect(
+      find.byKey(const ValueKey('music-now-playing-word-0-7')),
+    );
+    // 多词跨行换行，而不是被整体压到单行里。
+    expect(lastRect.top, greaterThan(firstRect.top + 10));
+    expect(firstRect.left, greaterThanOrEqualTo(0));
+    expect(firstRect.right, lessThanOrEqualTo(320));
+    expect(lastRect.left, greaterThanOrEqualTo(0));
+    expect(lastRect.right, lessThanOrEqualTo(320));
+    final lineRect = tester.getRect(
+      find.byKey(const ValueKey('music-now-playing-line-0')),
+    );
+    expect(lineRect.height, greaterThan(55));
+    expect(lineRect.height, lessThan(400));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('textScale 2.0 下逐词 Text 禁用内部缩放，只缩放一次且字号与非逐词行一致', (tester) async {
+    final document = LrcParser.parse(
+      '[00:00.00]<00:00.00>done<00:02.00>mid<00:04.00>next<00:06.00>',
+    );
+    final track = _track('t1');
+    final player = _FakePlayer(
+      current: track,
+      position: const Duration(seconds: 3),
+      duration: const Duration(seconds: 10),
+    );
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      textScale: 2.0,
+    );
+
+    // 三个词分别覆盖高亮、渐变占位与基础色三条 Text 分支。
+    for (var i = 0; i < 3; i++) {
+      final text = tester.widget<Text>(
+        find.byKey(ValueKey('music-now-playing-word-0-$i')),
+      );
+      expect(text.textScaler, TextScaler.noScaling);
+      expect(text.style?.fontSize, 18);
+      expect(text.style?.fontWeight, FontWeight.w600);
+      expect(text.style?.height, 1.4);
+    }
+    expect(
+      find.byKey(const ValueKey('music-now-playing-word-gradient-0-1')),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+
+    // WidgetSpan 自动按 2.0 缩放一次：实际绘制尺寸应等于同 style 文本
+    // 使用线性 2.0 textScaler 的普通 TextPainter 尺寸，而不是 4 倍。
+    final wordText = tester.widget<Text>(
+      find.byKey(const ValueKey('music-now-playing-word-0-0')),
+    );
+    final scaledPainter = TextPainter(
+      text: TextSpan(text: 'done', style: wordText.style),
+      textDirection: TextDirection.ltr,
+      textScaler: const TextScaler.linear(2.0),
+    )..layout();
+    final wordRect = tester.getRect(
+      find.byKey(const ValueKey('music-now-playing-word-0-0')),
+    );
+    expect(wordRect.height, closeTo(scaledPainter.height, 0.5));
+    // 先按 18 排版再 2x 变换与直接按 36 排版有约 1% 的字形取整差异，
+    // 远小于二次缩放（4x）的偏差。
+    expect(wordRect.width, closeTo(scaledPainter.width, 3.0));
+    expect(wordRect.height, closeTo(18 * 1.4 * 2, 0.5));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('逐词行点击仍 seek 到行时间', (tester) async {
+    final document = LrcParser.parse(
+      '[00:10.00]<00:10.00>Hello <00:10.50>world<00:11.50>\n'
+      '[00:20.00]下一行',
+    );
+    final track = _track('t1');
+    final player = _FakePlayer(
+      current: track,
+      position: const Duration(milliseconds: 10250),
+      duration: const Duration(seconds: 30),
+    );
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore()..documents['t1'] = document;
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+    );
+
+    await tester.tap(find.byKey(const ValueKey('music-now-playing-line-0')));
+    await tester.pump();
+    expect(player.seeks, [const Duration(seconds: 10)]);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('未注入桌面歌词服务时不渲染桌面歌词按钮', (tester) async {
+    final track = _track('t1');
+    final player = _FakePlayer(current: track, position: Duration.zero);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore();
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+    );
+    expect(
+      find.byKey(const ValueKey('music-now-playing-desktop-lyrics')),
+      findsNothing,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('桌面歌词按钮随状态切换图标颜色、语义与反馈', (tester) async {
+    final semanticsHandle = tester.ensureSemantics();
+    final track = _track('t1');
+    final player = _FakePlayer(current: track, position: Duration.zero);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore();
+    final desktopLyrics = _FakeDesktopLyrics();
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      desktopLyrics: desktopLyrics,
+    );
+    final button = find.byKey(
+      const ValueKey('music-now-playing-desktop-lyrics'),
+    );
+    expect(button, findsOneWidget);
+    Icon icon() => tester.widget<Icon>(
+      find.descendant(of: button, matching: find.byType(Icon)).first,
+    );
+    expect(icon().icon, LucideIcons.captions);
+    expect(icon().size, 22);
+    expect(icon().color, Colors.white);
+    var semantics = tester.getSemantics(button);
+    expect(semantics.flagsCollection.isButton, isTrue);
+    expect(semantics.flagsCollection.isToggled, Tristate.isFalse);
+    expect(semantics.label, contains('桌面歌词'));
+    expect(
+      find.byKey(const ValueKey('music-now-playing-feedback')),
+      findsNothing,
+    );
+
+    await tester.tap(button);
+    await tester.pump();
+    expect(desktopLyrics.toggleCalls, 1);
+    expect(desktopLyrics.enabled.value, isTrue);
+    expect(_feedbackText('桌面歌词已开启'), findsOneWidget);
+    final palette = HomePalette.of(
+      tester.element(find.byType(MusicNowPlayingPage)),
+    );
+    expect(icon().color, palette.accentFill);
+    semantics = tester.getSemantics(button);
+    expect(semantics.flagsCollection.isToggled, Tristate.isTrue);
+    expect(desktopLyrics.disposeCalls, 0);
+
+    desktopLyrics.toggleOutcome = MusicDesktopLyricsOutcome.disabled;
+    await tester.tap(button);
+    await tester.pump();
+    expect(desktopLyrics.toggleCalls, 2);
+    expect(desktopLyrics.enabled.value, isFalse);
+    expect(_feedbackText('桌面歌词已关闭'), findsOneWidget);
+    expect(icon().color, Colors.white);
+    semantics = tester.getSemantics(button);
+    expect(semantics.flagsCollection.isToggled, Tristate.isFalse);
+    expect(tester.takeException(), isNull);
+    semanticsHandle.dispose();
+  });
+
+  testWidgets('桌面歌词权限拒绝与不支持、失败结果均有反馈', (tester) async {
+    final track = _track('t1');
+    final player = _FakePlayer(current: track, position: Duration.zero);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore();
+    final desktopLyrics = _FakeDesktopLyrics();
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      desktopLyrics: desktopLyrics,
+    );
+    final button = find.byKey(
+      const ValueKey('music-now-playing-desktop-lyrics'),
+    );
+
+    desktopLyrics.toggleOutcome = MusicDesktopLyricsOutcome.permissionDenied;
+    await tester.tap(button);
+    await tester.pump();
+    expect(_feedbackText('未获得悬浮窗权限，桌面歌词未开启'), findsOneWidget);
+
+    desktopLyrics.toggleOutcome = MusicDesktopLyricsOutcome.unsupported;
+    await tester.tap(button);
+    await tester.pump();
+    expect(_feedbackText('当前设备不支持桌面歌词'), findsOneWidget);
+
+    desktopLyrics.toggleOutcome = MusicDesktopLyricsOutcome.failed;
+    await tester.tap(button);
+    await tester.pump();
+    expect(_feedbackText('桌面歌词开启失败'), findsOneWidget);
+
+    desktopLyrics.toggleError = StateError('channel broke');
+    await tester.tap(button);
+    await tester.pump();
+    expect(_feedbackText('桌面歌词开启失败'), findsOneWidget);
+    expect(desktopLyrics.enabled.value, isFalse);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('权限请求后回到前台自动启用桌面歌词', (tester) async {
+    final semanticsHandle = tester.ensureSemantics();
+    final track = _track('t1');
+    final player = _FakePlayer(current: track, position: Duration.zero);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore();
+    final desktopLyrics = _FakeDesktopLyrics();
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      desktopLyrics: desktopLyrics,
+    );
+    final button = find.byKey(
+      const ValueKey('music-now-playing-desktop-lyrics'),
+    );
+    desktopLyrics.toggleOutcome = MusicDesktopLyricsOutcome.permissionRequired;
+    await tester.tap(button);
+    await tester.pump();
+    expect(_feedbackText('请在系统设置中允许「显示在其他应用上层」以开启桌面歌词'), findsOneWidget);
+    expect(desktopLyrics.enableAfterPermissionCalls, 0);
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(desktopLyrics.enableAfterPermissionCalls, 1);
+    expect(desktopLyrics.enabled.value, isTrue);
+    expect(_feedbackText('桌面歌词已开启'), findsOneWidget);
+    expect(
+      tester.getSemantics(button).flagsCollection.isToggled,
+      Tristate.isTrue,
+    );
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(desktopLyrics.enableAfterPermissionCalls, 1);
+    expect(tester.takeException(), isNull);
+    semanticsHandle.dispose();
+  });
+
+  testWidgets('权限请求后回到前台被拒绝或失败时提示对应结果', (tester) async {
+    final semanticsHandle = tester.ensureSemantics();
+    final track = _track('t1');
+    final player = _FakePlayer(current: track, position: Duration.zero);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore();
+    final desktopLyrics = _FakeDesktopLyrics();
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      desktopLyrics: desktopLyrics,
+    );
+    final button = find.byKey(
+      const ValueKey('music-now-playing-desktop-lyrics'),
+    );
+
+    desktopLyrics.toggleOutcome = MusicDesktopLyricsOutcome.permissionRequired;
+    await tester.tap(button);
+    await tester.pump();
+    desktopLyrics.enableOutcome = MusicDesktopLyricsOutcome.permissionDenied;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(desktopLyrics.enableAfterPermissionCalls, 1);
+    expect(desktopLyrics.enabled.value, isFalse);
+    expect(_feedbackText('未获得悬浮窗权限，桌面歌词未开启'), findsOneWidget);
+    expect(
+      tester.getSemantics(button).flagsCollection.isToggled,
+      Tristate.isFalse,
+    );
+
+    await tester.tap(button);
+    await tester.pump();
+    desktopLyrics.enableOutcome = MusicDesktopLyricsOutcome.unsupported;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(desktopLyrics.enableAfterPermissionCalls, 2);
+    expect(_feedbackText('当前设备不支持桌面歌词'), findsOneWidget);
+
+    await tester.tap(button);
+    await tester.pump();
+    desktopLyrics.enableOutcome = MusicDesktopLyricsOutcome.failed;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(desktopLyrics.enableAfterPermissionCalls, 3);
+    expect(_feedbackText('桌面歌词开启失败'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    semanticsHandle.dispose();
+  });
+
+  testWidgets('替换桌面歌词控制器时复位等待权限标记', (tester) async {
+    final track = _track('t1');
+    final first = _FakeDesktopLyrics();
+    final second = _FakeDesktopLyrics();
+    final player = _FakePlayer(current: track, position: Duration.zero);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore();
+    Widget page(MusicDesktopLyrics desktopLyrics) => _app(
+      MusicNowPlayingPage(
+        player: player,
+        store: store,
+        lyricsStore: lyricsStore,
+        picker: _FakePicker(),
+        imagePicker: _FakeImagePicker(),
+        desktopLyrics: desktopLyrics,
+      ),
+    );
+    await tester.binding.setSurfaceSize(const Size(390, 640));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+    await tester.pumpWidget(page(first));
+    await tester.pumpAndSettle();
+    final button = find.byKey(
+      const ValueKey('music-now-playing-desktop-lyrics'),
+    );
+    first.toggleOutcome = MusicDesktopLyricsOutcome.permissionRequired;
+    await tester.tap(button);
+    await tester.pump();
+    expect(first.toggleCalls, 1);
+
+    await tester.pumpWidget(page(second));
+    await tester.pumpAndSettle();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(second.enableAfterPermissionCalls, 0);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('墨水屏下开启桌面歌词图标为黑色且语义为已开启', (tester) async {
+    final semanticsHandle = tester.ensureSemantics();
+    final track = _track('t1');
+    final player = _FakePlayer(current: track, position: Duration.zero);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore();
+    final desktopLyrics = _FakeDesktopLyrics(enabled: true);
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      desktopLyrics: desktopLyrics,
+      eink: true,
+    );
+    final button = find.byKey(
+      const ValueKey('music-now-playing-desktop-lyrics'),
+    );
+    expect(button, findsOneWidget);
+    final icon = tester.widget<Icon>(
+      find.descendant(of: button, matching: find.byType(Icon)).first,
+    );
+    expect(icon.color, Colors.black);
+    expect(
+      tester.getSemantics(button).flagsCollection.isToggled,
+      Tristate.isTrue,
+    );
+    expect(tester.takeException(), isNull);
+    semanticsHandle.dispose();
   });
 }

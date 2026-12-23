@@ -1,0 +1,1735 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'package:fqapp/services/music_appearance.dart';
+import 'package:fqapp/services/music_desktop_lyrics.dart';
+import 'package:fqapp/services/music_library_store.dart';
+import 'package:fqapp/services/music_lyrics.dart';
+import 'package:fqapp/services/music_lyrics_store.dart';
+import 'package:fqapp/services/music_player.dart';
+import 'package:fqapp/services/platform_channel.dart';
+
+Future<void> _flush() async {
+  for (var i = 0; i < 10; i++) {
+    await Future<void>.delayed(Duration.zero);
+  }
+}
+
+MusicTrack _track({
+  String id = 't1',
+  String title = '曲目一',
+  String artist = '歌手',
+  String album = '专辑',
+  int durationMs = 0,
+}) => MusicTrack(
+  id: id,
+  title: title,
+  artist: artist,
+  album: album,
+  filePath: '/tmp/$id.mp3',
+  sourceName: '$id.mp3',
+  sizeBytes: 123,
+  addedAt: 1,
+  durationMs: durationMs,
+);
+
+LrcWord _word(int ms, String text) => LrcWord(
+  timestamp: Duration(milliseconds: ms),
+  text: text,
+);
+
+LrcLine _line(
+  int ms,
+  String text, {
+  List<LrcWord> words = const <LrcWord>[],
+  int? wordEndMs,
+}) => LrcLine(
+  timestamp: Duration(milliseconds: ms),
+  text: text,
+  words: words,
+  wordEnd: wordEndMs == null ? null : Duration(milliseconds: wordEndMs),
+);
+
+class _FakeChannel extends AppMethodChannel {
+  _FakeChannel() : super(kMusicDesktopLyricsChannel);
+
+  final List<MethodCall> calls = <MethodCall>[];
+
+  Object? supportedError;
+  bool supportedResult = true;
+  Object? hasPermissionError;
+  bool hasPermission = true;
+  Object? requestPermissionError;
+  bool requestPermissionResult = true;
+  Object? showError;
+  bool showResult = true;
+  Completer<void>? showGate;
+  Completer<void>? showStarted;
+  Object? updateError;
+  bool updateResult = true;
+  Object? hideError;
+
+  int countOf(String method) =>
+      calls.where((call) => call.method == method).length;
+
+  List<String> get methods => [for (final call in calls) call.method];
+
+  List<Map<String, dynamic>> payloadsFor(String method) =>
+      <Map<String, dynamic>>[
+        for (final call in calls)
+          if (call.method == method && call.arguments is Map)
+            Map<String, dynamic>.from(call.arguments as Map),
+      ];
+
+  @override
+  Future<T?> invokeMethod<T>(String method, [dynamic arguments]) async {
+    calls.add(MethodCall(method, arguments));
+    switch (method) {
+      case 'isSupported':
+        if (supportedError != null) throw supportedError!;
+        return supportedResult as T?;
+      case 'hasPermission':
+        if (hasPermissionError != null) throw hasPermissionError!;
+        return hasPermission as T?;
+      case 'requestPermission':
+        if (requestPermissionError != null) throw requestPermissionError!;
+        return requestPermissionResult as T?;
+      case 'show':
+        final started = showStarted;
+        if (started != null && !started.isCompleted) started.complete();
+        final gate = showGate;
+        if (gate != null) await gate.future;
+        if (showError != null) throw showError!;
+        return showResult as T?;
+      case 'update':
+        if (updateError != null) throw updateError!;
+        return updateResult as T?;
+      case 'hide':
+        if (hideError != null) throw hideError!;
+        return true as T?;
+      default:
+        return null;
+    }
+  }
+}
+
+class _FakeEvents extends AppEventChannel {
+  _FakeEvents() : super(kMusicDesktopLyricsEventsChannel) {
+    _controller = StreamController<dynamic>.broadcast(
+      onCancel: () {
+        cancelCount++;
+      },
+    );
+  }
+
+  late final StreamController<dynamic> _controller;
+
+  int listenCount = 0;
+  int cancelCount = 0;
+  Object? listenError;
+
+  @override
+  Stream<dynamic> receiveBroadcastStream([dynamic args]) {
+    listenCount++;
+    final error = listenError;
+    if (error != null) throw error;
+    return _controller.stream;
+  }
+
+  void add(dynamic event) => _controller.add(event);
+
+  void addError(Object error) => _controller.addError(error);
+
+  Future<void> close() async {
+    if (!_controller.isClosed) await _controller.close();
+  }
+}
+
+class _FakePlayer extends ChangeNotifier implements MusicPlayer {
+  MusicTrack? _current;
+  Duration _position = Duration.zero;
+  Duration _duration = Duration.zero;
+  bool _playing = false;
+
+  @override
+  final ValueNotifier<Duration> positionTick = ValueNotifier<Duration>(
+    Duration.zero,
+  );
+
+  void setCurrent(MusicTrack? track, {Duration position = Duration.zero}) {
+    _current = track;
+    _position = position;
+    positionTick.value = position;
+    notifyListeners();
+  }
+
+  void setPosition(Duration position) {
+    _position = position;
+    positionTick.value = position;
+    notifyListeners();
+  }
+
+  void setPlaying(bool playing) {
+    _playing = playing;
+    notifyListeners();
+  }
+
+  void setDuration(Duration duration) {
+    _duration = duration;
+    notifyListeners();
+  }
+
+  @override
+  MusicTrack? get current => _current;
+
+  @override
+  List<MusicTrack> get queue =>
+      _current == null ? const <MusicTrack>[] : <MusicTrack>[_current!];
+
+  @override
+  Duration get position => _position;
+
+  @override
+  Duration get duration => _duration > Duration.zero
+      ? _duration
+      : Duration(milliseconds: _current?.durationMs ?? 0);
+
+  @override
+  bool get playing => _playing;
+
+  @override
+  bool get hasPrevious => false;
+
+  @override
+  bool get hasNext => false;
+
+  @override
+  Object? get error => null;
+
+  @override
+  Future<void> playQueue(List<MusicTrack> tracks, int index) async {
+    if (tracks.isEmpty) return;
+    setCurrent(tracks[index.clamp(0, tracks.length - 1)]);
+  }
+
+  @override
+  Future<void> restore() async {}
+
+  @override
+  Future<void> toggle() async => setPlaying(!_playing);
+
+  @override
+  Future<void> resume() async => setPlaying(true);
+
+  @override
+  Future<void> pause() async => setPlaying(false);
+
+  @override
+  Future<void> next() async {}
+
+  @override
+  Future<void> previous() async {}
+
+  @override
+  Future<void> seek(Duration position) async {
+    _position = position;
+    positionTick.value = position;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> stop() async => setPlaying(false);
+
+  @override
+  Future<void> stopIfTrack(String id) async {
+    if (_current?.id != id) return;
+    setCurrent(null);
+  }
+
+  @override
+  void dispose() {
+    positionTick.dispose();
+    super.dispose();
+  }
+}
+
+class _FakeLibrary extends MusicLibraryStore {
+  Map<String, dynamic>? desktopLyrics;
+  final List<Map<String, dynamic>> savedDesktopLyrics =
+      <Map<String, dynamic>>[];
+  Object? readError;
+  Object? saveError;
+
+  @override
+  Map<String, dynamic>? desktopLyricsConfig() {
+    if (readError != null) throw readError!;
+    final current = desktopLyrics;
+    return current == null ? null : Map<String, dynamic>.of(current);
+  }
+
+  @override
+  Future<void> saveDesktopLyricsConfig(Map<String, dynamic> config) async {
+    if (saveError != null) throw saveError!;
+    savedDesktopLyrics.add(Map<String, dynamic>.of(config));
+    desktopLyrics = Map<String, dynamic>.of(config);
+  }
+}
+
+class _FakeLyricsStore extends MusicLyricsStore {
+  _FakeLyricsStore({required super.library});
+
+  final Map<String, LrcDocument?> documents = <String, LrcDocument?>{};
+  final Map<String, Completer<void>> loadGates = <String, Completer<void>>{};
+  final List<String> loadedTrackIds = <String>[];
+  Object? loadError;
+
+  @override
+  Future<LrcDocument?> load(MusicTrack track) async {
+    loadedTrackIds.add(track.id);
+    final gate = loadGates[track.id];
+    if (gate != null) await gate.future;
+    if (loadError != null) throw loadError!;
+    return documents[track.id];
+  }
+}
+
+class _Harness {
+  _Harness({Map<String, dynamic>? desktopLyrics}) {
+    channel = _FakeChannel();
+    events = _FakeEvents();
+    player = _FakePlayer();
+    library = _FakeLibrary();
+    if (desktopLyrics != null) {
+      library.desktopLyrics = Map<String, dynamic>.of(desktopLyrics);
+    }
+    lyricsStore = _FakeLyricsStore(library: library);
+    appearance = MusicAppearanceStore(library: library);
+    controller = MusicDesktopLyricsController(
+      player: player,
+      lyricsStore: lyricsStore,
+      library: library,
+      appearance: appearance,
+      channel: channel,
+      events: events,
+    );
+  }
+
+  late final _FakeChannel channel;
+  late final _FakeEvents events;
+  late final _FakePlayer player;
+  late final _FakeLibrary library;
+  late final _FakeLyricsStore lyricsStore;
+  late final MusicAppearanceStore appearance;
+  late final MusicDesktopLyricsController controller;
+
+  Future<void> dispose() async {
+    controller.dispose();
+    await _flush();
+    await events.close();
+    lyricsStore.dispose();
+    appearance.dispose();
+    player.dispose();
+  }
+}
+
+_Harness _harness({Map<String, dynamic>? desktopLyrics}) {
+  final harness = _Harness(desktopLyrics: desktopLyrics);
+  addTearDown(harness.dispose);
+  return harness;
+}
+
+void main() {
+  group('payload construction', () {
+    test(
+      'payload emits non-empty timed lines with next-line end and track duration on last line',
+      () {
+        final track = _track(
+          title: '晴天',
+          artist: '周杰伦',
+          album: '叶惠美',
+          durationMs: 12000,
+        );
+        final doc = LrcDocument(
+          lines: <LrcLine>[
+            _line(1000, '   '),
+            _line(2000, '第一行'),
+            _line(5000, '第二行'),
+          ],
+        );
+        final payload = buildDesktopLyricsPayload(
+          document: doc,
+          track: track,
+          position: const Duration(milliseconds: 2600),
+          playing: true,
+          style: const MusicLyricsStyle(),
+        );
+        expect(payload['positionMs'], 2600);
+        expect(payload['playing'], isTrue);
+        expect(payload['fallbackTitle'], '晴天');
+        expect(payload['fallbackSubtitle'], '周杰伦 · 叶惠美');
+        expect(payload['lines'], <Map<String, dynamic>>[
+          <String, dynamic>{
+            'timeMs': 2000,
+            'endMs': 5000,
+            'text': '第一行',
+            'words': <Map<String, dynamic>>[],
+          },
+          <String, dynamic>{
+            'timeMs': 5000,
+            'endMs': 12000,
+            'text': '第二行',
+            'words': <Map<String, dynamic>>[],
+          },
+        ]);
+        expect(payload['style'], <String, dynamic>{
+          'baseColor': 0x8FFFFFFF,
+          'highlightColor': 0xFFFFFFFF,
+          'fontSize': 20.0,
+          'karaokeGradient': true,
+        });
+      },
+    );
+
+    test(
+      'payload includes word timings, wordEnd and last-line end fallbacks',
+      () {
+        final track = _track(durationMs: 20000);
+        final doc = LrcDocument(
+          lines: <LrcLine>[
+            _line(
+              10000,
+              'Hello world',
+              words: <LrcWord>[_word(10000, 'Hello '), _word(10500, 'world')],
+              wordEndMs: 13000,
+            ),
+            _line(
+              15000,
+              '中文',
+              words: <LrcWord>[_word(15000, '中'), _word(15200, '文')],
+            ),
+          ],
+        );
+        final payload = buildDesktopLyricsPayload(
+          document: doc,
+          track: track,
+          position: const Duration(milliseconds: 15500),
+          playing: true,
+          style: const MusicLyricsStyle(),
+        );
+        final lines = payload['lines'] as List<dynamic>;
+        expect(lines.length, 2);
+        expect(lines[0], <String, dynamic>{
+          'timeMs': 10000,
+          'endMs': 15000,
+          'text': 'Hello world',
+          'words': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'startMs': 10000,
+              'endMs': 10500,
+              'text': 'Hello ',
+            },
+            <String, dynamic>{
+              'startMs': 10500,
+              'endMs': 13000,
+              'text': 'world',
+            },
+          ],
+        });
+        expect(lines[1], <String, dynamic>{
+          'timeMs': 15000,
+          'endMs': 20000,
+          'text': '中文',
+          'words': <Map<String, dynamic>>[
+            <String, dynamic>{'startMs': 15000, 'endMs': 15200, 'text': '中'},
+            <String, dynamic>{'startMs': 15200, 'endMs': 20000, 'text': '文'},
+          ],
+        });
+      },
+    );
+
+    test(
+      'payload protects against duplicate timestamps, zero spans and early wordEnd',
+      () {
+        final doc = LrcDocument(
+          lines: <LrcLine>[
+            _line(
+              1000,
+              '同刻',
+              words: <LrcWord>[_word(1000, '同'), _word(1000, '刻')],
+            ),
+            _line(1000, '重复'),
+            _line(
+              3000,
+              '早终',
+              words: <LrcWord>[_word(3000, '早终')],
+              wordEndMs: 2900,
+            ),
+          ],
+        );
+        final payload = buildDesktopLyricsPayload(
+          document: doc,
+          track: _track(durationMs: 500),
+          position: Duration.zero,
+          playing: false,
+          style: const MusicLyricsStyle(),
+        );
+        final lines = payload['lines'] as List<dynamic>;
+        for (final raw in lines) {
+          final line = raw as Map<String, dynamic>;
+          final start = line['timeMs'] as int;
+          expect(line['endMs'] as int, greaterThan(start));
+          for (final rawWord in line['words'] as List<dynamic>) {
+            final word = rawWord as Map<String, dynamic>;
+            expect(word['endMs'] as int, greaterThan(word['startMs'] as int));
+          }
+        }
+        final first = lines[0] as Map<String, dynamic>;
+        expect(first['endMs'], 1000 + math.max(1200, 2 * 220));
+        expect(first['words'], <Map<String, dynamic>>[
+          <String, dynamic>{'startMs': 1000, 'endMs': 1100, 'text': '同'},
+          <String, dynamic>{'startMs': 1000, 'endMs': 2200, 'text': '刻'},
+        ]);
+        final second = lines[1] as Map<String, dynamic>;
+        expect(second['endMs'], 3000);
+        final third = lines[2] as Map<String, dynamic>;
+        expect(third['endMs'], 3000 + math.max(1200, 2 * 220));
+        expect(third['words'], <Map<String, dynamic>>[
+          <String, dynamic>{'startMs': 3000, 'endMs': 3100, 'text': '早终'},
+        ]);
+      },
+    );
+
+    test(
+      'payload uses karaokeLineEnd charCount fallback and prefers track duration on the last line',
+      () {
+        final five = buildDesktopLyricsPayload(
+          document: LrcDocument(lines: <LrcLine>[_line(3000, '一二三四五')]),
+          track: _track(),
+          position: Duration.zero,
+          playing: false,
+          style: const MusicLyricsStyle(),
+        );
+        expect((five['lines'] as List<dynamic>).single['endMs'], 3000 + 1200);
+        final eight = buildDesktopLyricsPayload(
+          document: LrcDocument(lines: <LrcLine>[_line(3000, '一二三四五六七八')]),
+          track: _track(),
+          position: Duration.zero,
+          playing: false,
+          style: const MusicLyricsStyle(),
+        );
+        expect(
+          (eight['lines'] as List<dynamic>).single['endMs'],
+          3000 + 8 * 220,
+        );
+        final wordEnd = buildDesktopLyricsPayload(
+          document: LrcDocument(
+            lines: <LrcLine>[_line(3000, '早', wordEndMs: 6000)],
+          ),
+          track: _track(),
+          position: Duration.zero,
+          playing: false,
+          style: const MusicLyricsStyle(),
+        );
+        expect((wordEnd['lines'] as List<dynamic>).single['endMs'], 6000);
+        final withTrack = buildDesktopLyricsPayload(
+          document: LrcDocument(
+            lines: <LrcLine>[_line(3000, '早', wordEndMs: 6000)],
+          ),
+          track: _track(durationMs: 9000),
+          position: Duration.zero,
+          playing: false,
+          style: const MusicLyricsStyle(),
+        );
+        expect((withTrack['lines'] as List<dynamic>).single['endMs'], 9000);
+      },
+    );
+
+    test('payload ignores blank, non-synced and empty documents', () {
+      final track = _track(title: '无词', artist: '', album: '');
+      final nullDoc = buildDesktopLyricsPayload(
+        document: null,
+        track: track,
+        position: const Duration(milliseconds: 1234),
+        playing: true,
+        style: const MusicLyricsStyle(),
+      );
+      expect(nullDoc['lines'], isEmpty);
+      expect(nullDoc['fallbackTitle'], '无词');
+      expect(nullDoc['fallbackSubtitle'], '');
+      expect(nullDoc['positionMs'], 1234);
+      expect(nullDoc['playing'], isTrue);
+
+      final nonSynced = LrcDocument(
+        synced: false,
+        lines: <LrcLine>[_line(0, '纯文本')],
+      );
+      final nonSyncedPayload = buildDesktopLyricsPayload(
+        document: nonSynced,
+        track: track,
+        position: Duration.zero,
+        playing: false,
+        style: const MusicLyricsStyle(),
+      );
+      expect(nonSyncedPayload['lines'], isEmpty);
+      expect(nonSyncedPayload['positionMs'], 0);
+      expect(nonSyncedPayload['playing'], isFalse);
+
+      final blankOnly = LrcDocument(lines: <LrcLine>[_line(0, '  ')]);
+      final blankPayload = buildDesktopLyricsPayload(
+        document: blankOnly,
+        track: track,
+        position: Duration.zero,
+        playing: false,
+        style: const MusicLyricsStyle(),
+      );
+      expect(blankPayload['lines'], isEmpty);
+
+      final emptySynced = const LrcDocument(lines: <LrcLine>[]);
+      final emptyPayload = buildDesktopLyricsPayload(
+        document: emptySynced,
+        track: null,
+        position: const Duration(milliseconds: 50),
+        playing: false,
+        style: const MusicLyricsStyle(),
+      );
+      expect(emptyPayload['lines'], isEmpty);
+      expect(emptyPayload['fallbackTitle'], '');
+      expect(emptyPayload['fallbackSubtitle'], '');
+      expect(emptyPayload['positionMs'], 50);
+    });
+
+    test('payload fallbackSubtitle follows MusicTrack.subtitle rules', () {
+      Map<String, dynamic> subtitleFor(String artist, String album) =>
+          buildDesktopLyricsPayload(
+            document: null,
+            track: _track(artist: artist, album: album),
+            position: Duration.zero,
+            playing: false,
+            style: const MusicLyricsStyle(),
+          );
+      expect(subtitleFor('歌手', '')['fallbackSubtitle'], '歌手');
+      expect(subtitleFor('', '专辑')['fallbackSubtitle'], '专辑');
+      expect(subtitleFor(' ', '  ')['fallbackSubtitle'], '');
+      expect(subtitleFor('歌手', '专辑')['fallbackSubtitle'], '歌手 · 专辑');
+    });
+
+    test('desktopLyricsColorArgb maps auto and palette colors', () {
+      expect(desktopLyricsColorArgb(MusicLyricColor.auto), 0x8FFFFFFF);
+      expect(
+        desktopLyricsColorArgb(MusicLyricColor.auto, highlight: true),
+        0xFFFFFFFF,
+      );
+      const palette = <MusicLyricColor, int>{
+        MusicLyricColor.white: 0xFFFFFFFF,
+        MusicLyricColor.pink: 0xFFFF8FB1,
+        MusicLyricColor.red: 0xFFFF6B6B,
+        MusicLyricColor.orange: 0xFFFFB067,
+        MusicLyricColor.yellow: 0xFFFFE36E,
+        MusicLyricColor.green: 0xFF7DE2A0,
+        MusicLyricColor.cyan: 0xFF62E0E6,
+        MusicLyricColor.blue: 0xFF7FB5FF,
+        MusicLyricColor.purple: 0xFFB99CFF,
+      };
+      for (final entry in palette.entries) {
+        expect(
+          desktopLyricsColorArgb(entry.key),
+          entry.value,
+          reason: entry.key.name,
+        );
+        expect(
+          desktopLyricsColorArgb(entry.key, highlight: true),
+          entry.value,
+          reason: '${entry.key.name} highlight',
+        );
+      }
+    });
+
+    test('font size mapping and style/update builders', () {
+      expect(desktopLyricsFontSizeSp(MusicLyricFontSize.small), 17.0);
+      expect(desktopLyricsFontSizeSp(MusicLyricFontSize.medium), 20.0);
+      expect(desktopLyricsFontSizeSp(MusicLyricFontSize.large), 24.0);
+      expect(
+        buildDesktopLyricsStyle(
+          const MusicLyricsStyle(
+            fontSize: MusicLyricFontSize.small,
+            baseColor: MusicLyricColor.pink,
+            highlightColor: MusicLyricColor.cyan,
+            karaokeGradient: false,
+          ),
+        ),
+        <String, dynamic>{
+          'baseColor': 0xFFFF8FB1,
+          'highlightColor': 0xFF62E0E6,
+          'fontSize': 17.0,
+          'karaokeGradient': false,
+        },
+      );
+      expect(
+        buildDesktopLyricsStyle(
+          const MusicLyricsStyle(fontSize: MusicLyricFontSize.large),
+        ),
+        <String, dynamic>{
+          'baseColor': 0x8FFFFFFF,
+          'highlightColor': 0xFFFFFFFF,
+          'fontSize': 24.0,
+          'karaokeGradient': true,
+        },
+      );
+      expect(
+        buildDesktopLyricsUpdate(
+          position: const Duration(milliseconds: 2500),
+          playing: true,
+        ),
+        <String, dynamic>{'positionMs': 2500, 'playing': true},
+      );
+    });
+  });
+
+  group('attach', () {
+    test(
+      'attach is idempotent and only queries support when persisted disabled',
+      () async {
+        final h = _harness();
+        final first = h.controller.attach();
+        final second = h.controller.attach();
+        expect(identical(first, second), isTrue);
+        await first;
+        await h.controller.attach();
+        expect(h.channel.methods, <String>['isSupported']);
+        expect(h.events.listenCount, 1);
+        expect(h.library.savedDesktopLyrics, isEmpty);
+        expect(h.controller.enabled.value, isFalse);
+      },
+    );
+
+    test(
+      'attach restores saved enabled state when supported and permitted',
+      () async {
+        final h = _harness(desktopLyrics: <String, dynamic>{'enabled': true});
+        final track = _track(id: 't1', title: '恢复');
+        h.player.setCurrent(track);
+        h.lyricsStore.documents['t1'] = LrcDocument(
+          lines: <LrcLine>[_line(1000, '第一句')],
+        );
+        await h.controller.attach();
+        expect(h.controller.enabled.value, isTrue);
+        expect(h.channel.countOf('isSupported'), 1);
+        expect(h.channel.countOf('hasPermission'), 1);
+        expect(h.channel.countOf('show'), 1);
+        final payload = h.channel.payloadsFor('show').single;
+        final line = (payload['lines'] as List<dynamic>).single;
+        expect(line['text'], '第一句');
+        expect(payload['fallbackTitle'], '恢复');
+        expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
+          <String, dynamic>{'enabled': true},
+        ]);
+      },
+    );
+
+    test(
+      'attach restores enabled with no current track and waits for playback',
+      () async {
+        final h = _harness(desktopLyrics: <String, dynamic>{'enabled': true});
+        await h.controller.attach();
+        expect(h.controller.enabled.value, isTrue);
+        expect(h.channel.countOf('show'), 0);
+        h.player.setCurrent(_track(title: '待播'));
+        await _flush();
+        expect(h.channel.countOf('show'), 1);
+        expect(h.channel.payloadsFor('show').single['fallbackTitle'], '待播');
+      },
+    );
+
+    test(
+      'attach clears saved enabled state when permission is missing',
+      () async {
+        final h = _harness(desktopLyrics: <String, dynamic>{'enabled': true});
+        h.channel.hasPermission = false;
+        await h.controller.attach();
+        expect(h.controller.enabled.value, isFalse);
+        expect(h.channel.countOf('show'), 0);
+        expect(h.channel.countOf('requestPermission'), 0);
+        expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
+          <String, dynamic>{'enabled': false},
+        ]);
+      },
+    );
+
+    test(
+      'attach clears saved enabled state when native is unsupported',
+      () async {
+        final h = _harness(desktopLyrics: <String, dynamic>{'enabled': true});
+        h.channel.supportedResult = false;
+        await h.controller.attach();
+        expect(h.controller.enabled.value, isFalse);
+        expect(h.channel.countOf('hasPermission'), 0);
+        expect(h.channel.countOf('show'), 0);
+        expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
+          <String, dynamic>{'enabled': false},
+        ]);
+      },
+    );
+
+    test('attach swallows missing plugin channel and event errors', () async {
+      final h = _harness(desktopLyrics: <String, dynamic>{'enabled': true});
+      h.channel.supportedError = MissingPluginException('no plugin');
+      h.channel.hasPermissionError = MissingPluginException('no plugin');
+      h.events.listenError = MissingPluginException('no events');
+      await h.controller.attach();
+      expect(h.controller.enabled.value, isFalse);
+      expect(h.channel.countOf('show'), 0);
+      expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
+        <String, dynamic>{'enabled': false},
+      ]);
+      expect(
+        await h.controller.toggle(),
+        MusicDesktopLyricsOutcome.unsupported,
+      );
+      expect(
+        await h.controller.enableAfterPermission(),
+        MusicDesktopLyricsOutcome.unsupported,
+      );
+    });
+
+    test(
+      'attach still restores when subscribing to native events throws',
+      () async {
+        final h = _harness(desktopLyrics: <String, dynamic>{'enabled': true});
+        h.events.listenError = StateError('events unavailable');
+        h.player.setCurrent(_track());
+        await h.controller.attach();
+        expect(h.controller.enabled.value, isTrue);
+        expect(h.channel.countOf('show'), 1);
+      },
+    );
+
+    test('attach tolerates corrupt or unreadable persisted config', () async {
+      final h1 = _harness(desktopLyrics: <String, dynamic>{'enabled': 'yes'});
+      await h1.controller.attach();
+      expect(h1.controller.enabled.value, isFalse);
+      expect(h1.channel.countOf('show'), 0);
+      expect(h1.library.savedDesktopLyrics, isEmpty);
+
+      final h2 = _harness(desktopLyrics: <String, dynamic>{'enabled': true});
+      h2.library.readError = StateError('read failed');
+      await h2.controller.attach();
+      expect(h2.controller.enabled.value, isFalse);
+      expect(h2.channel.countOf('hasPermission'), 0);
+      expect(h2.library.savedDesktopLyrics, isEmpty);
+    });
+  });
+
+  group('toggle and permission flow', () {
+    test('toggle returns unsupported when plugin is not supported', () async {
+      final h = _harness();
+      h.channel.supportedResult = false;
+      await h.controller.attach();
+      expect(
+        await h.controller.toggle(),
+        MusicDesktopLyricsOutcome.unsupported,
+      );
+      expect(h.channel.countOf('hasPermission'), 0);
+      expect(h.channel.countOf('show'), 0);
+      expect(h.library.savedDesktopLyrics, isEmpty);
+    });
+
+    test('toggle works before attach by querying support lazily', () async {
+      final h = _harness();
+      h.channel.hasPermission = false;
+      expect(
+        await h.controller.toggle(),
+        MusicDesktopLyricsOutcome.permissionRequired,
+      );
+      expect(h.channel.countOf('isSupported'), 1);
+      expect(h.channel.countOf('hasPermission'), 1);
+      expect(h.channel.countOf('requestPermission'), 1);
+      expect(h.controller.enabled.value, isFalse);
+    });
+
+    test(
+      'toggle requests overlay permission and reports permissionRequired when launched',
+      () async {
+        final h = _harness();
+        h.channel.hasPermission = false;
+        await h.controller.attach();
+        h.player.setCurrent(_track());
+        expect(
+          await h.controller.toggle(),
+          MusicDesktopLyricsOutcome.permissionRequired,
+        );
+        expect(h.channel.countOf('requestPermission'), 1);
+        expect(h.channel.countOf('show'), 0);
+        expect(h.controller.enabled.value, isFalse);
+        expect(h.library.savedDesktopLyrics, isEmpty);
+      },
+    );
+
+    test(
+      'toggle reports failed when permission request is refused or throws',
+      () async {
+        final h = _harness();
+        h.channel.hasPermission = false;
+        h.channel.requestPermissionResult = false;
+        await h.controller.attach();
+        expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.failed);
+        expect(h.channel.countOf('requestPermission'), 1);
+
+        h.channel.requestPermissionError = PlatformException(code: 'DENIED');
+        expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.failed);
+        expect(h.channel.countOf('requestPermission'), 2);
+        expect(h.controller.enabled.value, isFalse);
+        expect(h.library.savedDesktopLyrics, isEmpty);
+      },
+    );
+
+    test(
+      'toggle enables overlay, sends payload and persists enabled state',
+      () async {
+        final h = _harness();
+        await h.controller.attach();
+        final track = _track(
+          id: 't1',
+          title: '晴天',
+          artist: '周杰伦',
+          album: '',
+          durationMs: 15000,
+        );
+        h.player.setCurrent(
+          track,
+          position: const Duration(milliseconds: 2000),
+        );
+        h.lyricsStore.documents['t1'] = LrcDocument(
+          lines: <LrcLine>[
+            _line(
+              1000,
+              '故事的小黄花',
+              words: <LrcWord>[_word(1000, '故事'), _word(1300, '的小黄花')],
+              wordEndMs: 2500,
+            ),
+          ],
+        );
+        expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.enabled);
+        expect(h.controller.enabled.value, isTrue);
+        expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
+          <String, dynamic>{'enabled': true},
+        ]);
+        final payload = h.channel.payloadsFor('show').single;
+        expect(payload['positionMs'], 2000);
+        expect(payload['playing'], isFalse);
+        expect(payload['fallbackTitle'], '晴天');
+        expect(payload['fallbackSubtitle'], '周杰伦');
+        final line = (payload['lines'] as List<dynamic>).single;
+        expect(line['timeMs'], 1000);
+        expect(line['endMs'], 15000);
+        expect(line['text'], '故事的小黄花');
+        final words = line['words'] as List<dynamic>;
+        expect(words.length, 2);
+        expect(words[0], <String, dynamic>{
+          'startMs': 1000,
+          'endMs': 1300,
+          'text': '故事',
+        });
+        expect(words[1], <String, dynamic>{
+          'startMs': 1300,
+          'endMs': 2500,
+          'text': '的小黄花',
+        });
+      },
+    );
+
+    test(
+      'toggle disables enabled overlay, hides natively and persists false',
+      () async {
+        final h = _harness();
+        await h.controller.attach();
+        h.player.setCurrent(_track());
+        expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.enabled);
+        h.channel.calls.clear();
+        expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.disabled);
+        expect(h.controller.enabled.value, isFalse);
+        expect(h.channel.countOf('hide'), 1);
+        expect(h.channel.countOf('show'), 0);
+        expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
+          <String, dynamic>{'enabled': true},
+          <String, dynamic>{'enabled': false},
+        ]);
+        expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.enabled);
+        expect(h.controller.enabled.value, isTrue);
+        expect(h.channel.countOf('show'), 1);
+      },
+    );
+
+    test(
+      'disable persists false and hides even when enabled without a track',
+      () async {
+        final h = _harness();
+        await h.controller.attach();
+        expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.enabled);
+        expect(h.controller.enabled.value, isTrue);
+        expect(h.channel.countOf('show'), 0);
+        await h.controller.disable();
+        expect(h.controller.enabled.value, isFalse);
+        expect(h.channel.countOf('hide'), 1);
+        expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
+          <String, dynamic>{'enabled': true},
+          <String, dynamic>{'enabled': false},
+        ]);
+      },
+    );
+
+    test(
+      'toggle rolls back enabled state and persistence when show returns false',
+      () async {
+        final h = _harness();
+        await h.controller.attach();
+        h.player.setCurrent(_track());
+        h.channel.showResult = false;
+        expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.failed);
+        expect(h.controller.enabled.value, isFalse);
+        expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
+          <String, dynamic>{'enabled': false},
+        ]);
+        expect(h.channel.countOf('hide'), 0);
+      },
+    );
+
+    test(
+      'toggle rolls back when show throws platform or missing plugin errors',
+      () async {
+        final h = _harness();
+        await h.controller.attach();
+        h.player.setCurrent(_track());
+        h.channel.showError = PlatformException(
+          code: 'OVERLAY_FAILED',
+          message: 'denied',
+        );
+        expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.failed);
+        expect(h.controller.enabled.value, isFalse);
+        expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
+          <String, dynamic>{'enabled': false},
+        ]);
+        h.channel.showError = MissingPluginException('gone');
+        expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.failed);
+        expect(h.controller.enabled.value, isFalse);
+        expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
+          <String, dynamic>{'enabled': false},
+          <String, dynamic>{'enabled': false},
+        ]);
+      },
+    );
+
+    test('persistence failures do not block enabling or disabling', () async {
+      final h = _harness();
+      await h.controller.attach();
+      h.player.setCurrent(_track());
+      h.library.saveError = StateError('disk full');
+      expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.enabled);
+      expect(h.controller.enabled.value, isTrue);
+      await h.controller.disable();
+      expect(h.controller.enabled.value, isFalse);
+      expect(h.library.savedDesktopLyrics, isEmpty);
+      expect(h.channel.countOf('hide'), 1);
+    });
+
+    test(
+      'enableAfterPermission reports permissionDenied when permission is still missing',
+      () async {
+        final h = _harness();
+        h.channel.hasPermission = false;
+        await h.controller.attach();
+        h.player.setCurrent(_track());
+        expect(
+          await h.controller.enableAfterPermission(),
+          MusicDesktopLyricsOutcome.permissionDenied,
+        );
+        expect(h.channel.countOf('show'), 0);
+        expect(h.controller.enabled.value, isFalse);
+        expect(h.library.savedDesktopLyrics, isEmpty);
+      },
+    );
+
+    test(
+      'enableAfterPermission returns unsupported when native is unsupported',
+      () async {
+        final h = _harness();
+        h.channel.supportedResult = false;
+        await h.controller.attach();
+        expect(
+          await h.controller.enableAfterPermission(),
+          MusicDesktopLyricsOutcome.unsupported,
+        );
+      },
+    );
+
+    test(
+      'enableAfterPermission enables and shows once permission is granted',
+      () async {
+        final h = _harness();
+        h.channel.hasPermission = false;
+        await h.controller.attach();
+        h.player.setCurrent(_track(title: '授权'));
+        h.lyricsStore.documents['t1'] = LrcDocument(
+          lines: <LrcLine>[_line(500, '开始')],
+        );
+        expect(
+          await h.controller.toggle(),
+          MusicDesktopLyricsOutcome.permissionRequired,
+        );
+        h.channel.hasPermission = true;
+        expect(
+          await h.controller.enableAfterPermission(),
+          MusicDesktopLyricsOutcome.enabled,
+        );
+        expect(h.controller.enabled.value, isTrue);
+        expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
+          <String, dynamic>{'enabled': true},
+        ]);
+        final payload = h.channel.payloadsFor('show').single;
+        expect((payload['lines'] as List<dynamic>).single['text'], '开始');
+      },
+    );
+
+    test(
+      'enabling without a current track shows once playback starts',
+      () async {
+        final h = _harness();
+        await h.controller.attach();
+        expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.enabled);
+        expect(h.controller.enabled.value, isTrue);
+        expect(h.channel.countOf('show'), 0);
+        expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
+          <String, dynamic>{'enabled': true},
+        ]);
+
+        final track = _track(title: '稍后');
+        h.lyricsStore.documents['t1'] = LrcDocument(
+          lines: <LrcLine>[_line(200, '来了')],
+        );
+        h.player.setCurrent(track, position: const Duration(milliseconds: 300));
+        await _flush();
+        expect(h.channel.countOf('show'), 1);
+        final payload = h.channel.payloadsFor('show').single;
+        expect((payload['lines'] as List<dynamic>).single['text'], '来了');
+        expect(payload['fallbackTitle'], '稍后');
+        expect(payload['positionMs'], 300);
+        expect(h.lyricsStore.loadedTrackIds, <String>['t1']);
+      },
+    );
+
+    test(
+      'activation follows a track switch while lyrics are loading',
+      () async {
+        final h = _harness();
+        await h.controller.attach();
+        final gateA = Completer<void>();
+        h.lyricsStore.loadGates['a'] = gateA;
+        h.lyricsStore.documents['a'] = LrcDocument(
+          lines: <LrcLine>[_line(100, '旧歌')],
+        );
+        h.lyricsStore.documents['b'] = LrcDocument(
+          lines: <LrcLine>[_line(200, '新歌')],
+        );
+        h.player.setCurrent(_track(id: 'a', title: 'A'));
+        final enabling = h.controller.toggle();
+        await _flush();
+        expect(h.lyricsStore.loadedTrackIds, <String>['a']);
+        h.player.setCurrent(_track(id: 'b', title: 'B'));
+        gateA.complete();
+        expect(await enabling, MusicDesktopLyricsOutcome.enabled);
+        expect(h.controller.enabled.value, isTrue);
+        expect(h.lyricsStore.loadedTrackIds, <String>['a', 'b']);
+        final payload = h.channel.payloadsFor('show').single;
+        expect(payload['fallbackTitle'], 'B');
+        expect((payload['lines'] as List<dynamic>).single['text'], '新歌');
+      },
+    );
+
+    test(
+      'disable queued during lyrics load runs after activation and hides',
+      () async {
+        final h = _harness();
+        await h.controller.attach();
+        final gate = Completer<void>();
+        h.lyricsStore.loadGates['t1'] = gate;
+        h.lyricsStore.documents['t1'] = LrcDocument(
+          lines: <LrcLine>[_line(100, '迟到')],
+        );
+        h.player.setCurrent(_track());
+        final enabling = h.controller.toggle();
+        await _flush();
+        final disabling = h.controller.disable();
+        await _flush();
+        gate.complete();
+        expect(await enabling, MusicDesktopLyricsOutcome.enabled);
+        await disabling;
+        await _flush();
+        expect(h.controller.enabled.value, isFalse);
+        expect(h.channel.countOf('show'), 1);
+        expect(h.channel.countOf('hide'), 1);
+        expect(h.channel.methods.last, 'hide');
+        expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
+          <String, dynamic>{'enabled': true},
+          <String, dynamic>{'enabled': false},
+        ]);
+      },
+    );
+  });
+
+  group('runtime synchronization', () {
+    test(
+      'player position and playing changes send update payloads while enabled',
+      () async {
+        final h = _harness();
+        await h.controller.attach();
+        h.player.setCurrent(_track());
+        expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.enabled);
+        h.channel.calls.clear();
+        h.player.setPosition(const Duration(milliseconds: 1500));
+        await _flush();
+        expect(h.channel.payloadsFor('update').last, <String, dynamic>{
+          'positionMs': 1500,
+          'playing': false,
+        });
+        h.player.setPlaying(true);
+        await _flush();
+        expect(h.channel.payloadsFor('update').last, <String, dynamic>{
+          'positionMs': 1500,
+          'playing': true,
+        });
+        expect(h.channel.countOf('show'), 0);
+        expect(h.channel.countOf('update'), 2);
+      },
+    );
+
+    test(
+      'switching tracks reloads lyrics and shows the new track payload',
+      () async {
+        final h = _harness();
+        await h.controller.attach();
+        final a = _track(id: 'a', title: 'A');
+        final b = _track(id: 'b', title: 'B', artist: '歌手B', album: '');
+        h.lyricsStore.documents['a'] = LrcDocument(
+          lines: <LrcLine>[_line(100, 'A行')],
+        );
+        h.lyricsStore.documents['b'] = LrcDocument(
+          lines: <LrcLine>[
+            _line(
+              200,
+              'B行',
+              words: <LrcWord>[_word(200, 'B'), _word(400, '行')],
+            ),
+          ],
+        );
+        h.player.setCurrent(a, position: const Duration(milliseconds: 50));
+        expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.enabled);
+        h.channel.calls.clear();
+        h.player.setCurrent(b, position: const Duration(milliseconds: 250));
+        await _flush();
+        expect(h.channel.countOf('show'), 1);
+        expect(h.lyricsStore.loadedTrackIds, <String>['a', 'b']);
+        final payload = h.channel.payloadsFor('show').single;
+        expect(payload['fallbackTitle'], 'B');
+        expect(payload['fallbackSubtitle'], '歌手B');
+        expect(payload['positionMs'], 250);
+        final line = (payload['lines'] as List<dynamic>).single;
+        expect(line['text'], 'B行');
+        expect((line['words'] as List<dynamic>).length, 2);
+      },
+    );
+
+    test('lyrics store changes reload the current track and re-show', () async {
+      final h = _harness();
+      await h.controller.attach();
+      final track = _track(title: '变词');
+      h.lyricsStore.documents['t1'] = LrcDocument(
+        lines: <LrcLine>[_line(100, '旧词')],
+      );
+      h.player.setCurrent(track);
+      expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.enabled);
+      h.channel.calls.clear();
+      h.lyricsStore.documents['t1'] = LrcDocument(
+        lines: <LrcLine>[_line(100, '新词')],
+      );
+      h.lyricsStore.changes.value++;
+      await _flush();
+      expect(h.channel.countOf('show'), 1);
+      expect(h.lyricsStore.loadedTrackIds, <String>['t1', 't1']);
+      final payload = h.channel.payloadsFor('show').single;
+      expect((payload['lines'] as List<dynamic>).single['text'], '新词');
+    });
+
+    test(
+      'style changes re-show cached lyrics with the new style without reloading',
+      () async {
+        final h = _harness();
+        await h.controller.attach();
+        h.lyricsStore.documents['t1'] = LrcDocument(
+          lines: <LrcLine>[_line(100, '样式')],
+        );
+        h.player.setCurrent(_track());
+        expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.enabled);
+        h.channel.calls.clear();
+        h.appearance.lyricsStyle.value = const MusicLyricsStyle(
+          fontSize: MusicLyricFontSize.small,
+          baseColor: MusicLyricColor.pink,
+          highlightColor: MusicLyricColor.cyan,
+          karaokeGradient: false,
+        );
+        await _flush();
+        expect(h.channel.countOf('show'), 1);
+        expect(h.lyricsStore.loadedTrackIds, <String>['t1']);
+        final payload = h.channel.payloadsFor('show').single;
+        expect(payload['style'], <String, dynamic>{
+          'baseColor': 0xFFFF8FB1,
+          'highlightColor': 0xFF62E0E6,
+          'fontSize': 17.0,
+          'karaokeGradient': false,
+        });
+        expect((payload['lines'] as List<dynamic>).single['text'], '样式');
+      },
+    );
+
+    test(
+      'clearing the current track hides the overlay but keeps enabled',
+      () async {
+        final h = _harness();
+        await h.controller.attach();
+        final track = _track(title: '停');
+        h.lyricsStore.documents['t1'] = LrcDocument(
+          lines: <LrcLine>[_line(100, '行')],
+        );
+        h.player.setCurrent(track);
+        expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.enabled);
+        h.channel.calls.clear();
+        h.player.setCurrent(null);
+        await _flush();
+        expect(h.channel.countOf('hide'), 1);
+        expect(h.channel.countOf('update'), 0);
+        expect(h.controller.enabled.value, isTrue);
+        expect(h.library.savedDesktopLyrics.last, <String, dynamic>{
+          'enabled': true,
+        });
+
+        h.channel.calls.clear();
+        h.player.setCurrent(track, position: const Duration(milliseconds: 400));
+        await _flush();
+        expect(h.channel.countOf('show'), 1);
+        expect(h.lyricsStore.loadedTrackIds, <String>['t1', 't1']);
+        expect(h.channel.payloadsFor('show').single['positionMs'], 400);
+      },
+    );
+
+    test(
+      'player, lyrics and style changes are ignored while disabled',
+      () async {
+        final h = _harness();
+        await h.controller.attach();
+        h.channel.calls.clear();
+        h.lyricsStore.documents['t1'] = LrcDocument(
+          lines: <LrcLine>[_line(100, '行')],
+        );
+        h.player.setCurrent(
+          _track(),
+          position: const Duration(milliseconds: 500),
+        );
+        h.player.setPlaying(true);
+        h.lyricsStore.changes.value++;
+        h.appearance.lyricsStyle.value = const MusicLyricsStyle(
+          fontSize: MusicLyricFontSize.large,
+        );
+        await _flush();
+        expect(h.channel.calls, isEmpty);
+        expect(h.library.savedDesktopLyrics, isEmpty);
+        expect(h.controller.enabled.value, isFalse);
+      },
+    );
+
+    test('update and hide channel failures are swallowed', () async {
+      final h = _harness();
+      await h.controller.attach();
+      h.player.setCurrent(_track());
+      expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.enabled);
+      h.channel.updateError = PlatformException(code: 'UPDATE_FAILED');
+      h.player.setPosition(const Duration(seconds: 2));
+      await _flush();
+      expect(h.channel.countOf('update'), 1);
+      h.channel.hideError = MissingPluginException('gone');
+      await h.controller.disable();
+      expect(h.controller.enabled.value, isFalse);
+      expect(h.channel.countOf('hide'), 1);
+    });
+
+    test('stale lyric load for a previous track is discarded', () async {
+      final h = _harness();
+      await h.controller.attach();
+      h.lyricsStore.documents['a'] = LrcDocument(
+        lines: <LrcLine>[_line(100, 'A')],
+      );
+      h.lyricsStore.documents['b'] = LrcDocument(
+        lines: <LrcLine>[_line(100, 'B')],
+      );
+      h.lyricsStore.documents['c'] = LrcDocument(
+        lines: <LrcLine>[_line(100, 'C')],
+      );
+      h.player.setCurrent(_track(id: 'a', title: 'A'));
+      expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.enabled);
+      h.channel.calls.clear();
+      final gateB = Completer<void>();
+      h.lyricsStore.loadGates['b'] = gateB;
+      h.player.setCurrent(_track(id: 'b', title: 'B'));
+      await _flush();
+      expect(h.lyricsStore.loadedTrackIds.last, 'b');
+      h.player.setCurrent(_track(id: 'c', title: 'C'));
+      await _flush();
+      // 串行队列：B 的慢加载完成后发现当前已是 C，丢弃 B；随后 C 才 show。
+      expect(h.channel.countOf('show'), 0);
+      gateB.complete();
+      await _flush();
+      expect(h.channel.countOf('show'), 1);
+      final payload = h.channel.payloadsFor('show').single;
+      expect(payload['fallbackTitle'], 'C');
+      expect((payload['lines'] as List<dynamic>).single['text'], 'C');
+      expect(h.lyricsStore.loadedTrackIds, <String>['a', 'b', 'c']);
+    });
+
+    test(
+      'native closed event disables, persists false and forces hide',
+      () async {
+        final h = _harness();
+        await h.controller.attach();
+        h.player.setCurrent(_track());
+        h.lyricsStore.documents['t1'] = LrcDocument(
+          lines: <LrcLine>[_line(100, '行')],
+        );
+        expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.enabled);
+        h.channel.calls.clear();
+        h.events.add(<String, dynamic>{'type': 'closed'});
+        await _flush();
+        expect(h.controller.enabled.value, isFalse);
+        expect(h.channel.countOf('hide'), 1);
+        expect(h.channel.methods.last, 'hide');
+        expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
+          <String, dynamic>{'enabled': true},
+          <String, dynamic>{'enabled': false},
+        ]);
+        expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.enabled);
+        expect(h.controller.enabled.value, isTrue);
+        expect(h.channel.countOf('show'), 1);
+      },
+    );
+
+    test('malformed and errored native events are ignored', () async {
+      final h = _harness();
+      await h.controller.attach();
+      h.player.setCurrent(_track());
+      expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.enabled);
+      h.channel.calls.clear();
+      h.events.addError(StateError('stream boom'));
+      h.events.add('closed');
+      h.events.add(null);
+      h.events.add(<String, dynamic>{'type': 'other'});
+      h.events.add(<String, dynamic>{'kind': 'closed'});
+      await _flush();
+      expect(h.controller.enabled.value, isTrue);
+      expect(h.channel.countOf('hide'), 0);
+      expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
+        <String, dynamic>{'enabled': true},
+      ]);
+    });
+  });
+
+  group('dispose', () {
+    test(
+      'dispose hides a shown overlay, is idempotent and blocks further channel calls',
+      () async {
+        final h = _harness();
+        await h.controller.attach();
+        h.player.setCurrent(_track());
+        h.lyricsStore.documents['t1'] = LrcDocument(
+          lines: <LrcLine>[_line(100, '行')],
+        );
+        expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.enabled);
+        final savedBefore = List<Map<String, dynamic>>.of(
+          h.library.savedDesktopLyrics,
+        );
+        h.channel.calls.clear();
+        h.controller.dispose();
+        await _flush();
+        expect(h.channel.countOf('hide'), 1);
+        expect(h.events.cancelCount, 1);
+        h.controller.dispose();
+        await _flush();
+        expect(h.channel.countOf('hide'), 1);
+        expect(h.events.cancelCount, 1);
+
+        h.channel.calls.clear();
+        expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.failed);
+        expect(
+          await h.controller.enableAfterPermission(),
+          MusicDesktopLyricsOutcome.failed,
+        );
+        await h.controller.disable();
+        await h.controller.attach();
+        h.player.setPosition(const Duration(seconds: 5));
+        h.player.setPlaying(true);
+        h.player.setCurrent(_track(id: 't2'));
+        h.lyricsStore.changes.value++;
+        h.appearance.lyricsStyle.value = const MusicLyricsStyle(
+          fontSize: MusicLyricFontSize.large,
+        );
+        h.events.add(<String, dynamic>{'type': 'closed'});
+        await _flush();
+        expect(h.channel.calls, isEmpty);
+        expect(h.events.listenCount, 1);
+        expect(h.library.savedDesktopLyrics, savedBefore);
+      },
+    );
+
+    test(
+      'dispose without a shown overlay still forces hide and cancels events',
+      () async {
+        final h = _harness();
+        await h.controller.attach();
+        expect(h.events.listenCount, 1);
+        h.channel.calls.clear();
+        h.controller.dispose();
+        await _flush();
+        expect(h.channel.countOf('hide'), 1);
+        expect(h.channel.methods, <String>['hide']);
+        expect(h.events.cancelCount, 1);
+        h.controller.dispose();
+        await _flush();
+        expect(h.channel.countOf('hide'), 1);
+        expect(h.events.cancelCount, 1);
+      },
+    );
+  });
+
+  group('serialization and race guards', () {
+    test(
+      'dispose while show is in flight hides after show completes',
+      () async {
+        final h = _harness();
+        await h.controller.attach();
+        h.player.setCurrent(_track());
+        final gate = Completer<void>();
+        h.channel.showGate = gate;
+        final enabling = h.controller.toggle();
+        await _flush();
+        expect(h.channel.countOf('show'), 1);
+        h.controller.dispose();
+        await _flush();
+        expect(h.channel.countOf('hide'), 0);
+        gate.complete();
+        expect(await enabling, MusicDesktopLyricsOutcome.failed);
+        await _flush();
+        expect(h.channel.countOf('hide'), greaterThanOrEqualTo(1));
+        expect(h.channel.methods.last, 'hide');
+        expect(h.channel.countOf('show'), 1);
+      },
+    );
+
+    test(
+      'clearing the track while show is in flight hides after show',
+      () async {
+        final h = _harness();
+        await h.controller.attach();
+        h.lyricsStore.documents['t1'] = LrcDocument(
+          lines: <LrcLine>[_line(100, '行')],
+        );
+        h.player.setCurrent(_track());
+        final gate = Completer<void>();
+        h.channel.showGate = gate;
+        final enabling = h.controller.toggle();
+        await _flush();
+        expect(h.channel.countOf('show'), 1);
+        h.player.setCurrent(null);
+        await _flush();
+        gate.complete();
+        expect(await enabling, MusicDesktopLyricsOutcome.enabled);
+        await _flush();
+        expect(h.controller.enabled.value, isTrue);
+        expect(h.channel.countOf('show'), 1);
+        expect(h.channel.countOf('hide'), greaterThanOrEqualTo(1));
+        expect(h.channel.methods.last, 'hide');
+        expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
+          <String, dynamic>{'enabled': true},
+        ]);
+      },
+    );
+
+    test(
+      'switching tracks while show is in flight shows latest without hide',
+      () async {
+        final h = _harness();
+        await h.controller.attach();
+        for (final id in <String>['a', 'b', 'c']) {
+          h.lyricsStore.documents[id] = LrcDocument(
+            lines: <LrcLine>[_line(100, id.toUpperCase())],
+          );
+        }
+        h.player.setCurrent(_track(id: 'a', title: 'A'));
+        expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.enabled);
+        h.channel.calls.clear();
+        final gate = Completer<void>();
+        h.channel.showGate = gate;
+        h.player.setCurrent(_track(id: 'b', title: 'B'));
+        await _flush();
+        expect(h.channel.countOf('show'), 1);
+        h.player.setCurrent(_track(id: 'c', title: 'C'));
+        await _flush();
+        expect(h.channel.countOf('show'), 1);
+        gate.complete();
+        await _flush();
+        expect(h.channel.countOf('hide'), 0);
+        expect(h.channel.countOf('show'), 2);
+        final payloads = h.channel.payloadsFor('show');
+        expect(payloads[0]['fallbackTitle'], 'B');
+        expect(payloads[1]['fallbackTitle'], 'C');
+        expect(h.controller.enabled.value, isTrue);
+      },
+    );
+
+    test(
+      'switching tracks during activation show follows latest track',
+      () async {
+        final h = _harness();
+        await h.controller.attach();
+        for (final id in <String>['a', 'b']) {
+          h.lyricsStore.documents[id] = LrcDocument(
+            lines: <LrcLine>[_line(100, id.toUpperCase())],
+          );
+        }
+        h.player.setCurrent(_track(id: 'a', title: 'A'));
+        final gate = Completer<void>();
+        h.channel.showGate = gate;
+        final enabling = h.controller.toggle();
+        await _flush();
+        expect(h.channel.countOf('show'), 1);
+        h.player.setCurrent(_track(id: 'b', title: 'B'));
+        await _flush();
+        gate.complete();
+        expect(await enabling, MusicDesktopLyricsOutcome.enabled);
+        await _flush();
+        expect(h.channel.countOf('hide'), 0);
+        expect(h.channel.countOf('show'), 2);
+        final payloads = h.channel.payloadsFor('show');
+        expect(payloads[0]['fallbackTitle'], 'A');
+        expect(payloads[1]['fallbackTitle'], 'B');
+        expect(h.controller.enabled.value, isTrue);
+      },
+    );
+
+    test('concurrent double toggle serializes enable then disable', () async {
+      final h = _harness();
+      await h.controller.attach();
+      h.player.setCurrent(_track());
+      h.channel.calls.clear();
+      final gate = Completer<void>();
+      h.channel.showGate = gate;
+      final first = h.controller.toggle();
+      final second = h.controller.toggle();
+      await _flush();
+      expect(h.channel.countOf('show'), 1);
+      expect(h.channel.countOf('hide'), 0);
+      gate.complete();
+      expect(await first, MusicDesktopLyricsOutcome.enabled);
+      expect(await second, MusicDesktopLyricsOutcome.disabled);
+      await _flush();
+      expect(h.controller.enabled.value, isFalse);
+      expect(h.channel.methods, <String>['hasPermission', 'show', 'hide']);
+      expect(h.channel.countOf('show'), 1);
+      expect(h.channel.countOf('hide'), 1);
+      expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
+        <String, dynamic>{'enabled': true},
+        <String, dynamic>{'enabled': false},
+      ]);
+    });
+
+    test(
+      'concurrent enableAfterPermission calls show once without hide',
+      () async {
+        final h = _harness();
+        await h.controller.attach();
+        h.player.setCurrent(_track());
+        h.channel.calls.clear();
+        final gate = Completer<void>();
+        h.channel.showGate = gate;
+        final first = h.controller.enableAfterPermission();
+        final second = h.controller.enableAfterPermission();
+        await _flush();
+        expect(h.channel.countOf('show'), 1);
+        gate.complete();
+        expect(await first, MusicDesktopLyricsOutcome.enabled);
+        expect(await second, MusicDesktopLyricsOutcome.enabled);
+        await _flush();
+        expect(h.controller.enabled.value, isTrue);
+        expect(h.channel.methods, <String>['hasPermission', 'show']);
+        expect(h.channel.countOf('hide'), 0);
+        expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
+          <String, dynamic>{'enabled': true},
+        ]);
+      },
+    );
+
+    test(
+      'disabling while show is in flight hides after show completes',
+      () async {
+        final h = _harness();
+        await h.controller.attach();
+        h.player.setCurrent(_track());
+        h.channel.calls.clear();
+        final gate = Completer<void>();
+        h.channel.showGate = gate;
+        final enabling = h.controller.toggle();
+        await _flush();
+        expect(h.channel.countOf('show'), 1);
+        final disabling = h.controller.disable();
+        await _flush();
+        expect(h.channel.countOf('hide'), 0);
+        gate.complete();
+        expect(await enabling, MusicDesktopLyricsOutcome.enabled);
+        await disabling;
+        await _flush();
+        expect(h.controller.enabled.value, isFalse);
+        expect(
+          h.channel.methods.where((m) => m == 'show' || m == 'hide').toList(),
+          <String>['show', 'hide'],
+        );
+        expect(h.channel.methods.last, 'hide');
+      },
+    );
+
+    test(
+      'native closed event during in-flight show ends disabled and hidden',
+      () async {
+        final h = _harness();
+        await h.controller.attach();
+        h.player.setCurrent(_track());
+        h.channel.calls.clear();
+        final gate = Completer<void>();
+        h.channel.showGate = gate;
+        final enabling = h.controller.toggle();
+        await _flush();
+        expect(h.channel.countOf('show'), 1);
+        h.events.add(<String, dynamic>{'type': 'closed'});
+        await _flush();
+        gate.complete();
+        expect(await enabling, MusicDesktopLyricsOutcome.enabled);
+        await _flush();
+        expect(h.controller.enabled.value, isFalse);
+        expect(h.channel.countOf('show'), 1);
+        expect(h.channel.countOf('hide'), 1);
+        expect(h.channel.methods.last, 'hide');
+        expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
+          <String, dynamic>{'enabled': true},
+          <String, dynamic>{'enabled': false},
+        ]);
+      },
+    );
+  });
+}

@@ -4007,6 +4007,76 @@ void main() {
   );
 
   test(
+    'state:desktop_lyrics round-trips without bumping changes or touching other records',
+    () async {
+      final track = await importOne('01 - 桌面歌词.mp3');
+      await store.savePlaybackState(
+        const MusicPlaybackState(
+          queueIds: ['music_c'],
+          index: 2,
+          positionMs: 900,
+        ),
+      );
+      final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+      final schemaBefore = box.get('meta:schemaVersion');
+      final changesBefore = store.changes.value;
+      final config = <String, dynamic>{'enabled': true};
+
+      await store.saveDesktopLyricsConfig(config);
+
+      expect(box.get('state:desktop_lyrics'), config);
+      expect(store.changes.value, changesBefore);
+      expect(box.get('meta:schemaVersion'), schemaBefore);
+      final playback = await store.playbackState();
+      expect(playback?.queueIds, ['music_c']);
+      expect(playback?.index, 2);
+      expect(playback?.positionMs, 900);
+      expect(store.trackById(track.id), isNotNull);
+      expect(box.get('state:lyrics_style'), isNull);
+      expect(box.get('state:player_background'), isNull);
+      expect(store.changes.value, changesBefore);
+
+      final read = store.desktopLyricsConfig();
+      expect(read, config);
+      read!['enabled'] = false;
+      expect(store.desktopLyricsConfig(), config);
+    },
+  );
+
+  test(
+    'desktopLyricsConfig tolerates corrupt records and unavailable boxes',
+    () async {
+      final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+      expect(store.desktopLyricsConfig(), isNull);
+      for (final raw in <Object?>[
+        'oops',
+        42,
+        [1, 2],
+        true,
+      ]) {
+        await box.put('state:desktop_lyrics', raw);
+        expect(store.desktopLyricsConfig(), isNull, reason: '$raw');
+      }
+      await box.delete('state:desktop_lyrics');
+      final unavailable = MusicLibraryStore(
+        hive: _BrokenHive(),
+        directoryResolver: () async => temp,
+      );
+      expect(unavailable.desktopLyricsConfig(), isNull);
+      await expectLater(
+        unavailable.saveDesktopLyricsConfig({'enabled': true}),
+        throwsA(
+          isA<StateError>().having(
+            (error) => error.message,
+            'message',
+            '音乐库存储不可用',
+          ),
+        ),
+      );
+    },
+  );
+
+  test(
     'appearance config getters tolerate missing and corrupt records and copy lists',
     () async {
       final box = Hive.box<dynamic>(MusicLibraryStore.boxName);

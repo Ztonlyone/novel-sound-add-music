@@ -440,6 +440,482 @@ void main() {
     });
   });
 
+  group('逐词时间标签', () {
+    List<(Duration, String)> wordsOf(LrcLine line) => [
+      for (final word in line.words) (word.timestamp, word.text),
+    ];
+
+    String joinedWords(LrcLine line) =>
+        line.words.map((word) => word.text).join();
+
+    test('LrcWord 与扩展后的 LrcLine：相等性、hashCode、toString 与不可变列表', () {
+      const wordA = LrcWord(timestamp: Duration(milliseconds: 1000), text: 'A');
+      const wordB = LrcWord(timestamp: Duration(milliseconds: 1000), text: 'A');
+      const wordC = LrcWord(timestamp: Duration(milliseconds: 1200), text: 'A');
+      expect(wordA, wordB);
+      expect(wordA.hashCode, wordB.hashCode);
+      expect(wordA, isNot(wordC));
+      expect(wordA.time, wordA.timestamp);
+      expect(wordA.toString(), contains('1000ms'));
+      expect(wordA.toString(), contains('"A"'));
+
+      const line = LrcLine(
+        timestamp: Duration(milliseconds: 900),
+        text: 'A',
+        words: <LrcWord>[wordA],
+        wordEnd: Duration(milliseconds: 1500),
+      );
+      const sameLine = LrcLine(
+        timestamp: Duration(milliseconds: 900),
+        text: 'A',
+        words: <LrcWord>[wordB],
+        wordEnd: Duration(milliseconds: 1500),
+      );
+      final differentWord = LrcLine(
+        timestamp: const Duration(milliseconds: 900),
+        text: 'A',
+        words: const <LrcWord>[
+          LrcWord(timestamp: Duration(milliseconds: 950), text: 'A'),
+        ],
+        wordEnd: const Duration(milliseconds: 1500),
+      );
+      final differentEnd = LrcLine(
+        timestamp: const Duration(milliseconds: 900),
+        text: 'A',
+        words: const <LrcWord>[wordA],
+        wordEnd: const Duration(milliseconds: 1600),
+      );
+      expect(line, sameLine);
+      expect(line.hashCode, sameLine.hashCode);
+      expect(line, isNot(differentWord));
+      expect(line, isNot(differentEnd));
+      expect(line.hasWordTimings, isTrue);
+      expect(line.toString(), contains('words: 1'));
+      expect(line.toString(), contains('wordEnd: 1500ms'));
+
+      const plain = LrcLine(timestamp: Duration.zero, text: '纯');
+      expect(plain.words, isEmpty);
+      expect(plain.wordEnd, isNull);
+      expect(plain.hasWordTimings, isFalse);
+      expect(plain.toString(), isNot(contains('words:')));
+      expect(plain.toString(), isNot(contains('wordEnd:')));
+
+      final parsed = LrcParser.parse('[00:01.00]<00:01.00>A<00:01.50>B');
+      final parsedLine = parsed.lines.single;
+      expect(parsedLine.hasWordTimings, isTrue);
+      expect(
+        () => parsedLine.words.add(
+          const LrcWord(timestamp: Duration.zero, text: 'x'),
+        ),
+        throwsUnsupportedError,
+      );
+      expect(parsedLine.hasWordTimings, isTrue);
+    });
+
+    test('英文逐词标签：词时间、拼接严格等于 text、尾标签 wordEnd', () {
+      final doc = LrcParser.parse(
+        '[00:10.00]<00:10.00>Hello <00:10.50>world\n'
+        '[00:12.00]<00:12.00>Hello <00:12.50>world<00:13.00>',
+      );
+      final first = doc.lines[0];
+      expect(first.text, 'Hello world');
+      expect(first.words, const <LrcWord>[
+        LrcWord(timestamp: Duration(milliseconds: 10000), text: 'Hello '),
+        LrcWord(timestamp: Duration(milliseconds: 10500), text: 'world'),
+      ]);
+      expect(first.wordEnd, isNull);
+      expect(first.hasWordTimings, isTrue);
+      expect(joinedWords(first), first.text);
+
+      final second = doc.lines[1];
+      expect(second.text, 'Hello world');
+      expect(wordsOf(second), [(_ms(12000), 'Hello '), (_ms(12500), 'world')]);
+      expect(second.wordEnd, _ms(13000));
+      expect(joinedWords(second), second.text);
+    });
+
+    test('中文逐字标签与行尾结束标签（mm:ss:xx / mm:ss.xxx 混合）', () {
+      final doc = LrcParser.parse(
+        '[00:12.00]<00:12:25>中<00:12.345>文<00:12.50>歌<00:12.75>词<00:13.00>\n'
+        '[00:20.00]<00:20:25>中文<00:20.345>歌词<00:21.00>',
+      );
+      final perChar = doc.lines[0];
+      expect(perChar.text, '中文歌词');
+      expect(wordsOf(perChar), [
+        (_ms(12250), '中'),
+        (_ms(12345), '文'),
+        (_ms(12500), '歌'),
+        (_ms(12750), '词'),
+      ]);
+      expect(perChar.wordEnd, _ms(13000));
+      expect(joinedWords(perChar), perChar.text);
+
+      final perChunk = doc.lines[1];
+      expect(perChunk.text, '中文歌词');
+      expect(wordsOf(perChunk), [(_ms(20250), '中文'), (_ms(20345), '歌词')]);
+      expect(perChunk.wordEnd, _ms(21000));
+      expect(joinedWords(perChunk), perChunk.text);
+    });
+
+    test('首个标签前的非空白文本归属行时间戳', () {
+      final doc = LrcParser.parse(
+        '[00:10.00]前奏 <00:10.50>开始<00:11.00>\n'
+        '[00:20.00]<00:20.00>纯词<00:21.00>',
+      );
+      final lead = doc.lines[0];
+      expect(lead.text, '前奏 开始');
+      expect(wordsOf(lead), [(_ms(10000), '前奏 '), (_ms(10500), '开始')]);
+      expect(lead.wordEnd, _ms(11000));
+      expect(joinedWords(lead), lead.text);
+
+      final noPrefix = doc.lines[1];
+      expect(noPrefix.text, '纯词');
+      expect(wordsOf(noPrefix), [(_ms(20000), '纯词')]);
+      expect(noPrefix.wordEnd, _ms(21000));
+    });
+
+    test('空白处理：整体 trim、块内空白保留、纯空白块并入前一词', () {
+      final doc = LrcParser.parse(
+        '[00:14.00]  保留 中间  空格 <00:14.00>结束  \n'
+        '[00:20.00]<00:20.00>Hello<00:20.50> <00:21.00>world\n'
+        '[00:30.00]<00:30.00>   <00:30.50>word',
+      );
+      final spaced = doc.lines[0];
+      expect(spaced.text, '保留 中间  空格 结束');
+      expect(wordsOf(spaced), [(_ms(14000), '保留 中间  空格 '), (_ms(14000), '结束')]);
+      expect(joinedWords(spaced), spaced.text);
+      expect(spaced.wordEnd, isNull);
+
+      final merged = doc.lines[1];
+      expect(merged.text, 'Hello world');
+      expect(wordsOf(merged), [(_ms(20000), 'Hello '), (_ms(21000), 'world')]);
+      expect(joinedWords(merged), merged.text);
+      expect(merged.wordEnd, isNull);
+
+      final trimmed = doc.lines[2];
+      expect(trimmed.text, 'word');
+      expect(wordsOf(trimmed), [(_ms(30500), 'word')]);
+      expect(trimmed.wordEnd, isNull);
+    });
+
+    test('连续空标签时后者生效，尾随空标签成为 wordEnd', () {
+      final doc = LrcParser.parse(
+        '[00:10.00]<00:10.00><00:10.50>word<00:11.00><00:12.00>\n'
+        '[00:20.00]<00:20.00>a<00:20.50><00:21.00>b<00:22.00>',
+      );
+      final collapsed = doc.lines[0];
+      expect(collapsed.text, 'word');
+      expect(wordsOf(collapsed), [(_ms(10500), 'word')]);
+      expect(collapsed.wordEnd, _ms(12000));
+
+      final middle = doc.lines[1];
+      expect(middle.text, 'ab');
+      expect(wordsOf(middle), [(_ms(20000), 'a'), (_ms(21000), 'b')]);
+      expect(middle.wordEnd, _ms(22000));
+      expect(joinedWords(middle), middle.text);
+    });
+
+    test('多行时间展开共享同一组不可变 words 与 wordEnd', () {
+      final doc = LrcParser.parse(
+        '[00:18.00][00:22.00]<00:18.00>副歌<00:18.50>重复<00:19.00>',
+      );
+      expect(doc.lines, hasLength(2));
+      final first = doc.lines[0];
+      final second = doc.lines[1];
+      expect(first.timestamp, _ms(18000));
+      expect(second.timestamp, _ms(22000));
+      expect(first.text, second.text);
+      expect(first.text, '副歌重复');
+      expect(wordsOf(first), [(_ms(18000), '副歌'), (_ms(18500), '重复')]);
+      expect(first.wordEnd, _ms(19000));
+      expect(identical(first.words, second.words), isTrue);
+      expect(second.wordEnd, _ms(19000));
+      expect(
+        () => second.words.add(
+          const LrcWord(timestamp: Duration.zero, text: 'x'),
+        ),
+        throwsUnsupportedError,
+      );
+    });
+
+    test('offset 正值与负值同时应用于行、词与 wordEnd', () {
+      final positive = LrcParser.parse(
+        '[offset:+250]\n[00:10.00]<00:10.00>A<00:10.50>B<00:11.00>',
+      ).lines.single;
+      expect(positive.timestamp, _ms(9750));
+      expect(wordsOf(positive), [(_ms(9750), 'A'), (_ms(10250), 'B')]);
+      expect(positive.wordEnd, _ms(10750));
+
+      final negative = LrcParser.parse(
+        '[offset:-200]\n[00:10.00]<00:10.00>A<00:10.50>B<00:11.00>',
+      ).lines.single;
+      expect(negative.timestamp, _ms(10200));
+      expect(wordsOf(negative), [(_ms(10200), 'A'), (_ms(10700), 'B')]);
+      expect(negative.wordEnd, _ms(11200));
+    });
+
+    test('offset 出现在歌词之后同样作用于内联标签', () {
+      final line = LrcParser.parse(
+        '[00:10.00]<00:10.00>A<00:10.50>B<00:11.00>\n[offset:1000]',
+      ).lines.single;
+      expect(line.timestamp, _ms(9000));
+      expect(wordsOf(line), [(_ms(9000), 'A'), (_ms(9500), 'B')]);
+      expect(line.wordEnd, _ms(10000));
+    });
+
+    test('无内联标签行与纯文本歌词保持旧行为：words 空、wordEnd 为 null', () {
+      final synced = LrcParser.parse(
+        '[00:01.00]普通行\n[00:02.00]  带空格  \n[00:03.00]<00:03.00>',
+      );
+      expect(synced.lines[0].words, isEmpty);
+      expect(synced.lines[0].wordEnd, isNull);
+      expect(synced.lines[0].hasWordTimings, isFalse);
+      expect(synced.lines[0].text, '普通行');
+      expect(synced.lines[1].words, isEmpty);
+      expect(synced.lines[1].text, '带空格');
+      // 仅标签 → 空文本占位行，words 为空。
+      expect(synced.lines[2].text, '');
+      expect(synced.lines[2].isBlank, isTrue);
+      expect(synced.lines[2].words, isEmpty);
+      expect(synced.lines[2].hasWordTimings, isFalse);
+
+      final plain = LrcParser.parse('纯文本行\n第二行');
+      expect(plain.synced, isFalse);
+      expect(plain.lines.every((line) => line.words.isEmpty), isTrue);
+      expect(plain.lines.every((line) => line.wordEnd == null), isTrue);
+    });
+
+    test('非法内联标签保留为文本且不产生逐词时间', () {
+      final doc = LrcParser.parse(
+        '[00:01.00]A<00:00.1234>B<abc><>C\n'
+        '[00:02.00]A<notatime>B <00:02.50>C',
+      );
+      final malformed = doc.lines[0];
+      expect(malformed.text, 'A<00:00.1234>B<abc><>C');
+      expect(malformed.words, isEmpty);
+      expect(malformed.wordEnd, isNull);
+
+      final mixed = doc.lines[1];
+      expect(mixed.text, 'A<notatime>B C');
+      expect(wordsOf(mixed), [(_ms(2000), 'A<notatime>B '), (_ms(2500), 'C')]);
+      expect(joinedWords(mixed), mixed.text);
+    });
+
+    test('仅含内联标签的空白行保留占位，wordEnd 记录尾标签', () {
+      final doc = LrcParser.parse(
+        '[00:05.00]<00:05.00>  <00:06.00>\n'
+        '[00:07.00]<00:07.00>\n'
+        '[00:08.00]<00:08.00>   ',
+      );
+      expect(doc.lines, hasLength(3));
+      for (final line in doc.lines) {
+        expect(line.text, '');
+        expect(line.isBlank, isTrue);
+        expect(line.words, isEmpty);
+        expect(line.hasWordTimings, isFalse);
+      }
+      expect(doc.lines[0].timestamp, _ms(5000));
+      expect(doc.lines[0].wordEnd, _ms(6000));
+      expect(doc.lines[1].wordEnd, _ms(7000));
+      expect(doc.lines[2].wordEnd, _ms(8000));
+      expect(doc.lineIndexAt(_ms(5500)), -1);
+    });
+
+    test('前缀有词且行尾仅结束标签：wordEnd 不产生空词', () {
+      final line = LrcParser.parse('[00:10.00]前奏<00:11.00>').lines.single;
+      expect(line.text, '前奏');
+      expect(wordsOf(line), [(_ms(10000), '前奏')]);
+      expect(line.wordEnd, _ms(11000));
+    });
+
+    test('mixed.lrc：内联行逐词时间应用 offset 且旧文本断言不变', () {
+      final doc = LrcParser.parseBytes(_fixture('mixed.lrc'));
+      final inline = doc.lines[1];
+      expect(inline.timestamp, _ms(1800));
+      expect(inline.text, '内联标签');
+      expect(wordsOf(inline), [(_ms(1800), '内联'), (_ms(2300), '标签')]);
+      expect(inline.wordEnd, isNull);
+      for (final line in doc.lines) {
+        if (line.hasWordTimings) {
+          expect(joinedWords(line), line.text);
+        }
+      }
+    });
+
+    test('karaoke.lrc：中文逐字、英文按词、结束标签、offset、多行展开与无标签行', () {
+      final bytes = _fixture('karaoke.lrc');
+      expect(bytes.contains(0x0D), isFalse);
+      final doc = LrcParser.parseBytes(bytes);
+      expect(doc.title, '逐字样本');
+      expect(doc.artist, '测试歌手');
+      expect(doc.offsetMs, 100);
+      expect(doc.lines, hasLength(7));
+
+      final timestamps = [for (final line in doc.lines) line.timestamp];
+      expect(timestamps, [
+        _ms(9900),
+        _ms(11900),
+        _ms(13900),
+        _ms(17900),
+        _ms(19900),
+        _ms(21900),
+        _ms(23900),
+      ]);
+
+      final intro = doc.lines[0];
+      expect(intro.text, '前奏无词行');
+      expect(intro.words, isEmpty);
+      expect(intro.wordEnd, isNull);
+
+      final chinese = doc.lines[1];
+      expect(chinese.text, '中文逐字');
+      expect(wordsOf(chinese), [
+        (_ms(11900), '中'),
+        (_ms(12150), '文'),
+        (_ms(12400), '逐'),
+        (_ms(12650), '字'),
+      ]);
+      expect(chinese.wordEnd, _ms(12900));
+
+      final english = doc.lines[2];
+      expect(english.text, 'Hello world again');
+      expect(wordsOf(english), [
+        (_ms(13900), 'Hello '),
+        (_ms(14400), 'world '),
+        (_ms(14900), 'again'),
+      ]);
+      expect(english.wordEnd, _ms(15900));
+
+      final chorusA = doc.lines[3];
+      final chorusB = doc.lines[5];
+      expect(chorusA.text, '副歌重复');
+      expect(chorusB.text, '副歌重复');
+      expect(wordsOf(chorusA), [(_ms(17900), '副歌'), (_ms(18400), '重复')]);
+      expect(chorusA.wordEnd, _ms(18900));
+      expect(identical(chorusA.words, chorusB.words), isTrue);
+      expect(chorusB.wordEnd, _ms(18900));
+
+      final plain = doc.lines[4];
+      expect(plain.text, '普通无标签行');
+      expect(plain.words, isEmpty);
+      expect(plain.wordEnd, isNull);
+
+      final spaced = doc.lines[6];
+      expect(spaced.text, '保留 中间  空格 结束');
+      expect(wordsOf(spaced), [(_ms(23900), '保留 中间  空格 '), (_ms(23900), '结束')]);
+      expect(spaced.wordEnd, isNull);
+
+      for (final line in doc.lines) {
+        if (line.hasWordTimings) {
+          expect(joinedWords(line), line.text);
+          expect(line.hasWordTimings, isTrue);
+        }
+      }
+    });
+
+    test('大正 offset 使行、词与 wordEnd 为负仍正确平移', () {
+      final line = LrcParser.parse(
+        '[offset:+60000]\n'
+        '[00:10.00]<00:10.00>A<00:10.50>B<00:11.00>',
+      ).lines.single;
+      expect(line.timestamp, _ms(-50000));
+      expect(wordsOf(line), [(_ms(-50000), 'A'), (_ms(-49500), 'B')]);
+      expect(line.wordEnd, _ms(-49000));
+      expect(line.timestamp.isNegative, isTrue);
+      expect(line.words.first.timestamp.isNegative, isTrue);
+      expect(line.wordEnd!.isNegative, isTrue);
+      expect(joinedWords(line), line.text);
+    });
+
+    test('wordEnd 早于末词 start 时保留原值且不抛异常', () {
+      final doc = LrcParser.parse('[00:10.00]<00:10.00>A<00:12.00>B<00:11.00>');
+      expect(doc.lines, hasLength(1));
+      final line = doc.lines.single;
+      expect(line.text, 'AB');
+      expect(wordsOf(line), [(_ms(10000), 'A'), (_ms(12000), 'B')]);
+      expect(line.wordEnd, _ms(11000));
+      expect(line.wordEnd! < line.words.last.timestamp, isTrue);
+      expect(joinedWords(line), line.text);
+    });
+
+    test('词时间乱序或早于行时间不抛异常且 words 拼接仍等于 text', () {
+      final doc = LrcParser.parse(
+        '[00:10.00]<00:12.00>后<00:08.00>前<00:10.50>中\n'
+        '[00:15.00]前缀<00:09.00>词',
+      );
+      expect(doc.lines, hasLength(2));
+      final first = doc.lines[0];
+      expect(first.text, '后前中');
+      expect(wordsOf(first), [
+        (_ms(12000), '后'),
+        (_ms(8000), '前'),
+        (_ms(10500), '中'),
+      ]);
+      expect(first.wordEnd, isNull);
+      expect(first.words[1].timestamp < first.timestamp, isTrue);
+      expect(joinedWords(first), first.text);
+
+      final second = doc.lines[1];
+      expect(second.text, '前缀词');
+      expect(wordsOf(second), [(_ms(15000), '前缀'), (_ms(9000), '词')]);
+      expect(second.wordEnd, isNull);
+      expect(joinedWords(second), second.text);
+    });
+
+    test('连续 <t0><t1>word 以 t1 生效（含前缀词情况）', () {
+      final doc = LrcParser.parse(
+        '[00:10.00]<00:10.00><00:10.75>word\n'
+        '[00:20.00]前缀<00:20.25><00:20.75>word<00:21.00>',
+      );
+      final collapsed = doc.lines[0];
+      expect(collapsed.text, 'word');
+      expect(wordsOf(collapsed), [(_ms(10750), 'word')]);
+      expect(collapsed.wordEnd, isNull);
+      expect(joinedWords(collapsed), collapsed.text);
+
+      final prefixed = doc.lines[1];
+      expect(prefixed.text, '前缀word');
+      expect(wordsOf(prefixed), [(_ms(20000), '前缀'), (_ms(20750), 'word')]);
+      expect(prefixed.wordEnd, _ms(21000));
+      expect(joinedWords(prefixed), prefixed.text);
+    });
+
+    test('仅尾标签或连续空标签的行不崩溃并保留占位', () {
+      final doc = LrcParser.parse(
+        '[00:00.00]<00:01.00>\n'
+        '[00:02.00]<00:03.00><00:04.00>\n'
+        '[00:05.00]尾标签<00:06.00>\n'
+        '[00:07.00]<00:07.50>',
+      );
+      expect(doc.lines, hasLength(4));
+      final onlyTail = doc.lines[0];
+      expect(onlyTail.text, '');
+      expect(onlyTail.isBlank, isTrue);
+      expect(onlyTail.words, isEmpty);
+      expect(onlyTail.wordEnd, _ms(1000));
+
+      final emptyTags = doc.lines[1];
+      expect(emptyTags.text, '');
+      expect(emptyTags.isBlank, isTrue);
+      expect(emptyTags.words, isEmpty);
+      expect(emptyTags.wordEnd, _ms(4000));
+
+      final prefixOnly = doc.lines[2];
+      expect(prefixOnly.text, '尾标签');
+      expect(wordsOf(prefixOnly), [(_ms(5000), '尾标签')]);
+      expect(prefixOnly.wordEnd, _ms(6000));
+      expect(joinedWords(prefixOnly), prefixOnly.text);
+
+      final last = doc.lines[3];
+      expect(last.text, '');
+      expect(last.isBlank, isTrue);
+      expect(last.words, isEmpty);
+      expect(last.wordEnd, _ms(7500));
+      expect(doc.lineIndexAt(_ms(1000)), -1);
+      expect(doc.lineIndexAt(_ms(5000)), 2);
+    });
+  });
+
   group('编码探测', () {
     test('UTF-8 BOM 与无 BOM UTF-8（中文不被误判为 GBK）', () {
       const utf8Text = '[ti:标题]\n[00:01.00]你好\n';
