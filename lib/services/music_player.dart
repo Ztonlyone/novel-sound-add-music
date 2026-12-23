@@ -7,6 +7,7 @@ import 'app_log.dart';
 import 'music_audio_fx.dart';
 import 'music_library_store.dart';
 import 'music_playback_settings.dart';
+import 'music_sleep_timer.dart';
 import 'native_player.dart';
 
 enum _VolumeRampKind { songFadeIn, songFadeOut, volume }
@@ -55,6 +56,15 @@ class MusicPlayer extends ChangeNotifier {
   Timer? _stateTimer;
   Timer? _seekSaveTimer;
   Object? _error;
+
+  /// 定时关闭状态；自定义时长每秒倒计时，到点/播完当前曲后停止播放。
+  final ValueNotifier<MusicSleepTimerState> sleepTimer =
+      ValueNotifier<MusicSleepTimerState>(const MusicSleepTimerState.off());
+  Timer? _sleepDeadlineTimer;
+  Timer? _sleepTickTimer;
+  Stopwatch? _sleepStopwatch;
+  int _sleepGeneration = 0;
+  bool _sleepStopPending = false;
 
   MusicPlaybackSettings _settings;
   double _audibleVolume;
@@ -115,6 +125,83 @@ class MusicPlayer extends ChangeNotifier {
     return track == null || track.durationMs <= 0
         ? Duration.zero
         : Duration(milliseconds: track.durationMs);
+  }
+
+  /// 设定「播完当前曲目后停止播放」（覆盖已有定时关闭/倒计时）。
+  void setSleepTimerAfterCurrentTrack() {
+    _clearSleepTimerTimers();
+    sleepTimer.value = const MusicSleepTimerState.endOfTrack();
+  }
+
+  /// 设定自定义时长后停止播放（覆盖已有定时关闭/倒计时）。
+  ///
+  /// 倒计时统一使用单调 [Stopwatch]，不受系统时钟跳变/校准影响。
+  void setSleepTimerFor(Duration duration) {
+    _clearSleepTimerTimers();
+    final safe = duration <= Duration.zero
+        ? const Duration(milliseconds: 1)
+        : duration;
+    final generation = _sleepGeneration;
+    final stopwatch = Stopwatch()..start();
+    _sleepStopwatch = stopwatch;
+    sleepTimer.value = MusicSleepTimerState.duration(remaining: safe);
+    _sleepTickTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (generation != _sleepGeneration ||
+          sleepTimer.value.mode != MusicSleepTimerMode.duration) {
+        return;
+      }
+      final remaining = safe - stopwatch.elapsed;
+      if (remaining <= Duration.zero) {
+        _handleDurationSleepTimerElapsed(generation);
+        return;
+      }
+      sleepTimer.value = MusicSleepTimerState.duration(remaining: remaining);
+    });
+    _sleepDeadlineTimer = Timer(
+      safe,
+      () => _handleDurationSleepTimerElapsed(generation),
+    );
+  }
+
+  /// 取消定时关闭并释放计时器（幂等）。
+  void cancelSleepTimer() {
+    _clearSleepTimerTimers();
+    if (sleepTimer.value.mode != MusicSleepTimerMode.off) {
+      sleepTimer.value = const MusicSleepTimerState.off();
+    }
+  }
+
+  void _clearSleepTimerTimers() {
+    _sleepGeneration++;
+    _sleepDeadlineTimer?.cancel();
+    _sleepDeadlineTimer = null;
+    _sleepTickTimer?.cancel();
+    _sleepTickTimer = null;
+    _sleepStopwatch?.stop();
+    _sleepStopwatch = null;
+  }
+
+  void _setSleepTimerOff() {
+    _clearSleepTimerTimers();
+    if (sleepTimer.value.mode != MusicSleepTimerMode.off) {
+      sleepTimer.value = const MusicSleepTimerState.off();
+    }
+  }
+
+  void _handleDurationSleepTimerElapsed(int generation) {
+    if (generation != _sleepGeneration ||
+        sleepTimer.value.mode != MusicSleepTimerMode.duration) {
+      return;
+    }
+    _setSleepTimerOff();
+    // 已暂停或无播放器时只需清除定时，不改写已暂停/已恢复的播放进度。
+    if (_player == null || !playing) return;
+    _sleepStopPending = true;
+    unawaited(
+      _stopPlayback(fadeOut: true).whenComplete(() {
+        _sleepStopPending = false;
+      }),
+    );
   }
 
   Future<void> updatePlaybackSettings(MusicPlaybackSettings settings) async {
@@ -412,9 +499,15 @@ class MusicPlayer extends ChangeNotifier {
     _scheduleSeekPersist(generation);
   }
 
-  Future<void> stop() async {
+  Future<void> stop() => _stopPlayback(fadeOut: true);
+
+  Future<void> _stopPlayback({required bool fadeOut}) async {
+    cancelSleepTimer();
     final actionEpoch = ++_actionEpoch;
-    final halted = await _haltPlayer(fadeOut: true, actionEpoch: actionEpoch);
+    final halted = await _haltPlayer(
+      fadeOut: fadeOut,
+      actionEpoch: actionEpoch,
+    );
     if (!halted) return;
     await _saveState();
     notifyListeners();
@@ -449,6 +542,7 @@ class MusicPlayer extends ChangeNotifier {
         // 曲目，直接完成暂停/回到起点/释放，避免留下幽灵会话。
         await _haltPlayer(fadeOut: false);
       }
+      cancelSleepTimer();
       _queue = List<MusicTrack>.unmodifiable([
         for (final track in _queue)
           if (track.id != id) track,
@@ -658,6 +752,17 @@ class MusicPlayer extends ChangeNotifier {
 
   Future<void> _handleCompleted(int generation) async {
     if (generation != _generation) return;
+    if (_sleepStopPending) return;
+    if (sleepTimer.value.mode == MusicSleepTimerMode.endOfTrack) {
+      cancelSleepTimer();
+      _sleepStopPending = true;
+      try {
+        await _stopPlayback(fadeOut: false);
+      } finally {
+        _sleepStopPending = false;
+      }
+      return;
+    }
     if (_settings.mode == MusicPlaybackMode.repeatOne) {
       await resume();
       return;

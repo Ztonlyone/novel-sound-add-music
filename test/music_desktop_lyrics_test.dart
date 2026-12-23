@@ -11,6 +11,7 @@ import 'package:fqapp/services/music_library_store.dart';
 import 'package:fqapp/services/music_lyrics.dart';
 import 'package:fqapp/services/music_lyrics_store.dart';
 import 'package:fqapp/services/music_playback_settings.dart';
+import 'package:fqapp/services/music_sleep_timer.dart';
 import 'package:fqapp/services/music_player.dart';
 import 'package:fqapp/services/platform_channel.dart';
 
@@ -151,6 +152,25 @@ class _FakeEvents extends AppEventChannel {
 }
 
 class _FakePlayer extends ChangeNotifier implements MusicPlayer {
+  @override
+  final ValueNotifier<MusicSleepTimerState> sleepTimer =
+      ValueNotifier<MusicSleepTimerState>(const MusicSleepTimerState.off());
+
+  @override
+  void setSleepTimerAfterCurrentTrack() {
+    sleepTimer.value = const MusicSleepTimerState.endOfTrack();
+  }
+
+  @override
+  void setSleepTimerFor(Duration duration) {
+    sleepTimer.value = MusicSleepTimerState.duration(remaining: duration);
+  }
+
+  @override
+  void cancelSleepTimer() {
+    sleepTimer.value = const MusicSleepTimerState.off();
+  }
+
   MusicPlaybackSettings _playbackSettings = const MusicPlaybackSettings();
   final List<MusicPlaybackSettings> playbackSettingsUpdates =
       <MusicPlaybackSettings>[];

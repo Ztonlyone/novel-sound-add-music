@@ -168,6 +168,19 @@ class AppLocalizations {
   String get musicVolumeFadeTitle => lookup('musicVolumeFadeTitle');
   String get musicVolumeFadeHint => lookup('musicVolumeFadeHint');
   String get musicVolumeLabel => lookup('musicVolumeLabel');
+  String get musicSleepTimerTitle => lookup('musicSleepTimerTitle');
+  String get musicSleepTimerOff => lookup('musicSleepTimerOff');
+  String get musicSleepTimerEndOfTrack => lookup('musicSleepTimerEndOfTrack');
+  String get musicSleepTimerCustom => lookup('musicSleepTimerCustom');
+  String get musicSleepTimerDialogTitle => lookup('musicSleepTimerDialogTitle');
+  String get musicSleepTimerMinutesLabel =>
+      lookup('musicSleepTimerMinutesLabel');
+  String get musicSleepTimerMinutesHint => lookup('musicSleepTimerMinutesHint');
+  String get musicSleepTimerInvalidRange =>
+      lookup('musicSleepTimerInvalidRange');
+  String get musicSleepTimerEndNote => lookup('musicSleepTimerEndNote');
+  String musicSleepTimerRemaining(String time) =>
+      _formatMessage('musicSleepTimerRemaining', {'time': time});
   String get musicLibraryImportCancel => lookup('musicLibraryImportCancel');
   String musicLibraryImportCancelled(int count) =>
       _formatMessage('musicLibraryImportCancelled', {'count': '$count'});
@@ -417,6 +430,16 @@ class AppLocalizations {
     'musicVolumeFadeTitle': '音量渐入渐出',
     'musicVolumeFadeHint': '调节音量时平滑过渡，避免音量突变',
     'musicVolumeLabel': '音量',
+    'musicSleepTimerTitle': '定时关闭',
+    'musicSleepTimerOff': '关闭',
+    'musicSleepTimerEndOfTrack': '播完当前曲后关闭',
+    'musicSleepTimerCustom': '自定义时长…',
+    'musicSleepTimerDialogTitle': '自定义定时关闭',
+    'musicSleepTimerMinutesLabel': '分钟数',
+    'musicSleepTimerMinutesHint': '1–600 分钟',
+    'musicSleepTimerInvalidRange': '请输入 1–600 之间的分钟数',
+    'musicSleepTimerEndNote': '当前曲目播完后停止播放',
+    'musicSleepTimerRemaining': '剩余 {time} 后关闭播放',
     'musicLibraryImportCancel': '取消导入',
     'musicLibraryImportCancelled': '已取消，已导入 {count} 首',
     'musicLibraryImportUnsupported': '{count} 个文件格式不支持',
@@ -616,6 +639,16 @@ class AppLocalizations {
     'musicVolumeFadeTitle': '音量漸入漸出',
     'musicVolumeFadeHint': '調節音量時平滑過渡，避免音量突變',
     'musicVolumeLabel': '音量',
+    'musicSleepTimerTitle': '定時關閉',
+    'musicSleepTimerOff': '關閉',
+    'musicSleepTimerEndOfTrack': '播完目前曲目後關閉',
+    'musicSleepTimerCustom': '自訂時長…',
+    'musicSleepTimerDialogTitle': '自訂定時關閉',
+    'musicSleepTimerMinutesLabel': '分鐘數',
+    'musicSleepTimerMinutesHint': '1–600 分鐘',
+    'musicSleepTimerInvalidRange': '請輸入 1–600 之間的分鐘數',
+    'musicSleepTimerEndNote': '目前曲目播完後停止播放',
+    'musicSleepTimerRemaining': '剩餘 {time} 後關閉播放',
     'musicLibraryImportCancel': '取消匯入',
     'musicLibraryImportCancelled': '已取消，已匯入 {count} 首',
     'musicLibraryImportUnsupported': '{count} 個檔案格式不支援',
@@ -822,6 +855,16 @@ class AppLocalizations {
     'musicVolumeFadeHint':
         'Smoothly transitions volume changes instead of jumping',
     'musicVolumeLabel': 'Volume',
+    'musicSleepTimerTitle': 'Sleep timer',
+    'musicSleepTimerOff': 'Off',
+    'musicSleepTimerEndOfTrack': 'After current track',
+    'musicSleepTimerCustom': 'Custom duration…',
+    'musicSleepTimerDialogTitle': 'Custom sleep timer',
+    'musicSleepTimerMinutesLabel': 'Minutes',
+    'musicSleepTimerMinutesHint': '1–600 minutes',
+    'musicSleepTimerInvalidRange': 'Enter a number from 1 to 600',
+    'musicSleepTimerEndNote': 'Playback stops after the current track finishes',
+    'musicSleepTimerRemaining': 'Stops in {time}',
     'musicLibraryImportCancel': 'Cancel import',
     'musicLibraryImportCancelled': 'Cancelled; imported {count}',
     'musicLibraryImportUnsupported': '{count} unsupported file(s)',

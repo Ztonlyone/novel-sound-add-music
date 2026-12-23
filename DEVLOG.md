@@ -5,6 +5,57 @@
 
 ---
 
+## 2026-12-23（傍晚）定时关闭（播完当前曲后 / 自定义时长，计划 §16，用户确认）
+
+### 结论 / 决策
+
+- 用户要求新增 **定时关闭** 功能，支持 **播完当前曲后关闭** 与 **自定义时长关闭**。实现为会话级播放器定时器，入口放在现有「播放设置」底部面板（音量滑杆下方），不新增持久化键、不改存储 schema；冷启/进程被杀后定时自动恢复关闭。
+- **状态模型**：新 `lib/services/music_sleep_timer.dart`：`MusicSleepTimerMode{off, endOfTrack, duration}`；`MusicSleepTimerState.off()/endOfTrack()/duration(remaining:)` 不可变值对象（`==/hashCode/toString`、`isActive`）；常量 `kMusicSleepTimerMinMinutes=1`、`kMusicSleepTimerMaxMinutes=600`；`formatMusicSleepTimerRemaining(Duration)` 向上取整秒，输出 `mm:ss` 或 `hh:mm:ss`。
+- **会话定时器**：`MusicPlayer.sleepTimer` 为 `ValueNotifier<MusicSleepTimerState>`（初始 off）；公开 `setSleepTimerAfterCurrentTrack()`、`setSleepTimerFor(Duration)`、`cancelSleepTimer()`。自定义时长使用单调 `Stopwatch` + `Timer.periodic(1s)` 仅刷新 `remaining` 显示 + `Timer(duration)` 触发到期，并以 generation 令牌保证替换/取消后旧回调失效；重复设置会取消旧计时器。
+- **到期/播完当前曲行为**：
+  - `endOfTrack`：当前曲自然完成时（`_handleCompleted`）取消定时并 `_stopPlayback(fadeOut:false)` 停止，保留当前曲目与队列；优先于单曲循环（不重播）；手动上一首/下一首后定时跟随新的当前曲；停止后可再次播放。
+  - `duration`：到期播放中先清除定时，再走 `_stopPlayback(fadeOut:true)`（歌曲渐入渐出开启时先 220ms 渐出再停止）；保留当前曲、队列与播放模式，不清空、不退出应用。
+  - 到期时若已暂停或无播放器（恢复队列但未起播）：仅清除定时为 off，不改写当前/待恢复进度，不发送播放器控制调用；之后恢复播放不会因已清除的定时器自动停止。
+  - `_sleepStopPending` 防止到期渐出期间收到自然 `completed` 事件触发 `repeatOne` 重播或自动切歌；`whenComplete` 复位。
+  - 手动 `stop()`、`cancelSleepTimer()`、替换定时、`stopIfTrack(当前曲)` 均清除定时；删除非当前曲不清除。
+- **UI**：`lib/pages/music_playback_settings_sheet.dart` 音量滑杆下方新增「定时关闭」区（`ValueListenableBuilder` 监听 `player.sleepTimer`）：三个 ChoiceChip（复用 `_choiceChip`，e-ink 反色/无勾选/描边）——`music-sleep-timer-off`（关闭）、`music-sleep-timer-end`（播完当前曲后关闭）、`music-sleep-timer-custom`（自定义时长…）；`endOfTrack` 显示说明 `music-sleep-timer-note`；`duration` 显示倒计时 `music-sleep-timer-countdown`（`剩余 {time} 后关闭播放`）。
+- **自定义弹窗**：独立 `_SleepTimerMinutesDialog` StatefulWidget/State 持有 `TextEditingController` 并在 `State.dispose` 释放，错误态保存在 State（避免路由重建丢状态/提前销毁）；`AlertDialog(scrollable:true)` 适配窄屏/大字号；数字键盘 + `FilteringTextInputFormatter.digitsOnly`，移除 3 位长度截断使四位 `1000` 由 1–600 校验拒绝并显示 `请输入 1–600 之间的分钟数`；取消/确定回传分钟数后调用 `setSleepTimerFor`。
+- **l10n**：三份 ARB + `lib/l10n/app_localizations.dart` 新增 10 个三语 key（`musicSleepTimerTitle`、`musicSleepTimerOff`、`musicSleepTimerEndOfTrack`、`musicSleepTimerCustom`、`musicSleepTimerDialogTitle`、`musicSleepTimerMinutesLabel`、`musicSleepTimerMinutesHint`、`musicSleepTimerInvalidRange`、`musicSleepTimerEndNote`、`musicSleepTimerRemaining({time})`），各 **203 message keys**。
+- **审查修复（2 个独立只读代理：核心 + UI）**：
+  1. 墙钟 `deadline` 受系统时间调整影响且状态暴露无用字段 → 改单调 `Stopwatch` + generation 令牌，状态仅保留 `mode/remaining`。
+  2. 到期渐出与自然 `completed` 竞态可能重播/切歌 → `_sleepStopPending` 守卫并补歌曲渐入渐出开启时的竞态测试。
+  3. 暂停/无播放器到期错误停止或清 progress → 仅清定时保留进度；补暂停保留 12s、恢复队列 pending position 13s 回归测试。
+  4. 弹窗状态放在 `showDialog` 闭包外/`controller` 提前销毁/3 位输入截断 → StatefulWidget 管理 controller+错误态、`scrollable:true`、移除长度限制；补 `1000` 拒绝和 320×360/2.0 字号弹窗测试。
+  5. 编辑中误删 `MusicPlayer` 的 `playing/hasPrevious/hasNext/position/duration` getters → 立即恢复，最终 analyze 零 issue。
+
+### 完成
+
+1. 服务：新 `lib/services/music_sleep_timer.dart`；`lib/services/music_player.dart`（`sleepTimer`、设置/取消 API、单调计时与到期处理、`_sleepStopPending`、stop/stopIfTrack/替换清理）。
+2. UI：`lib/pages/music_playback_settings_sheet.dart`（定时关闭区、三芯片、提示/倒计时、Stateful 自定义弹窗、scrollable、校验与不截断）。
+3. l10n：三份 ARB + `lib/l10n/app_localizations.dart`（+10 key，共 203）。
+4. 测试：新 `test/music_sleep_timer_test.dart`（4）；`test/music_player_test.dart` 34→**43**；`test/music_library_page_test.dart` 52→**54**；5 个测试假播放器补 `sleepTimer` 桩；CI 29→**30**。
+5. 文档：`../后续功能详细计划-2026-12-22.md` §16 与状态表/交付；新 `../交接文档-2026-12-23-定时关闭.md`；`../新增功能记录.md`；`D:/flutter-install/verify/RUNBOOK.md` §22；契约 `D:/flutter-install/verify/sleep-timer-contract.md`。
+
+### 验证结果
+
+- `flutter analyze --no-pub`：**No issues found**；改动 Dart format 0 changed；`git diff --check` 干净；全量 **30 文件 1051 项全过**（`music_sleep_timer_test` 4、`music_player_test` 43、`music_library_page_test` 54）。
+- APK（`D:/flutter-install/apk/`）：
+  - 普通包 `novel-sound-music-debug-arm64-1.0.207-sleeptimer-20261223.apk`（109,342,103 B，sha1 `ac4b9f6e395bb6428b10cfd39a35f8f5599ae3bb`，`com.fqapp.fqapp` / 什锦铺）。
+  - 共存包 `novel-sound-music-coexist-debug-arm64-1.0.207-sleeptimer-20261223.apk`（109,342,103 B，sha1 `e7c8a8b453d59748e2059709dd1740eaa3cab212`，`com.fqapp.fqapp.mod` / 什锦铺·改，`FQAPP_COEXIST=true`）。
+- 模拟器 `music_verify2`：
+  - 首轮（`ly_110..129_*`）：设置面板「定时关闭」三芯片/选中态/提示正常；单曲循环 + 播完当前曲后关闭，播放 8s `测试歌曲A` 后 9.5s 仍当前曲且播放已停止（按钮「播放」、进度 0%），未单曲重播，重开面板定时已关闭；自定义输入 `0` 显示「请输入 1–600 之间的分钟数」，输入 1 分钟显示 `剩余 00:56 后关闭播放`，62s 后自动停止（单曲循环下同样停止），重开面板已关闭；恢复列表模式；共存包安装/冷启空音乐库正常，标准包 13 曲/4 lrc/1 背景完好；logcat 0 FATAL/ANR/E flutter/overflow/Unhandled。
+  - 最终包（`ly_final_01..13_*`）：安装保留 13 曲/4 lrc/1 背景；设置面板完整显示定时区；自定义弹窗输入 `1000` 保留为 `1000` 并显示范围错误；清空改输 `15` 生效，显示 `剩余 14:55 后关闭播放`；点「关闭」恢复 off、倒计时消失；共存最终包 mod 首页/音乐空库正常（既有启动超时重试），标准包 13 曲/4 lrc/1 背景完好；最终标准 logcat 4,671 行 0 命中，app.log（`files/logs/app.log`）4,455 行 `[E]` 0；共存 mod logcat 2,214 行 0 命中。
+
+### 遗留 / 注意
+
+- 定时关闭为**会话级**状态，不写入持久化；冷启/进程被杀后自动恢复 off。
+- 只停止播放，不清空队列/当前曲、不退出应用；播放模式、音量、队列保持不变。
+- 暂停或无播放器时到期仅清除定时，不改写/清空进度；定时消失后恢复播放不会自动停止。
+- 「播完当前曲后关闭」在自然完成时直接停止（不再渐出）；自定义时长在播放中到期且歌曲渐入渐出开启时会先渐出 220ms。
+- 依赖进程内 Dart `Timer`；若系统杀进程则定时丢失；模拟器 `-no-audio` 无法主观验证渐出听感（由 `setVolume` 序列单测覆盖）；真机后台/锁屏长时间计时待验证。
+
+---
+
 ## 2026-12-23（下午·再续）播放模式（列表/单曲循环/随机）+ 歌曲/音量渐入渐出（计划 §15，用户确认）
 
 ### 结论 / 决策

@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../l10n/app_localizations.dart';
 import '../services/music_playback_settings.dart';
+import '../services/music_sleep_timer.dart';
 import '../services/music_player.dart';
 import '../widgets/home/home_design.dart';
 
@@ -38,6 +40,143 @@ class MusicPlaybackSettingsSheet extends StatelessWidget {
   const MusicPlaybackSettingsSheet({super.key, required this.player});
 
   final MusicPlayer player;
+
+  Widget _choiceChip({
+    required HomePalette palette,
+    required Key key,
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+    Widget? avatar,
+  }) {
+    return ChoiceChip(
+      key: key,
+      avatar: avatar,
+      label: Text(label),
+      selected: selected,
+      showCheckmark: false,
+      onSelected: (_) => onTap(),
+      labelStyle: TextStyle(
+        fontSize: 13,
+        fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+        color: selected ? palette.onAccent : palette.ink,
+      ),
+      selectedColor: palette.accentFill,
+      backgroundColor: palette.surface,
+      disabledColor: palette.surface,
+      surfaceTintColor: Colors.transparent,
+      shadowColor: Colors.transparent,
+      side: BorderSide(
+        color: selected ? palette.accentFill : palette.line,
+        width: 0.8,
+      ),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+      visualDensity: VisualDensity.compact,
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    );
+  }
+
+  Future<void> _pickCustomSleepTimer(
+    BuildContext context,
+    HomePalette palette,
+  ) async {
+    final l10n = AppLocalizations.of(context);
+    final minutes = await showDialog<int>(
+      context: context,
+      builder: (_) => _SleepTimerMinutesDialog(palette: palette, l10n: l10n),
+    );
+    if (minutes == null || !context.mounted) return;
+    player.setSleepTimerFor(Duration(minutes: minutes));
+  }
+
+  Widget _sleepTimerSection(
+    BuildContext context,
+    HomePalette palette,
+    AppLocalizations l10n,
+    MusicSleepTimerState timer,
+  ) {
+    final off = timer.mode == MusicSleepTimerMode.off;
+    final endOfTrack = timer.mode == MusicSleepTimerMode.endOfTrack;
+    final duration = timer.mode == MusicSleepTimerMode.duration;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          children: [
+            _choiceChip(
+              palette: palette,
+              key: const ValueKey('music-sleep-timer-off'),
+              label: l10n.musicSleepTimerOff,
+              selected: off,
+              avatar: Icon(
+                LucideIcons.x,
+                size: 16,
+                color: off ? palette.onAccent : palette.ink,
+              ),
+              onTap: () {
+                if (!off) player.cancelSleepTimer();
+              },
+            ),
+            _choiceChip(
+              palette: palette,
+              key: const ValueKey('music-sleep-timer-end'),
+              label: l10n.musicSleepTimerEndOfTrack,
+              selected: endOfTrack,
+              avatar: Icon(
+                LucideIcons.audio_lines,
+                size: 16,
+                color: endOfTrack ? palette.onAccent : palette.ink,
+              ),
+              onTap: () {
+                if (!endOfTrack) player.setSleepTimerAfterCurrentTrack();
+              },
+            ),
+            _choiceChip(
+              palette: palette,
+              key: const ValueKey('music-sleep-timer-custom'),
+              label: l10n.musicSleepTimerCustom,
+              selected: duration,
+              avatar: Icon(
+                LucideIcons.timer,
+                size: 16,
+                color: duration ? palette.onAccent : palette.ink,
+              ),
+              onTap: () => unawaited(_pickCustomSleepTimer(context, palette)),
+            ),
+          ],
+        ),
+        if (endOfTrack)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(
+              l10n.musicSleepTimerEndNote,
+              key: const ValueKey('music-sleep-timer-note'),
+              style: TextStyle(fontSize: 12, height: 1.3, color: palette.muted),
+            ),
+          ),
+        if (duration)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(
+              l10n.musicSleepTimerRemaining(
+                formatMusicSleepTimerRemaining(timer.remaining),
+              ),
+              key: const ValueKey('music-sleep-timer-countdown'),
+              style: TextStyle(
+                fontSize: 12,
+                height: 1.3,
+                fontWeight: FontWeight.w600,
+                color: palette.ink,
+                fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+      ],
+    );
+  }
 
   void _apply(MusicPlaybackSettings next) {
     if (next == player.playbackSettings) return;
@@ -161,10 +300,16 @@ class MusicPlaybackSettingsSheet extends StatelessWidget {
                                   runSpacing: 4,
                                   children: [
                                     for (final mode in MusicPlaybackMode.values)
-                                      ChoiceChip(
+                                      _choiceChip(
+                                        palette: palette,
                                         key: ValueKey(
                                           'music-mode-${mode.name}',
                                         ),
+                                        label: musicPlaybackModeLabel(
+                                          l10n,
+                                          mode,
+                                        ),
+                                        selected: settings.mode == mode,
                                         avatar: Icon(
                                           musicPlaybackModeIcon(mode),
                                           size: 16,
@@ -172,42 +317,9 @@ class MusicPlaybackSettingsSheet extends StatelessWidget {
                                               ? palette.onAccent
                                               : palette.ink,
                                         ),
-                                        label: Text(
-                                          musicPlaybackModeLabel(l10n, mode),
-                                        ),
-                                        selected: settings.mode == mode,
-                                        showCheckmark: false,
-                                        onSelected: (_) => _apply(
+                                        onTap: () => _apply(
                                           settings.copyWith(mode: mode),
                                         ),
-                                        labelStyle: TextStyle(
-                                          fontSize: 13,
-                                          fontWeight: settings.mode == mode
-                                              ? FontWeight.w600
-                                              : FontWeight.w400,
-                                          color: settings.mode == mode
-                                              ? palette.onAccent
-                                              : palette.ink,
-                                        ),
-                                        selectedColor: palette.accentFill,
-                                        backgroundColor: palette.surface,
-                                        disabledColor: palette.surface,
-                                        surfaceTintColor: Colors.transparent,
-                                        shadowColor: Colors.transparent,
-                                        side: BorderSide(
-                                          color: settings.mode == mode
-                                              ? palette.accentFill
-                                              : palette.line,
-                                          width: 0.8,
-                                        ),
-                                        shape: RoundedRectangleBorder(
-                                          borderRadius: BorderRadius.circular(
-                                            18,
-                                          ),
-                                        ),
-                                        visualDensity: VisualDensity.compact,
-                                        materialTapTargetSize:
-                                            MaterialTapTargetSize.shrinkWrap,
                                       ),
                                   ],
                                 ),
@@ -363,6 +475,22 @@ class MusicPlaybackSettingsSheet extends StatelessWidget {
                                     ),
                                   ),
                                 ),
+                                const SizedBox(height: 16),
+                                _sectionTitle(
+                                  l10n.musicSleepTimerTitle,
+                                  palette,
+                                ),
+                                const SizedBox(height: 8),
+                                ValueListenableBuilder<MusicSleepTimerState>(
+                                  valueListenable: player.sleepTimer,
+                                  builder: (context, timer, _) =>
+                                      _sleepTimerSection(
+                                        context,
+                                        palette,
+                                        l10n,
+                                        timer,
+                                      ),
+                                ),
                               ],
                             ),
                           ),
@@ -376,6 +504,85 @@ class MusicPlaybackSettingsSheet extends StatelessWidget {
           );
         },
       ),
+    );
+  }
+}
+
+class _SleepTimerMinutesDialog extends StatefulWidget {
+  const _SleepTimerMinutesDialog({required this.palette, required this.l10n});
+
+  final HomePalette palette;
+  final AppLocalizations l10n;
+
+  @override
+  State<_SleepTimerMinutesDialog> createState() =>
+      _SleepTimerMinutesDialogState();
+}
+
+class _SleepTimerMinutesDialogState extends State<_SleepTimerMinutesDialog> {
+  final TextEditingController _controller = TextEditingController();
+  String? _errorText;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final parsed = int.tryParse(_controller.text.trim());
+    if (parsed == null ||
+        parsed < kMusicSleepTimerMinMinutes ||
+        parsed > kMusicSleepTimerMaxMinutes) {
+      setState(() => _errorText = widget.l10n.musicSleepTimerInvalidRange);
+      return;
+    }
+    Navigator.of(context).pop(parsed);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = widget.l10n;
+    final palette = widget.palette;
+    return AlertDialog(
+      key: const ValueKey('music-sleep-timer-dialog'),
+      backgroundColor: palette.surface,
+      scrollable: true,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+      title: Text(l10n.musicSleepTimerDialogTitle),
+      content: TextField(
+        key: const ValueKey('music-sleep-timer-minutes-field'),
+        controller: _controller,
+        autofocus: true,
+        keyboardType: TextInputType.number,
+        inputFormatters: <TextInputFormatter>[
+          FilteringTextInputFormatter.digitsOnly,
+        ],
+        textInputAction: TextInputAction.done,
+        onChanged: (_) {
+          if (_errorText != null) {
+            setState(() => _errorText = null);
+          }
+        },
+        onSubmitted: (_) => _submit(),
+        decoration: InputDecoration(
+          labelText: l10n.musicSleepTimerMinutesLabel,
+          hintText: l10n.musicSleepTimerMinutesHint,
+          errorText: _errorText,
+        ),
+      ),
+      actions: [
+        TextButton(
+          key: const ValueKey('music-sleep-timer-cancel'),
+          onPressed: () => Navigator.of(context).pop(),
+          child: Text(l10n.actionCancel),
+        ),
+        TextButton(
+          key: const ValueKey('music-sleep-timer-confirm'),
+          onPressed: _submit,
+          child: Text(l10n.actionConfirm),
+        ),
+      ],
     );
   }
 }

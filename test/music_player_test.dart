@@ -11,6 +11,7 @@ import 'package:path/path.dart' as p;
 import 'package:fqapp/services/music_audio_fx.dart';
 import 'package:fqapp/services/music_library_store.dart';
 import 'package:fqapp/services/music_playback_settings.dart';
+import 'package:fqapp/services/music_sleep_timer.dart';
 import 'package:fqapp/services/music_player.dart';
 import 'package:fqapp/services/native_player.dart';
 import 'package:fqapp/services/platform_channel.dart';
@@ -1460,6 +1461,284 @@ void main() {
       expect(lastArgs['hasPrev'], isFalse);
       await player.stop();
       await _settle();
+    },
+  );
+  test(
+    'custom sleep timer counts down and stops playback when elapsed',
+    () async {
+      final player = MusicPlayer.forTesting(
+        settings: const MusicPlaybackSettings(
+          songFadeEnabled: false,
+          volumeFadeEnabled: false,
+        ),
+      );
+      final track = _track(temp, 'sleep-duration', durationMs: 30000);
+      await player.playQueue([track], 0);
+      await _settle();
+      expect(player.playing, isTrue);
+
+      player.setSleepTimerFor(const Duration(seconds: 2));
+      expect(player.sleepTimer.value.mode, MusicSleepTimerMode.duration);
+      expect(player.sleepTimer.value.remaining, const Duration(seconds: 2));
+      await _wait(1100);
+      final mid = player.sleepTimer.value;
+      expect(mid.mode, MusicSleepTimerMode.duration);
+      expect(mid.remaining.inMilliseconds, greaterThan(300));
+      expect(mid.remaining.inMilliseconds, lessThanOrEqualTo(1000));
+      expect(player.playing, isTrue);
+
+      await _wait(1200);
+      await _settle();
+      expect(player.sleepTimer.value.mode, MusicSleepTimerMode.off);
+      expect(player.playing, isFalse);
+      expect(player.current?.id, track.id);
+      expect(player.queue.map((item) => item.id), [track.id]);
+      final state = await MusicLibraryStore.instance.playbackState();
+      expect(state?.queueIds, [track.id]);
+      expect(state?.positionMs, 0);
+    },
+  );
+
+  test(
+    'sleep timer end-of-track stops after current track and overrides repeat one',
+    () async {
+      final player = MusicPlayer.forTesting(
+        settings: const MusicPlaybackSettings(
+          mode: MusicPlaybackMode.repeatOne,
+          songFadeEnabled: false,
+          volumeFadeEnabled: false,
+        ),
+      );
+      final t0 = _track(temp, 'sleep-end0', durationMs: 30000, addedAt: 1);
+      final t1 = _track(temp, 'sleep-end1', durationMs: 30000, addedAt: 2);
+      await player.playQueue([t0, t1], 0);
+      await _settle();
+      player.setSleepTimerAfterCurrentTrack();
+      expect(player.sleepTimer.value.mode, MusicSleepTimerMode.endOfTrack);
+      host.calls.clear();
+
+      await host.emit('completed', true);
+      await _wait();
+      expect(player.sleepTimer.value.mode, MusicSleepTimerMode.off);
+      expect(player.current?.id, t0.id);
+      expect(player.playing, isFalse);
+      expect(host.callsOf('create'), isEmpty);
+      expect(host.callsOf('pause'), isNotEmpty);
+      expect(host.callsOf('dispose'), isNotEmpty);
+
+      // 关闭后仍可重新播放，且已不再受旧定时器影响。
+      await player.toggle();
+      await _settle();
+      expect(player.current?.id, t0.id);
+      expect(player.playing, isTrue);
+      await player.stop();
+      await _settle();
+    },
+  );
+
+  test(
+    'end-of-track sleep timer follows manual track switch and stops after that track',
+    () async {
+      final player = MusicPlayer.forTesting(
+        settings: const MusicPlaybackSettings(
+          songFadeEnabled: false,
+          volumeFadeEnabled: false,
+        ),
+      );
+      final t0 = _track(temp, 'sleep-next0', durationMs: 30000, addedAt: 1);
+      final t1 = _track(temp, 'sleep-next1', durationMs: 30000, addedAt: 2);
+      await player.playQueue([t0, t1], 0);
+      await _settle();
+      player.setSleepTimerAfterCurrentTrack();
+      await player.next();
+      await _settle();
+      expect(player.current?.id, t1.id);
+      expect(player.sleepTimer.value.mode, MusicSleepTimerMode.endOfTrack);
+
+      await host.emit('completed', true);
+      await _wait();
+      expect(player.current?.id, t1.id);
+      expect(player.playing, isFalse);
+      expect(player.sleepTimer.value.mode, MusicSleepTimerMode.off);
+    },
+  );
+
+  test(
+    'sleep timer expiry with song fades enabled wins over completed during fade-out',
+    () async {
+      final player = MusicPlayer.forTesting(
+        settings: const MusicPlaybackSettings(
+          mode: MusicPlaybackMode.repeatOne,
+        ),
+      );
+      final track = _track(temp, 'sleep-fade', durationMs: 30000);
+      await player.playQueue([track], 0);
+      await _wait(kMusicSongFadeInDuration.inMilliseconds + 120);
+      expect(player.playing, isTrue);
+      expect(host.callsOf('create'), hasLength(1));
+
+      player.setSleepTimerFor(const Duration(milliseconds: 80));
+      await _wait(120);
+      // 渐出尚未结束就收到自然完成事件：不能被单曲循环重新起播或切歌。
+      await host.emit('completed', true);
+      await _wait(kMusicSongFadeOutDuration.inMilliseconds + 180);
+
+      expect(player.sleepTimer.value.mode, MusicSleepTimerMode.off);
+      expect(player.current?.id, track.id);
+      expect(player.queue.map((item) => item.id), [track.id]);
+      expect(player.playing, isFalse);
+      expect(host.callsOf('create'), hasLength(1));
+      expect(host.callsOf('pause'), isNotEmpty);
+      expect(host.callsOf('dispose'), isNotEmpty);
+    },
+  );
+
+  test(
+    'sleep timer expiry while paused clears timer and preserves position',
+    () async {
+      final player = MusicPlayer.forTesting(
+        settings: const MusicPlaybackSettings(
+          songFadeEnabled: false,
+          volumeFadeEnabled: false,
+        ),
+      );
+      final track = _track(temp, 'sleep-paused', durationMs: 30000);
+      await player.playQueue([track], 0);
+      await _settle();
+      await player.seek(const Duration(seconds: 12));
+      await player.pause();
+      await _settle();
+      expect(player.playing, isFalse);
+      expect(player.position, const Duration(seconds: 12));
+
+      player.setSleepTimerFor(const Duration(milliseconds: 80));
+      await _wait(220);
+
+      expect(player.sleepTimer.value.mode, MusicSleepTimerMode.off);
+      expect(player.playing, isFalse);
+      expect(player.current?.id, track.id);
+      expect(player.position, const Duration(seconds: 12));
+      final state = await MusicLibraryStore.instance.playbackState();
+      expect(state?.positionMs, 12000);
+      await player.stop();
+      await _settle();
+    },
+  );
+
+  test(
+    'sleep timer expiry with restored queue and no player keeps pending position',
+    () async {
+      final player = MusicPlayer.forTesting();
+      final track = _track(temp, 'sleep-restored', durationMs: 180000);
+      final box = Hive.box<dynamic>(MusicLibraryStore.boxName);
+      await box.putAll({
+        'track:${track.id}': track.toMap(),
+        'state:playback': {
+          'queueIds': [track.id],
+          'index': 0,
+          'positionMs': 13000,
+        },
+      });
+      await player.restore();
+      await _settle();
+      expect(player.current?.id, track.id);
+      expect(player.position, const Duration(milliseconds: 13000));
+
+      player.setSleepTimerFor(const Duration(milliseconds: 80));
+      await _wait(220);
+
+      expect(player.sleepTimer.value.mode, MusicSleepTimerMode.off);
+      expect(player.playing, isFalse);
+      expect(player.position, const Duration(milliseconds: 13000));
+      expect(host.calls, isEmpty);
+
+      await player.toggle();
+      await _settle();
+      final createArgs = host.lastCall('create').arguments as Map;
+      expect(createArgs['startPositionMs'], 13000);
+      expect(player.playing, isTrue);
+      await player.stop();
+      await _settle();
+    },
+  );
+
+  test(
+    'replacing a custom sleep timer invalidates the previous deadline',
+    () async {
+      final player = MusicPlayer.forTesting(
+        settings: const MusicPlaybackSettings(
+          songFadeEnabled: false,
+          volumeFadeEnabled: false,
+        ),
+      );
+      final track = _track(temp, 'sleep-replace', durationMs: 30000);
+      await player.playQueue([track], 0);
+      await _settle();
+
+      player.setSleepTimerFor(const Duration(milliseconds: 80));
+      player.setSleepTimerAfterCurrentTrack();
+      await _wait(200);
+
+      expect(player.sleepTimer.value.mode, MusicSleepTimerMode.endOfTrack);
+      expect(player.playing, isTrue);
+      expect(player.current?.id, track.id);
+      player.cancelSleepTimer();
+      await player.stop();
+      await _settle();
+    },
+  );
+
+  test(
+    'stopIfTrack cancels an active sleep timer for the current track',
+    () async {
+      final player = MusicPlayer.forTesting(
+        settings: const MusicPlaybackSettings(
+          songFadeEnabled: false,
+          volumeFadeEnabled: false,
+        ),
+      );
+      final track = _track(temp, 'sleep-delete', durationMs: 30000);
+      await player.playQueue([track], 0);
+      await _settle();
+      player.setSleepTimerFor(const Duration(minutes: 5));
+      expect(player.sleepTimer.value.mode, MusicSleepTimerMode.duration);
+
+      await player.stopIfTrack(track.id);
+      await _settle();
+
+      expect(player.sleepTimer.value.mode, MusicSleepTimerMode.off);
+      expect(player.current, isNull);
+      expect(player.queue, isEmpty);
+      expect(player.playing, isFalse);
+    },
+  );
+
+  test(
+    'sleep timer can be replaced/cancelled and manual stop clears it',
+    () async {
+      final player = MusicPlayer.forTesting(
+        settings: const MusicPlaybackSettings(
+          songFadeEnabled: false,
+          volumeFadeEnabled: false,
+        ),
+      );
+      final track = _track(temp, 'sleep-cancel', durationMs: 30000);
+      player.setSleepTimerAfterCurrentTrack();
+      player.setSleepTimerFor(const Duration(minutes: 5));
+      expect(player.sleepTimer.value.mode, MusicSleepTimerMode.duration);
+      player.setSleepTimerAfterCurrentTrack();
+      expect(player.sleepTimer.value.mode, MusicSleepTimerMode.endOfTrack);
+      player.cancelSleepTimer();
+      expect(player.sleepTimer.value.mode, MusicSleepTimerMode.off);
+
+      await player.playQueue([track], 0);
+      await _settle();
+      player.setSleepTimerFor(const Duration(minutes: 5));
+      expect(player.sleepTimer.value.mode, MusicSleepTimerMode.duration);
+      await player.stop();
+      await _settle();
+      expect(player.sleepTimer.value.mode, MusicSleepTimerMode.off);
+      expect(player.playing, isFalse);
     },
   );
 }

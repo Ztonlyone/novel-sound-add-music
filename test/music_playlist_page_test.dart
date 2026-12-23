@@ -13,6 +13,7 @@ import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/music_library_store.dart';
 import 'package:fqapp/services/music_playback_settings.dart';
+import 'package:fqapp/services/music_sleep_timer.dart';
 import 'package:fqapp/services/music_player.dart';
 import 'package:fqapp/widgets/home/home_design.dart';
 
@@ -31,6 +32,25 @@ final _pngBytes = base64Decode(
 
 /// 可驱动的 [MusicPlayer] 测试替身：记录 [playQueue] 调用并支持切换当前曲目。
 class _FakePlayer extends ChangeNotifier implements MusicPlayer {
+  @override
+  final ValueNotifier<MusicSleepTimerState> sleepTimer =
+      ValueNotifier<MusicSleepTimerState>(const MusicSleepTimerState.off());
+
+  @override
+  void setSleepTimerAfterCurrentTrack() {
+    sleepTimer.value = const MusicSleepTimerState.endOfTrack();
+  }
+
+  @override
+  void setSleepTimerFor(Duration duration) {
+    sleepTimer.value = MusicSleepTimerState.duration(remaining: duration);
+  }
+
+  @override
+  void cancelSleepTimer() {
+    sleepTimer.value = const MusicSleepTimerState.off();
+  }
+
   MusicPlaybackSettings _playbackSettings = const MusicPlaybackSettings();
   final List<MusicPlaybackSettings> playbackSettingsUpdates =
       <MusicPlaybackSettings>[];

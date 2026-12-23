@@ -24,6 +24,7 @@ import 'package:fqapp/services/music_lyrics.dart';
 import 'package:fqapp/services/music_lyrics_store.dart';
 import 'package:fqapp/services/music_picker.dart';
 import 'package:fqapp/services/music_playback_settings.dart';
+import 'package:fqapp/services/music_sleep_timer.dart';
 import 'package:fqapp/services/music_player.dart';
 import 'package:fqapp/services/music_spectrum.dart';
 import 'package:fqapp/services/music_spectrum_style.dart';
@@ -886,6 +887,25 @@ class _FakeSpectrum implements MusicSpectrum {
 /// In-memory [MusicPlayer] double with a current track; avoids Hive playback
 /// state writes so tests stay isolated from the shared box's write queue.
 class _FakePlayer extends ChangeNotifier implements MusicPlayer {
+  @override
+  final ValueNotifier<MusicSleepTimerState> sleepTimer =
+      ValueNotifier<MusicSleepTimerState>(const MusicSleepTimerState.off());
+
+  @override
+  void setSleepTimerAfterCurrentTrack() {
+    sleepTimer.value = const MusicSleepTimerState.endOfTrack();
+  }
+
+  @override
+  void setSleepTimerFor(Duration duration) {
+    sleepTimer.value = MusicSleepTimerState.duration(remaining: duration);
+  }
+
+  @override
+  void cancelSleepTimer() {
+    sleepTimer.value = const MusicSleepTimerState.off();
+  }
+
   MusicPlaybackSettings _playbackSettings = const MusicPlaybackSettings();
   final List<MusicPlaybackSettings> playbackSettingsUpdates =
       <MusicPlaybackSettings>[];
@@ -4469,6 +4489,10 @@ void main() {
           .width,
       lessThanOrEqualTo(320.5),
     );
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('music-sleep-timer-custom')),
+    );
+    await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     await tester.tap(
       find.byKey(const ValueKey('music-playback-settings-close')),
@@ -4515,6 +4539,12 @@ void main() {
     expect(selectedChip.labelStyle?.color, palette.onAccent);
     expect(selectedChip.backgroundColor, palette.surface);
     expect(selectedChip.showCheckmark, isFalse);
+    final timerOffChip = tester.widget<ChoiceChip>(
+      find.byKey(const ValueKey('music-sleep-timer-off')),
+    );
+    expect(timerOffChip.selectedColor, palette.accentFill);
+    expect(timerOffChip.labelStyle?.color, palette.onAccent);
+    expect(timerOffChip.backgroundColor, palette.surface);
     final unselectedChip = tester.widget<ChoiceChip>(
       find.byKey(const ValueKey('music-mode-shuffle')),
     );
@@ -4540,6 +4570,180 @@ void main() {
       find.byKey(const ValueKey('music-playback-settings-close')),
     );
     await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('播放设置定时关闭：播完当前曲、自定义时长校验/倒计时与取消', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final file = audioFile('sleep-settings.mp3');
+    final track = trackFromMap(
+      trackMap(
+        id: 'sleep1',
+        title: '定时曲',
+        filePath: file.path,
+        addedAt: 1,
+        durationMs: 60000,
+      ),
+    );
+    store = _FakeStore(tracks: [track]);
+    final player = _FakePlayer([track]);
+    await mountPage(tester, player: player);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('music-playback-settings')));
+    await tester.pumpAndSettle();
+
+    final offFinder = find.byKey(const ValueKey('music-sleep-timer-off'));
+    final endFinder = find.byKey(const ValueKey('music-sleep-timer-end'));
+    final customFinder = find.byKey(const ValueKey('music-sleep-timer-custom'));
+    final noteFinder = find.byKey(const ValueKey('music-sleep-timer-note'));
+    final countdownFinder = find.byKey(
+      const ValueKey('music-sleep-timer-countdown'),
+    );
+    await tester.ensureVisible(offFinder);
+    await tester.pumpAndSettle();
+    expect(find.text('定时关闭'), findsOneWidget);
+    expect(find.text('关闭'), findsOneWidget);
+    expect(find.text('播完当前曲后关闭'), findsOneWidget);
+    expect(find.text('自定义时长…'), findsOneWidget);
+    expect(tester.widget<ChoiceChip>(offFinder).selected, isTrue);
+    expect(noteFinder, findsNothing);
+    expect(countdownFinder, findsNothing);
+
+    // 播完当前曲后关闭。
+    await tester.tap(endFinder);
+    await tester.pump();
+    expect(player.sleepTimer.value.mode, MusicSleepTimerMode.endOfTrack);
+    expect(tester.widget<ChoiceChip>(endFinder).selected, isTrue);
+    expect(tester.widget<ChoiceChip>(offFinder).selected, isFalse);
+    expect(noteFinder, findsOneWidget);
+    expect(find.text('当前曲目播完后停止播放'), findsOneWidget);
+    expect(countdownFinder, findsNothing);
+
+    // 自定义时长：非法输入（0 / 601）阻止确认并提示；有效 15 分钟生效。
+    await tester.ensureVisible(customFinder);
+    await tester.tap(customFinder);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('music-sleep-timer-dialog')),
+      findsOneWidget,
+    );
+    expect(find.text('自定义定时关闭'), findsOneWidget);
+    final field = find.byKey(const ValueKey('music-sleep-timer-minutes-field'));
+    final confirm = find.byKey(const ValueKey('music-sleep-timer-confirm'));
+    await tester.enterText(field, '0');
+    await tester.tap(confirm);
+    await tester.pump();
+    expect(find.text('请输入 1–600 之间的分钟数'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('music-sleep-timer-dialog')),
+      findsOneWidget,
+    );
+
+    await tester.enterText(field, '601');
+    await tester.tap(confirm);
+    await tester.pump();
+    expect(find.text('请输入 1–600 之间的分钟数'), findsOneWidget);
+
+    // 四位输入不能被静默截断为合法值，应按范围校验拒绝。
+    await tester.enterText(field, '1000');
+    await tester.tap(confirm);
+    await tester.pump();
+    expect(find.text('请输入 1–600 之间的分钟数'), findsOneWidget);
+    expect(player.sleepTimer.value.mode, MusicSleepTimerMode.endOfTrack);
+
+    await tester.enterText(field, '15');
+    await tester.tap(confirm);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('music-sleep-timer-dialog')),
+      findsNothing,
+    );
+    expect(player.sleepTimer.value.mode, MusicSleepTimerMode.duration);
+    expect(player.sleepTimer.value.remaining, const Duration(minutes: 15));
+    expect(tester.widget<ChoiceChip>(customFinder).selected, isTrue);
+    expect(noteFinder, findsNothing);
+    expect(countdownFinder, findsOneWidget);
+    expect(find.text('剩余 15:00 后关闭播放'), findsOneWidget);
+
+    // 倒计时文本随后续状态更新。
+    player.sleepTimer.value = const MusicSleepTimerState.duration(
+      remaining: Duration(minutes: 14, seconds: 59),
+    );
+    await tester.pump();
+    expect(find.text('剩余 14:59 后关闭播放'), findsOneWidget);
+
+    // 再次打开对话框取消不改变当前计时；随后关闭定时。
+    await tester.ensureVisible(customFinder);
+    await tester.tap(customFinder);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('music-sleep-timer-cancel')));
+    await tester.pumpAndSettle();
+    expect(player.sleepTimer.value.mode, MusicSleepTimerMode.duration);
+    expect(find.text('剩余 14:59 后关闭播放'), findsOneWidget);
+
+    await tester.ensureVisible(offFinder);
+    await tester.tap(offFinder);
+    await tester.pump();
+    expect(player.sleepTimer.value.mode, MusicSleepTimerMode.off);
+    expect(tester.widget<ChoiceChip>(offFinder).selected, isTrue);
+    expect(noteFinder, findsNothing);
+    expect(countdownFinder, findsNothing);
+
+    await tester.tap(
+      find.byKey(const ValueKey('music-playback-settings-close')),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('定时关闭自定义弹窗在 320dp 与 2.0 字号缩放下可滚动不溢出', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(320, 360));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final file = audioFile('sleep-small.mp3');
+    final track = trackFromMap(
+      trackMap(
+        id: 'sleep-small1',
+        title: '窄屏定时曲',
+        filePath: file.path,
+        addedAt: 1,
+        durationMs: 60000,
+      ),
+    );
+    store = _FakeStore(tracks: [track]);
+    final player = _FakePlayer([track]);
+    await mountPage(tester, player: player, textScale: 2.0);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('music-playback-settings')));
+    await tester.pumpAndSettle();
+    final customFinder = find.byKey(const ValueKey('music-sleep-timer-custom'));
+    await tester.ensureVisible(customFinder);
+    await tester.pumpAndSettle();
+    await tester.tap(customFinder);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('music-sleep-timer-dialog')),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+
+    final field = find.byKey(const ValueKey('music-sleep-timer-minutes-field'));
+    final confirm = find.byKey(const ValueKey('music-sleep-timer-confirm'));
+    await tester.enterText(field, '0');
+    await tester.tap(confirm);
+    await tester.pumpAndSettle();
+    expect(find.text('请输入 1–600 之间的分钟数'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.enterText(field, '15');
+    await tester.tap(confirm);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('music-sleep-timer-dialog')),
+      findsNothing,
+    );
+    expect(player.sleepTimer.value.mode, MusicSleepTimerMode.duration);
+    expect(player.sleepTimer.value.remaining, const Duration(minutes: 15));
     expect(tester.takeException(), isNull);
   });
 }
