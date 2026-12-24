@@ -5,6 +5,27 @@
 
 ---
 
+## 2026-12-24（傍晚）顶部胶囊间距微调：安全区上边距 4dp → 2dp（计划 §27 微调，用户反馈）
+
+### 结论 / 决策
+
+- 用户反馈要求“胶囊歌词间距调小到 0–2dp，让它更贴状态栏”。选择 2dp（位于要求区间内，仍在状态栏/挖孔安全区下沿内不越界）：`android/app/src/main/kotlin/com/fqapp/fqapp/MusicDesktopLyricsPlugin.kt` 中 `ISLAND_TOP_MARGIN_DP` 由 `4f` 改为 `2f`，同步更新 `computeIslandPosition`/`createIslandOverlay`/`IslandLyricsView` 注释；Dart/UI/l10n/持久化无变化，不影响桌面悬浮面板或其它功能。
+
+### 验证结果
+
+- `./gradlew.bat :app:compileDebugKotlin --no-daemon -q` 通过；Dart 未改（前序 31 文件 1224 项测试状态保持）；重新构建普通/共存 APK。
+- 微调最终包（取代 `island` 为最新包）：
+  - 普通包 `D:/flutter-install/apk/novel-sound-music-debug-arm64-1.0.207-island2-20261224.apk`（109,674,654 B，sha1 `384e07df15380dc2e9f033f050ea005d4d069472`，`com.fqapp.fqapp`）。
+  - 共存包 `D:/flutter-install/apk/novel-sound-music-coexist-debug-arm64-1.0.207-island2-20261224.apk`（109,674,654 B，sha1 `665dc8bde34802b859c7f03909c643e0b3f96dbd`，`com.fqapp.fqapp.mod`）。
+- 模拟器 `music_verify2`（`ly_island2_*`）：冷启进入音乐页自动恢复胶囊，日志 `island overlay added x=364 y=133 mode=capsule`、`show ok lines=5 ... mode=capsule`；窗口 frame `[364,133][715,231]`（原 `[364,139][715,237]`；安全区 top=128，2dp×2.625=5.25→round 5，y=133，较原上移 6px≈2.3dp）；截图 `ly_island2_01_capsule_top.png`；标准 logcat 2,307 行 0 命中、app.log 2,761 行 `[E]` 0；共存最终空库正常（`ly_island2_02_coexist.png`）、logcat 2,308 行 0 命中、app.log 11,313 行 `[E]` 0；模拟器已关闭。
+- 文档：计划 §27 状态/§27.3、`../交接文档-2026-12-24-顶部胶囊悬浮歌词.md` §7、`../新增功能记录.md`、`../状态栏与灵动岛歌词可行性分析-2026-12-23.md`、`D:/flutter-install/verify/RUNBOOK.md` §27.3、契约 `island-lyrics-contract.md`。
+
+### 遗留 / 注意
+
+- 2dp 为 0–2dp 范围内保守取值；若需更贴可再调为 0–1dp（仅改一个常量）。仍位于 `TYPE_APPLICATION_OVERLAY` 安全区下沿，不覆盖系统状态栏图标/挖孔物理区域。
+
+---
+
 ## 2026-12-24（下午）顶部胶囊悬浮歌词（仿灵动岛，与桌面歌词统一，计划 §27，用户确认）
 
 ### 结论 / 决策

@@ -73,7 +73,7 @@ private const val MODE_PANEL = "panel"
 private const val MODE_CAPSULE = "capsule"
 
 /** 顶部胶囊常量（dp / sp）。 */
-private const val ISLAND_TOP_MARGIN_DP = 4f
+private const val ISLAND_TOP_MARGIN_DP = 2f
 private const val ISLAND_SIDE_MARGIN_DP = 32f
 private const val ISLAND_MAX_WIDTH_DP = 360f
 private const val ISLAND_MIN_WIDTH_DP = 96f
@@ -233,7 +233,7 @@ internal fun computeAnchoredPosition(
 }
 
 /**
- * 顶部胶囊锚定安全区：水平居中，`y = safe.top + 4dp`；结果始终 clamp 在
+ * 顶部胶囊锚定安全区：水平居中，`y = safe.top + 2dp`；结果始终 clamp 在
  * 安全区内（安全区过窄/过矮时不越界）。
  */
 internal fun computeIslandPosition(
@@ -641,7 +641,7 @@ internal class MusicDesktopLyricsPlugin :
         }
     }
 
-    /** 创建并挂载顶部居中胶囊（safe.top + 4dp，水平居中；预测量后精确定位）。 */
+    /** 创建并挂载顶部居中胶囊（safe.top + 2dp，水平居中；预测量后精确定位）。 */
     private fun createIslandOverlay(
         context: Context,
         wm: WindowManager,
@@ -1918,7 +1918,7 @@ private class IslandRawRow(
 )
 
 /**
- * 顶部胶囊悬浮歌词 View（仿灵动岛）：位于状态栏下方安全区顶 + 4dp、水平居中。
+ * 顶部胶囊悬浮歌词 View（仿灵动岛）：位于状态栏下方安全区顶 + 2dp、水平居中。
  *
  * - 收起态：单行黑色胶囊，显示当前活动行（无同步歌词回退标题），按行
  *   `timeMs..endMs` 左→右裁剪高亮（karaokeGradient=false 时整行高亮色）。
