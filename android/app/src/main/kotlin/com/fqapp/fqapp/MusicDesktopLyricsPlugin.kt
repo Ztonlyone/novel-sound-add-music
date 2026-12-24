@@ -68,12 +68,35 @@ private const val FRAME_INTERVAL_MS = 33L
 private const val MAX_HEIGHT_SCALE_ATTEMPTS = 3
 private const val DEFAULT_CONTENT_DESCRIPTION = "桌面歌词"
 
+/** 显示方式：桌面悬浮面板（默认）或顶部胶囊。 */
+private const val MODE_PANEL = "panel"
+private const val MODE_CAPSULE = "capsule"
+
+/** 顶部胶囊常量（dp / sp）。 */
+private const val ISLAND_TOP_MARGIN_DP = 4f
+private const val ISLAND_SIDE_MARGIN_DP = 32f
+private const val ISLAND_MAX_WIDTH_DP = 360f
+private const val ISLAND_MIN_WIDTH_DP = 96f
+private const val ISLAND_MIN_HEIGHT_DP = 36f
+private const val ISLAND_PADDING_H_DP = 14f
+private const val ISLAND_COLLAPSED_PADDING_V_DP = 7f
+private const val ISLAND_EXPANDED_PADDING_V_DP = 10f
+private const val ISLAND_EXPANDED_CORNER_DP = 18f
+private const val ISLAND_CLOSE_WIDTH_DP = 34f
+private const val ISLAND_CLOSE_GAP_DP = 4f
+private const val ISLAND_ROW_GAP_DP = 6f
+private const val ISLAND_MIN_FONT_SP = 11f
+private const val ISLAND_MAX_FONT_SP = 20f
+private const val ISLAND_NEXT_FONT_SCALE = 0.82f
+
 /** 颜色（ARGB int；0x8C/0xCC/0xFF 开头需显式截断为有符号 Int）。 */
 private val PANEL_BACKGROUND_COLOR: Int = 0x66000000
 private val CLOSE_GLYPH_COLOR: Int = 0xCCFFFFFF.toInt()
 private val SHADOW_COLOR: Int = 0xCC000000.toInt()
 private val DEFAULT_BASE_COLOR: Int = 0x8CFFFFFF.toInt()
 private val DEFAULT_HIGHLIGHT_COLOR: Int = -1 // 0xFFFFFFFF
+private val ISLAND_BACKGROUND_COLOR: Int = 0xE6000000.toInt()
+private val ISLAND_CLOSE_COLOR: Int = 0xFFFFFFFF.toInt()
 
 /**
  * android.util.Log 在 JVM 单测（android.jar stubs）里没有实现，直接调用会抛
@@ -209,6 +232,24 @@ internal fun computeAnchoredPosition(
     return clampOverlayPosition(safe, centerX, rawY, w, h)
 }
 
+/**
+ * 顶部胶囊锚定安全区：水平居中，`y = safe.top + 4dp`；结果始终 clamp 在
+ * 安全区内（安全区过窄/过矮时不越界）。
+ */
+internal fun computeIslandPosition(
+    safe: OverlaySafeArea,
+    density: Float,
+    viewWidth: Int,
+    viewHeight: Int,
+): Pair<Int, Int> {
+    val w = viewWidth.coerceAtLeast(1)
+    val h = viewHeight.coerceAtLeast(1)
+    val centerX = safe.left + (safe.width - w) / 2
+    val topMargin = (ISLAND_TOP_MARGIN_DP * density).roundToInt()
+    val rawY = safe.top + topMargin
+    return clampOverlayPosition(safe, centerX, rawY, w, h)
+}
+
 internal data class DesktopWord(
     val startMs: Long,
     val endMs: Long,
@@ -239,6 +280,7 @@ internal data class DesktopLyricsPayload(
     val fallbackTitle: String,
     val fallbackSubtitle: String,
     val style: DesktopStyle,
+    val mode: String = MODE_PANEL,
 )
 
 /**
@@ -272,8 +314,9 @@ internal class MusicDesktopLyricsPlugin :
     private var eventChannel: EventChannel? = null
     private var eventSink: EventChannel.EventSink? = null
     private var windowManager: WindowManager? = null
-    private var overlayView: OverlayLyricsView? = null
+    private var overlayView: DesktopLyricsBaseView? = null
     private var overlayParams: WindowManager.LayoutParams? = null
+    private var overlayMode: String? = null
     private var hasLastPosition: Boolean = false
     private var lastX: Int = 0
     private var lastY: Int = 0
@@ -453,13 +496,16 @@ internal class MusicDesktopLyricsPlugin :
                 // 复用已挂载 view：更新负载；位置预设变化时由 view 重新锚定。
                 view.updatePayload(payload)
             }
-            lastPosition = payload.style.position
+            if (payload.mode == MODE_PANEL) {
+                // 仅面板参与位置预设/拖动复用状态；胶囊固定顶部居中不污染。
+                lastPosition = payload.style.position
+            }
             view.updateClock(payload.positionMs, payload.playing)
             lyricsLogInfo(
                 "show ok lines=${payload.lines.size} positionMs=${payload.positionMs} " +
                     "playing=${payload.playing} gradient=${payload.style.karaokeGradient} " +
                     "fontSize=${payload.style.fontSize} lineCount=${payload.style.lineCount} " +
-                    "position=${payload.style.position}",
+                    "position=${payload.style.position} mode=${payload.mode}",
             )
             result.success(true)
         } catch (error: Throwable) {
@@ -488,16 +534,38 @@ internal class MusicDesktopLyricsPlugin :
         result.success(true)
     }
 
-    private fun ensureOverlay(payload: DesktopLyricsPayload): OverlayLyricsView? {
+    private fun ensureOverlay(payload: DesktopLyricsPayload): DesktopLyricsBaseView? {
         val existing = overlayView
         if (existing != null) {
-            if (existing.isAttachedToWindow) return existing
-            // 旧 view 已从窗口分离（异常/OEM 回收）：释放后重建，避免向失效 view 定向。
-            lyricsLogWarn("stale detached overlay view; recreating")
-            removeOverlayView()
+            if (!existing.isAttachedToWindow) {
+                // 旧 view 已从窗口分离（异常/OEM 回收）：释放后重建，避免向失效 view 定向。
+                lyricsLogWarn("stale detached overlay view; recreating")
+                removeOverlayView()
+            } else if (existing.overlayMode != payload.mode) {
+                // 显示方式切换：先移除旧模式窗口，再按新模式创建视图。
+                lyricsLogInfo(
+                    "display mode changed ${existing.overlayMode} -> ${payload.mode}; recreating",
+                )
+                removeOverlayView()
+            } else {
+                return existing
+            }
         }
         val context = appContext ?: return null
         val wm = obtainWindowManager() ?: return null
+        return if (payload.mode == MODE_CAPSULE) {
+            createIslandOverlay(context, wm, payload)
+        } else {
+            createPanelOverlay(context, wm, payload)
+        }
+    }
+
+    /** 创建并挂载桌面悬浮面板（保持既有锚定/拖动复用/预测量行为）。 */
+    private fun createPanelOverlay(
+        context: Context,
+        wm: WindowManager,
+        payload: DesktopLyricsPayload,
+    ): OverlayLyricsView? {
         val view = OverlayLyricsView(
             context = context,
             onClose = { handleNativeClose() },
@@ -550,6 +618,7 @@ internal class MusicDesktopLyricsPlugin :
             wm.addView(view, params)
             overlayView = view
             overlayParams = params
+            overlayMode = MODE_PANEL
             lastX = params.x
             lastY = params.y
             hasLastPosition = true
@@ -567,6 +636,62 @@ internal class MusicDesktopLyricsPlugin :
                 view.releaseOverlay()
             } catch (releaseError: Throwable) {
                 lyricsLogWarn("release failed view failed: ${releaseError.javaClass.simpleName}", releaseError)
+            }
+            null
+        }
+    }
+
+    /** 创建并挂载顶部居中胶囊（safe.top + 4dp，水平居中；预测量后精确定位）。 */
+    private fun createIslandOverlay(
+        context: Context,
+        wm: WindowManager,
+        payload: DesktopLyricsPayload,
+    ): IslandLyricsView? {
+        val view = IslandLyricsView(
+            context = context,
+            onClose = { handleNativeClose() },
+        )
+        val params = createLayoutParams()
+        val safe = computeOverlaySafeArea(context, wm)
+        val density = context.resources.displayMetrics.density
+        view.bindWindow(wm, params, payload.style.position, anchor = true)
+        view.updatePayload(payload)
+        view.updateClock(payload.positionMs, payload.playing)
+        try {
+            val unrestricted = View.MeasureSpec.makeMeasureSpec(
+                0,
+                View.MeasureSpec.UNSPECIFIED,
+            )
+            view.measure(unrestricted, unrestricted)
+            val measuredW = view.measuredWidth.coerceAtLeast(1)
+            val measuredH = view.measuredHeight.coerceAtLeast(1)
+            val anchored = computeIslandPosition(safe, density, measuredW, measuredH)
+            params.x = anchored.first
+            params.y = anchored.second
+        } catch (error: Throwable) {
+            lyricsLogWarn("island pre-measure failed: ${error.javaClass.simpleName}", error)
+            val fallbackW = dpToPx(context, ISLAND_MIN_WIDTH_DP)
+            val fallbackH = dpToPx(context, ISLAND_MIN_HEIGHT_DP)
+            val anchored = computeIslandPosition(safe, density, fallbackW, fallbackH)
+            params.x = anchored.first
+            params.y = anchored.second
+        }
+        return try {
+            wm.addView(view, params)
+            overlayView = view
+            overlayParams = params
+            overlayMode = MODE_CAPSULE
+            // 胶囊不触碰面板的拖动/锚定/尺寸缓存状态。
+            lyricsLogInfo(
+                "island overlay added x=${params.x} y=${params.y} mode=$MODE_CAPSULE",
+            )
+            view
+        } catch (error: Throwable) {
+            lyricsLogWarn("island addView failed: ${error.javaClass.simpleName}", error)
+            try {
+                view.releaseOverlay()
+            } catch (releaseError: Throwable) {
+                lyricsLogWarn("island release failed: ${releaseError.javaClass.simpleName}", releaseError)
             }
             null
         }
@@ -608,16 +733,21 @@ internal class MusicDesktopLyricsPlugin :
     private fun removeOverlayView(): Boolean {
         val view = overlayView ?: return false
         val params = overlayParams
-        if (params != null) {
-            lastX = params.x
-            lastY = params.y
-            hasLastPosition = true
+        if (view.overlayMode == MODE_PANEL) {
+            // 仅面板保存最后位置/尺寸/拖动状态供下次面板显示复用；
+            // 胶囊的顶部居中坐标与宽高不得污染面板缓存。
+            if (params != null) {
+                lastX = params.x
+                lastY = params.y
+                hasLastPosition = true
+            }
+            if (view.width > 0) lastPanelWidth = view.width
+            if (view.height > 0) lastPanelHeight = view.height
+            lastPositionWasUser = view.isUserPositioned()
         }
-        if (view.width > 0) lastPanelWidth = view.width
-        if (view.height > 0) lastPanelHeight = view.height
-        lastPositionWasUser = view.isUserPositioned()
         overlayView = null
         overlayParams = null
+        overlayMode = null
         try {
             view.releaseOverlay()
         } catch (error: Throwable) {
@@ -788,6 +918,8 @@ private fun parseDesktopLyricsPayload(args: Map<*, *>): DesktopLyricsPayload {
         lineCount = lineCount,
         position = position,
     )
+    val rawMode = (args["mode"] as? String)?.trim()?.lowercase()
+    val mode = if (rawMode == MODE_CAPSULE) MODE_CAPSULE else MODE_PANEL
     return DesktopLyricsPayload(
         lines = lines,
         positionMs = ((args["positionMs"] as? Number)?.toLong() ?: 0L).coerceAtLeast(0L),
@@ -795,6 +927,7 @@ private fun parseDesktopLyricsPayload(args: Map<*, *>): DesktopLyricsPayload {
         fallbackTitle = (args["fallbackTitle"] as? String) ?: "",
         fallbackSubtitle = (args["fallbackSubtitle"] as? String) ?: "",
         style = style,
+        mode = mode,
     )
 }
 
@@ -839,6 +972,33 @@ internal class RawRow(
 )
 
 /**
+ * 桌面歌词悬浮视图公共基类：面板视图（[OverlayLyricsView]）与顶部胶囊视图
+ * （[IslandLyricsView]）共用插件生命周期接口。
+ */
+internal abstract class DesktopLyricsBaseView(context: Context) : View(context) {
+    /** 视图对应的显示方式（`"panel"` 或 `"capsule"`）。 */
+    abstract val overlayMode: String
+
+    /** 绑定窗口管理器与布局参数（面板用于锚定/拖动；胶囊用于顶部居中）。 */
+    abstract fun bindWindow(
+        windowManager: WindowManager,
+        params: WindowManager.LayoutParams,
+        position: String = DEFAULT_POSITION,
+        anchor: Boolean = true,
+    )
+
+    abstract fun updatePayload(newPayload: DesktopLyricsPayload)
+
+    abstract fun updateClock(positionMs: Long, playing: Boolean)
+
+    /** 插件移除 view 前调用：停止逐帧重绘并释放负载引用。 */
+    abstract fun releaseOverlay()
+
+    /** 当前位置是否由用户拖动决定（胶囊固定顶部居中，恒为 false）。 */
+    abstract fun isUserPositioned(): Boolean
+}
+
+/**
  * 自绘桌面歌词悬浮 View：半透明圆角深色面板 + 当前行大字（逐词/整行卡拉 OK
  * 填充）+ 下一行小字；右侧保留独立关闭列（× 热区不覆盖歌词文本），支持拖动
  * （clamp 到安全区）。排版结果按 payload 版本/活动行/安全区/密度缓存，播放中
@@ -848,7 +1008,9 @@ internal class OverlayLyricsView(
     context: Context,
     private val onClose: () -> Unit,
     private val onMoved: (Int, Int) -> Unit,
-) : View(context) {
+) : DesktopLyricsBaseView(context) {
+
+    override val overlayMode: String = MODE_PANEL
 
     private var payload: DesktopLyricsPayload? = null
     private var payloadVersion: Int = 0
@@ -901,11 +1063,11 @@ internal class OverlayLyricsView(
     }
     private val panelRect = RectF()
 
-    fun bindWindow(
+    override fun bindWindow(
         windowManager: WindowManager,
         params: WindowManager.LayoutParams,
-        position: String = DEFAULT_POSITION,
-        anchor: Boolean = true,
+        position: String,
+        anchor: Boolean,
     ) {
         windowManagerRef = windowManager
         layoutParamsRef = params
@@ -917,9 +1079,9 @@ internal class OverlayLyricsView(
     }
 
     /** 当前位置是否由用户拖动决定（false = 仍按位置预设锚定）。 */
-    fun isUserPositioned(): Boolean = userPositioned
+    override fun isUserPositioned(): Boolean = userPositioned
 
-    fun updatePayload(newPayload: DesktopLyricsPayload) {
+    override fun updatePayload(newPayload: DesktopLyricsPayload) {
         if (released) return
         val positionChanged = newPayload.style.position != currentPosition
         payload = newPayload
@@ -938,7 +1100,7 @@ internal class OverlayLyricsView(
         invalidate()
     }
 
-    fun updateClock(positionMs: Long, playing: Boolean) {
+    override fun updateClock(positionMs: Long, playing: Boolean) {
         if (released) return
         basePositionMs = positionMs.coerceAtLeast(0L)
         baseUptimeMs = SystemClock.uptimeMillis()
@@ -956,7 +1118,7 @@ internal class OverlayLyricsView(
     }
 
     /** 插件移除 view 前调用：停止逐帧重绘并释放负载引用。 */
-    fun releaseOverlay() {
+    override fun releaseOverlay() {
         released = true
         playing = false
         payload = null
@@ -1715,4 +1877,763 @@ internal class OverlayLyricsView(
         }
         return total
     }
+}
+
+internal enum class IslandRowKind { CURRENT, NEXT, FALLBACK_TITLE, FALLBACK_SUBTITLE }
+
+internal class IslandRowPlan(
+    val text: String,
+    val fontPx: Float,
+    val bold: Boolean,
+    val widthPx: Float,
+    val ascent: Float,
+    val descent: Float,
+    val kind: IslandRowKind,
+    val lineStartMs: Long,
+    val lineEndMs: Long,
+    val timed: Boolean,
+)
+
+internal class IslandPlan(
+    val rows: List<IslandRowPlan>,
+    val width: Int,
+    val height: Int,
+    val cornerPx: Float,
+    val paddingH: Float,
+    val paddingV: Float,
+    val closeWidthPx: Float,
+    val closeGapPx: Float,
+    val rowGapPx: Float,
+    val expanded: Boolean,
+)
+
+private class IslandRawRow(
+    val text: String,
+    val fontPx: Float,
+    val bold: Boolean,
+    val kind: IslandRowKind,
+    val lineStartMs: Long,
+    val lineEndMs: Long,
+    val timed: Boolean,
+)
+
+/**
+ * 顶部胶囊悬浮歌词 View（仿灵动岛）：位于状态栏下方安全区顶 + 4dp、水平居中。
+ *
+ * - 收起态：单行黑色胶囊，显示当前活动行（无同步歌词回退标题），按行
+ *   `timeMs..endMs` 左→右裁剪高亮（karaokeGradient=false 时整行高亮色）。
+ * - 展开态：点击胶囊展开，显示当前行 + 后续最多 `lineCount` 行（合计 ≤3），
+ *   右侧独立关闭列绘制 ×（点击 `onClose`），再点其他区域收回起。
+ * - 不拖动；安全区/横竖屏/尺寸变化后重新居中；播放中约 30fps 重绘，暂停静止。
+ */
+internal class IslandLyricsView(
+    context: Context,
+    private val onClose: () -> Unit,
+) : DesktopLyricsBaseView(context) {
+
+    override val overlayMode: String = MODE_CAPSULE
+
+    private var payload: DesktopLyricsPayload? = null
+    private var payloadVersion: Int = 0
+    private var basePositionMs: Long = 0L
+    private var baseUptimeMs: Long = SystemClock.uptimeMillis()
+    private var playing: Boolean = false
+    private var released: Boolean = false
+    private var expanded: Boolean = false
+
+    private var windowManagerRef: WindowManager? = null
+    private var layoutParamsRef: WindowManager.LayoutParams? = null
+
+    private var cachedSafeArea: OverlaySafeArea? = null
+    private var cachedPlan: IslandPlan? = null
+    private var cachedPlanKey: IslandPlanKey? = null
+
+    private data class IslandPlanKey(
+        val payloadVersion: Int,
+        val activeLineIndex: Int,
+        val expanded: Boolean,
+        val safeWidth: Int,
+        val safeHeight: Int,
+        val densityKey: Int,
+    )
+
+    private val frameRunnable = Runnable {
+        if (!released && playing && isAttachedToWindow) {
+            invalidate()
+        }
+    }
+
+    private val recenterRunnable = Runnable {
+        try {
+            recenter()
+        } catch (error: Throwable) {
+            lyricsLogWarn("island recenter failed: ${error.javaClass.simpleName}", error)
+        }
+    }
+
+    private val touchSlop: Int = ViewConfiguration.get(context).scaledTouchSlop
+    private var downRawX: Float = 0f
+    private var downRawY: Float = 0f
+    private var downOnClose: Boolean = false
+    private var movedBeyondSlop: Boolean = false
+
+    private val capsulePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = ISLAND_BACKGROUND_COLOR
+        style = Paint.Style.FILL
+    }
+    private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+    private val measurePaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+    private val closePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = ISLAND_CLOSE_COLOR
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val capsuleRect = RectF()
+
+    init {
+        // 支持无障碍服务/程序 performClick 展开收起。
+        isClickable = true
+    }
+
+    override fun bindWindow(
+        windowManager: WindowManager,
+        params: WindowManager.LayoutParams,
+        position: String,
+        anchor: Boolean,
+    ) {
+        windowManagerRef = windowManager
+        layoutParamsRef = params
+        cachedSafeArea = null
+        cachedPlan = null
+        cachedPlanKey = null
+    }
+
+    override fun isUserPositioned(): Boolean = false
+
+    override fun updatePayload(newPayload: DesktopLyricsPayload) {
+        if (released) return
+        payload = newPayload
+        payloadVersion += 1
+        cachedPlan = null
+        cachedPlanKey = null
+        requestLayout()
+        invalidate()
+    }
+
+    override fun updateClock(positionMs: Long, playing: Boolean) {
+        if (released) return
+        basePositionMs = positionMs.coerceAtLeast(0L)
+        baseUptimeMs = SystemClock.uptimeMillis()
+        this.playing = playing
+        if (!playing) {
+            try {
+                removeCallbacks(frameRunnable)
+            } catch (_: Throwable) {
+                // 帧回调清理失败仅忽略。
+            }
+        }
+        if (isAttachedToWindow) {
+            invalidate()
+        }
+    }
+
+    override fun releaseOverlay() {
+        released = true
+        playing = false
+        payload = null
+        payloadVersion += 1
+        cachedPlan = null
+        cachedPlanKey = null
+        cachedSafeArea = null
+        windowManagerRef = null
+        layoutParamsRef = null
+        expanded = false
+        downOnClose = false
+        movedBeyondSlop = false
+        try {
+            removeCallbacks(frameRunnable)
+        } catch (_: Throwable) {
+            // 帧回调清理失败仅忽略。
+        }
+        try {
+            removeCallbacks(recenterRunnable)
+        } catch (_: Throwable) {
+            // 帧回调清理失败仅忽略。
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        cachedSafeArea = null
+        if (!released) {
+            invalidate()
+        }
+        scheduleRecenter()
+    }
+
+    override fun onDetachedFromWindow() {
+        try {
+            removeCallbacks(frameRunnable)
+        } catch (_: Throwable) {
+            // 帧回调清理失败仅忽略。
+        }
+        try {
+            removeCallbacks(recenterRunnable)
+        } catch (_: Throwable) {
+            // 帧回调清理失败仅忽略。
+        }
+        super.onDetachedFromWindow()
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        scheduleRecenter()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration?) {
+        super.onConfigurationChanged(newConfig)
+        cachedSafeArea = null
+        cachedPlan = null
+        cachedPlanKey = null
+        requestLayout()
+        scheduleRecenter()
+    }
+
+    private fun scheduleRecenter() {
+        try {
+            removeCallbacks(recenterRunnable)
+            post(recenterRunnable)
+        } catch (error: Throwable) {
+            lyricsLogWarn("island scheduleRecenter failed: ${error.javaClass.simpleName}", error)
+        }
+    }
+
+    /** 顶部水平居中：仅在安全区/尺寸变化后重算，坐标不变不 updateViewLayout（避免循环）。 */
+    private fun recenter() {
+        if (released || !isAttachedToWindow) return
+        val wm = windowManagerRef ?: return
+        val lp = layoutParamsRef ?: return
+        val viewW = when {
+            width > 0 -> width
+            measuredWidth > 0 -> measuredWidth
+            else -> return
+        }
+        val viewH = when {
+            height > 0 -> height
+            measuredHeight > 0 -> measuredHeight
+            else -> return
+        }
+        val safe = currentSafeArea()
+        val density = resources.displayMetrics.density
+        val target = computeIslandPosition(safe, density, viewW, viewH)
+        if (lp.x == target.first && lp.y == target.second) return
+        lp.x = target.first
+        lp.y = target.second
+        try {
+            wm.updateViewLayout(this, lp)
+        } catch (error: Throwable) {
+            lyricsLogWarn(
+                "island recenter updateViewLayout failed: ${error.javaClass.simpleName}",
+                error,
+            )
+        }
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        try {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    downOnClose = expanded && isInCloseHotspot(event.x, event.y)
+                    movedBeyondSlop = false
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!movedBeyondSlop) {
+                        val dx = event.rawX - downRawX
+                        val dy = event.rawY - downRawY
+                        if (dx * dx + dy * dy > touchSlop * touchSlop) {
+                            movedBeyondSlop = true
+                            downOnClose = false
+                        }
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_UP -> {
+                    val close = downOnClose && !movedBeyondSlop
+                    val tap = !movedBeyondSlop
+                    downOnClose = false
+                    movedBeyondSlop = false
+                    if (close) {
+                        onClose()
+                    } else if (tap) {
+                        // 普通点击由 performClick 切换展开/收起（避免双次切换）。
+                        performClick()
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    downOnClose = false
+                    movedBeyondSlop = false
+                    return true
+                }
+                else -> return super.onTouchEvent(event)
+            }
+        } catch (error: Throwable) {
+            lyricsLogWarn("island onTouchEvent failed: ${error.javaClass.simpleName}", error)
+            return true
+        }
+    }
+
+    override fun performClick(): Boolean {
+        super.performClick()
+        toggleExpanded()
+        return true
+    }
+
+    private fun toggleExpanded() {
+        if (released) return
+        expanded = !expanded
+        cachedPlan = null
+        cachedPlanKey = null
+        requestLayout()
+        invalidate()
+    }
+
+    /** 展开态右侧关闭列（含 4dp 间隔，约 38dp 热区）。 */
+    private fun isInCloseHotspot(x: Float, y: Float): Boolean {
+        if (!expanded || width <= 0 || height <= 0) return false
+        val density = resources.displayMetrics.density
+        val left = width.toFloat() - (ISLAND_CLOSE_WIDTH_DP + ISLAND_CLOSE_GAP_DP) * density
+        return x >= left && x <= width.toFloat() && y >= 0f && y <= height.toFloat()
+    }
+
+    private fun nowPositionMs(): Long {
+        if (!playing) return basePositionMs
+        val elapsed = SystemClock.uptimeMillis() - baseUptimeMs
+        return if (elapsed > 0L) basePositionMs + elapsed else basePositionMs
+    }
+
+    private fun currentSafeArea(): OverlaySafeArea {
+        cachedSafeArea?.let { return it }
+        val computed = computeOverlaySafeArea(context, windowManagerRef)
+        cachedSafeArea = computed
+        return computed
+    }
+
+    private fun progressBetween(positionMs: Long, startMs: Long, endMs: Long): Float {
+        if (endMs <= startMs) {
+            return if (positionMs >= startMs) 1f else 0f
+        }
+        val value = (positionMs - startMs).toDouble() / (endMs - startMs).toDouble()
+        return value.coerceIn(0.0, 1.0).toFloat()
+    }
+
+    private fun maxIslandWidthPx(safeArea: OverlaySafeArea): Float {
+        val density = resources.displayMetrics.density
+        val maxBySafe = safeArea.width.toFloat() - ISLAND_SIDE_MARGIN_DP * density
+        return maxBySafe
+            .coerceAtMost(ISLAND_MAX_WIDTH_DP * density)
+            .coerceAtLeast(1f)
+    }
+
+    private fun findActiveLineIndex(lines: List<DesktopLine>, positionMs: Long): Int {
+        if (lines.isEmpty()) return -1
+        var index = 0
+        for (i in lines.indices) {
+            if (lines[i].timeMs <= positionMs) {
+                index = i
+            } else {
+                break
+            }
+        }
+        return index
+    }
+
+    private fun resolvePlan(positionMs: Long, density: Float): IslandPlan {
+        val safe = currentSafeArea()
+        val lines = payload?.lines ?: emptyList()
+        val activeIndex = findActiveLineIndex(lines, positionMs)
+        val key = IslandPlanKey(
+            payloadVersion = payloadVersion,
+            activeLineIndex = activeIndex,
+            expanded = expanded,
+            safeWidth = safe.width,
+            safeHeight = safe.height,
+            densityKey = (density * 1000f).roundToInt(),
+        )
+        val cached = cachedPlan
+        if (cached != null && cachedPlanKey == key) return cached
+        val plan = buildIslandPlan(density, safe, lines, activeIndex)
+        cachedPlan = plan
+        cachedPlanKey = key
+        return plan
+    }
+
+    private fun buildIslandPlan(
+        density: Float,
+        safeArea: OverlaySafeArea,
+        lines: List<DesktopLine>,
+        activeIndex: Int,
+    ): IslandPlan {
+        val current = payload
+        val style = current?.style
+        val maxWidth = maxIslandWidthPx(safeArea)
+        val fontSp = (style?.fontSize ?: DEFAULT_FONT_SIZE)
+            .coerceIn(ISLAND_MIN_FONT_SP, ISLAND_MAX_FONT_SP)
+        val currentFontPx = fontSp * density
+        val nextFontPx = currentFontPx * ISLAND_NEXT_FONT_SCALE
+        val lineCount = (style?.lineCount ?: DEFAULT_LINE_COUNT)
+            .coerceIn(MIN_LINE_COUNT, MAX_LINE_COUNT)
+        val paddingH = ISLAND_PADDING_H_DP * density
+        val rowGap = ISLAND_ROW_GAP_DP * density
+        val closeWidth = ISLAND_CLOSE_WIDTH_DP * density
+        val closeGap = ISLAND_CLOSE_GAP_DP * density
+        val minWidth = minOf(maxWidth, ISLAND_MIN_WIDTH_DP * density)
+        val expandedPaddingV = ISLAND_EXPANDED_PADDING_V_DP * density
+        val collapsedPaddingV = ISLAND_COLLAPSED_PADDING_V_DP * density
+
+        // 当前行（无同步歌词回退标题/副标题）；展开态追加后续最多 lineCount-1 行。
+        val rawRows = ArrayList<IslandRawRow>(MAX_LINE_COUNT)
+        if (lines.isEmpty()) {
+            val title = current?.fallbackTitle ?: ""
+            val subtitle = current?.fallbackSubtitle ?: ""
+            if (title.isNotBlank()) {
+                rawRows.add(
+                    IslandRawRow(
+                        text = title,
+                        fontPx = currentFontPx,
+                        bold = true,
+                        kind = IslandRowKind.FALLBACK_TITLE,
+                        lineStartMs = 0L,
+                        lineEndMs = 0L,
+                        timed = false,
+                    ),
+                )
+            }
+            if (subtitle.isNotBlank() && lineCount >= 2) {
+                rawRows.add(
+                    IslandRawRow(
+                        text = subtitle,
+                        fontPx = nextFontPx,
+                        bold = false,
+                        kind = IslandRowKind.FALLBACK_SUBTITLE,
+                        lineStartMs = 0L,
+                        lineEndMs = 0L,
+                        timed = false,
+                    ),
+                )
+            }
+        } else {
+            val active = lines.getOrNull(activeIndex)
+            if (active != null) {
+                val wordJoined = if (active.words.isNotEmpty()) {
+                    active.words.joinToString("") { it.text }
+                } else {
+                    ""
+                }
+                val text = wordJoined.ifEmpty { active.text }
+                if (text.isNotBlank()) {
+                    rawRows.add(
+                        IslandRawRow(
+                            text = text,
+                            fontPx = currentFontPx,
+                            bold = true,
+                            kind = IslandRowKind.CURRENT,
+                            lineStartMs = active.timeMs,
+                            lineEndMs = active.endMs,
+                            timed = true,
+                        ),
+                    )
+                }
+            }
+            if (expanded && rawRows.isNotEmpty()) {
+                for (offset in 1 until lineCount) {
+                    val next = lines.getOrNull(activeIndex + offset) ?: break
+                    val nextText = next.text.ifEmpty {
+                        if (next.words.isNotEmpty()) {
+                            next.words.joinToString("") { it.text }
+                        } else {
+                            ""
+                        }
+                    }
+                    if (nextText.isBlank()) continue
+                    rawRows.add(
+                        IslandRawRow(
+                            text = nextText,
+                            fontPx = nextFontPx,
+                            bold = false,
+                            kind = IslandRowKind.NEXT,
+                            lineStartMs = next.timeMs,
+                            lineEndMs = next.endMs,
+                            timed = false,
+                        ),
+                    )
+                }
+            }
+        }
+        val rowsToShow = if (expanded) rawRows else rawRows.take(1)
+        val textAreaWidth = if (expanded) {
+            (maxWidth - paddingH - closeWidth - closeGap).coerceAtLeast(1f)
+        } else {
+            (maxWidth - 2f * paddingH).coerceAtLeast(1f)
+        }
+        val rows = ArrayList<IslandRowPlan>(rowsToShow.size)
+        for (raw in rowsToShow) {
+            rows.add(layoutIslandRow(raw, textAreaWidth))
+        }
+        var contentWidth = 0f
+        var contentHeight = 0f
+        for ((index, row) in rows.withIndex()) {
+            if (row.widthPx > contentWidth) contentWidth = row.widthPx
+            if (index > 0) contentHeight += rowGap
+            contentHeight += row.descent - row.ascent
+        }
+        if (!expanded) {
+            val collapsedWidth = (contentWidth + 2f * paddingH)
+                .coerceIn(minWidth, maxWidth)
+            val collapsedHeight = maxOf(
+                ISLAND_MIN_HEIGHT_DP * density,
+                if (rows.isEmpty()) 0f else contentHeight + 2f * collapsedPaddingV,
+            )
+            return IslandPlan(
+                rows = rows,
+                width = collapsedWidth.roundToInt().coerceAtLeast(1),
+                height = collapsedHeight.roundToInt().coerceAtLeast(1),
+                cornerPx = collapsedHeight * 0.5f,
+                paddingH = paddingH,
+                paddingV = collapsedPaddingV,
+                closeWidthPx = closeWidth,
+                closeGapPx = closeGap,
+                rowGapPx = rowGap,
+                expanded = false,
+            )
+        }
+        val expandedHeight = maxOf(
+            ISLAND_MIN_HEIGHT_DP * density,
+            if (rows.isEmpty()) {
+                currentFontPx + 2f * expandedPaddingV
+            } else {
+                contentHeight + 2f * expandedPaddingV
+            },
+        ).coerceAtMost(safeArea.height.toFloat().coerceAtLeast(1f))
+        return IslandPlan(
+            rows = rows,
+            width = maxWidth.roundToInt().coerceAtLeast(1),
+            height = expandedHeight.roundToInt().coerceAtLeast(1),
+            cornerPx = ISLAND_EXPANDED_CORNER_DP * density,
+            paddingH = paddingH,
+            paddingV = expandedPaddingV,
+            closeWidthPx = closeWidth,
+            closeGapPx = closeGap,
+            rowGapPx = rowGap,
+            expanded = true,
+        )
+    }
+
+    private fun layoutIslandRow(raw: IslandRawRow, maxTextWidth: Float): IslandRowPlan {
+        val p = measurePaint
+        p.typeface = if (raw.bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        p.textSize = raw.fontPx
+        var displayText = raw.text
+        if (p.measureText(displayText) > maxTextWidth + 0.5f) {
+            displayText = TextUtils.ellipsize(
+                displayText,
+                p,
+                maxTextWidth,
+                TextUtils.TruncateAt.END,
+            )?.toString() ?: displayText
+        }
+        val width = p.measureText(displayText)
+        val fm = p.fontMetrics
+        return IslandRowPlan(
+            text = displayText,
+            fontPx = raw.fontPx,
+            bold = raw.bold,
+            widthPx = width,
+            ascent = fm.ascent,
+            descent = fm.descent,
+            kind = raw.kind,
+            lineStartMs = raw.lineStartMs,
+            lineEndMs = raw.lineEndMs,
+            timed = raw.timed,
+        )
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val plan = try {
+            resolvePlan(nowPositionMs(), resources.displayMetrics.density)
+        } catch (error: Throwable) {
+            lyricsLogWarn("island onMeasure plan failed: ${error.javaClass.simpleName}", error)
+            null
+        }
+        if (plan == null) {
+            setMeasuredDimension(maxOf(1, dp(120f).toInt()), maxOf(1, dp(ISLAND_MIN_HEIGHT_DP).toInt()))
+            return
+        }
+        setMeasuredDimension(plan.width.coerceAtLeast(1), plan.height.coerceAtLeast(1))
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        if (released) return
+        try {
+            drawIsland(canvas)
+        } catch (error: Throwable) {
+            lyricsLogWarn("island onDraw failed: ${error.javaClass.simpleName}", error)
+        }
+        if (!released && playing && isAttachedToWindow) {
+            // 限帧约 30fps；位置推进按 uptimeMillis 精确插值；暂停时静止。
+            removeCallbacks(frameRunnable)
+            postDelayed(frameRunnable, FRAME_INTERVAL_MS)
+        }
+    }
+
+    private fun drawIsland(canvas: Canvas) {
+        val viewW = width.toFloat()
+        val viewH = height.toFloat()
+        if (viewW <= 0f || viewH <= 0f) return
+        val density = resources.displayMetrics.density
+        val positionMs = nowPositionMs()
+        val plan = resolvePlan(positionMs, density)
+        if (plan.width != width || plan.height != height) {
+            // 展开/收起或行数变化后重新布局以适配尺寸（下一帧生效）。
+            requestLayout()
+        }
+        updateIslandAccessibilityDescription(plan)
+        capsuleRect.set(0f, 0f, viewW, viewH)
+        val corner = plan.cornerPx.coerceAtMost(minOf(viewW, viewH) * 0.5f)
+        canvas.drawRoundRect(capsuleRect, corner, corner, capsulePaint)
+
+        val contentWidth = if (plan.expanded) {
+            (viewW - plan.paddingH - plan.closeWidthPx - plan.closeGapPx).coerceAtLeast(1f)
+        } else {
+            (viewW - 2f * plan.paddingH).coerceAtLeast(1f)
+        }
+        var rowsHeight = 0f
+        for ((index, row) in plan.rows.withIndex()) {
+            if (index > 0) rowsHeight += plan.rowGapPx
+            rowsHeight += row.descent - row.ascent
+        }
+        var y = ((viewH - rowsHeight) * 0.5f).coerceAtLeast(0f)
+        canvas.save()
+        try {
+            canvas.clipRect(plan.paddingH, 0f, (plan.paddingH + contentWidth).coerceAtLeast(plan.paddingH + 1f), viewH)
+            for (row in plan.rows) {
+                val rowHeight = row.descent - row.ascent
+                val left = plan.paddingH + (contentWidth - row.widthPx) * 0.5f
+                val baseline = y - row.ascent
+                if (row.kind == IslandRowKind.CURRENT || row.kind == IslandRowKind.FALLBACK_TITLE) {
+                    drawIslandCurrentRow(canvas, row, left, baseline, y, y + rowHeight, positionMs)
+                } else {
+                    drawIslandPlainRow(canvas, row, left, baseline)
+                }
+                y += rowHeight + plan.rowGapPx
+            }
+        } finally {
+            canvas.restore()
+        }
+        if (plan.expanded) {
+            drawIslandCloseGlyph(canvas, viewW, viewH, plan)
+        }
+    }
+
+    private fun drawIslandCurrentRow(
+        canvas: Canvas,
+        row: IslandRowPlan,
+        left: Float,
+        baseline: Float,
+        rowTop: Float,
+        rowBottom: Float,
+        positionMs: Long,
+    ) {
+        val style = payload?.style
+        val baseColor = style?.baseColor ?: DEFAULT_BASE_COLOR
+        val highlightColor = style?.highlightColor ?: DEFAULT_HIGHLIGHT_COLOR
+        val highlightEndColor = style?.highlightEndColor ?: highlightColor
+        val karaokeGradient = style?.karaokeGradient ?: DEFAULT_KARAOKE_GRADIENT
+        textPaint.textSize = row.fontPx
+        textPaint.typeface = Typeface.DEFAULT_BOLD
+        textPaint.shader = null
+        if (!karaokeGradient) {
+            // karaokeGradient=false：整行 highlightColor 纯色，不做进度裁剪。
+            textPaint.color = highlightColor
+            canvas.drawText(row.text, left, baseline, textPaint)
+            return
+        }
+        // 未唱底层：纯 baseColor。
+        textPaint.color = baseColor
+        canvas.drawText(row.text, left, baseline, textPaint)
+        val progress = if (row.timed) {
+            progressBetween(positionMs, row.lineStartMs, row.lineEndMs)
+        } else {
+            1f
+        }
+        if (progress <= 0f || row.widthPx <= 0f) return
+        // 已唱高亮层：highlightColor→highlightEndColor 横向渐变（相同则纯色），
+        // 按当前行起止时间整行左→右裁剪。
+        textPaint.color = highlightColor
+        textPaint.shader = if (highlightEndColor != highlightColor) {
+            LinearGradient(
+                left,
+                0f,
+                left + row.widthPx,
+                0f,
+                highlightColor,
+                highlightEndColor,
+                Shader.TileMode.CLAMP,
+            )
+        } else {
+            null
+        }
+        val pad = 4f * resources.displayMetrics.density
+        canvas.save()
+        try {
+            canvas.clipRect(left, rowTop - pad, left + row.widthPx * progress, rowBottom + pad)
+            canvas.drawText(row.text, left, baseline, textPaint)
+        } finally {
+            canvas.restore()
+            textPaint.shader = null
+        }
+    }
+
+    private fun drawIslandPlainRow(canvas: Canvas, row: IslandRowPlan, left: Float, baseline: Float) {
+        val style = payload?.style
+        textPaint.textSize = row.fontPx
+        textPaint.typeface = if (row.bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        textPaint.shader = null
+        textPaint.color = style?.baseColor ?: DEFAULT_BASE_COLOR
+        canvas.drawText(row.text, left, baseline, textPaint)
+    }
+
+    private fun drawIslandCloseGlyph(
+        canvas: Canvas,
+        viewW: Float,
+        viewH: Float,
+        plan: IslandPlan,
+    ) {
+        if (!plan.expanded || viewW <= 0f || viewH <= 0f) return
+        val density = resources.displayMetrics.density
+        val centerX = viewW - plan.closeWidthPx * 0.5f
+        val centerY = viewH * 0.5f
+        val arm = 4.5f * density
+        closePaint.strokeWidth = 1.8f * density
+        canvas.drawLine(centerX - arm, centerY - arm, centerX + arm, centerY + arm, closePaint)
+        canvas.drawLine(centerX + arm, centerY - arm, centerX - arm, centerY + arm, closePaint)
+    }
+
+    private fun updateIslandAccessibilityDescription(plan: IslandPlan) {
+        val text = plan.rows.firstOrNull()?.text?.takeIf { it.isNotBlank() }
+            ?: DEFAULT_CONTENT_DESCRIPTION
+        try {
+            if (contentDescription?.toString() != text) {
+                contentDescription = text
+            }
+        } catch (_: Throwable) {
+            // 无障碍属性仅尽力而为。
+        }
+    }
+
+    private fun dp(value: Float): Float = value * resources.displayMetrics.density
 }

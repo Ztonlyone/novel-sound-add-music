@@ -27,16 +27,38 @@ enum MusicDesktopLyricsOutcome {
   failed,
 }
 
+/// Display mode shared by the desktop lyrics overlay and top capsule.
+enum MusicDesktopLyricsMode { panel, capsule }
+
+/// Maps a persisted `mode` value to [MusicDesktopLyricsMode].
+///
+/// Only `'capsule'` selects the top capsule; missing or unknown values fall
+/// back to [MusicDesktopLyricsMode.panel].
+MusicDesktopLyricsMode musicDesktopLyricsModeFromName(Object? raw) =>
+    raw == 'capsule'
+    ? MusicDesktopLyricsMode.capsule
+    : MusicDesktopLyricsMode.panel;
+
 /// Facade for the native desktop lyrics overlay.
 abstract class MusicDesktopLyrics {
   /// Whether the desktop lyrics overlay is currently enabled.
   ValueListenable<bool> get enabled;
+
+  /// Currently selected display mode.
+  ValueListenable<MusicDesktopLyricsMode> get mode;
 
   /// Restores persisted state and subscribes to player/library changes.
   Future<void> attach();
 
   /// Toggles the overlay, requesting the overlay permission when needed.
   Future<MusicDesktopLyricsOutcome> toggle();
+
+  /// Switches between the panel overlay and the top capsule.
+  ///
+  /// Persists the preference even while disabled (without enabling the
+  /// overlay). When already enabled, hides the old window and re-shows with
+  /// the new mode.
+  Future<MusicDesktopLyricsOutcome> setDisplayMode(MusicDesktopLyricsMode mode);
 
   /// Enables the overlay after the user returned from the permission screen.
   Future<MusicDesktopLyricsOutcome> enableAfterPermission();
@@ -133,12 +155,14 @@ int _lineFallbackEndMs(LrcLine line, Duration? trackDuration) {
 ///
 /// Only non-empty, timed lines are included. Non-synced or empty documents
 /// produce `lines: []` so the overlay falls back to the track title/subtitle.
+/// [mode] selects the native panel overlay or the top capsule (`'mode'`).
 Map<String, dynamic> buildDesktopLyricsPayload({
   required LrcDocument? document,
   required MusicTrack? track,
   required Duration position,
   required bool playing,
   required MusicDesktopLyricsStyle style,
+  MusicDesktopLyricsMode mode = MusicDesktopLyricsMode.panel,
 }) {
   final nonEmpty = <LrcLine>[
     if (document != null && document.synced)
@@ -201,6 +225,7 @@ Map<String, dynamic> buildDesktopLyricsPayload({
     'fallbackTitle': track?.title ?? '',
     'fallbackSubtitle': track?.subtitle ?? '',
     'style': buildDesktopLyricsStyle(style),
+    'mode': mode.name,
   };
 }
 
@@ -248,6 +273,8 @@ class MusicDesktopLyricsController implements MusicDesktopLyrics {
   final AppEventChannel _events;
 
   final ValueNotifier<bool> _enabled = ValueNotifier<bool>(false);
+  final ValueNotifier<MusicDesktopLyricsMode> _mode =
+      ValueNotifier<MusicDesktopLyricsMode>(MusicDesktopLyricsMode.panel);
 
   StreamSubscription<dynamic>? _eventSubscription;
   Future<void>? _attachFuture;
@@ -270,6 +297,9 @@ class MusicDesktopLyricsController implements MusicDesktopLyrics {
 
   @override
   ValueListenable<bool> get enabled => _enabled;
+
+  @override
+  ValueListenable<MusicDesktopLyricsMode> get mode => _mode;
 
   /// Runs [action] after every previously queued overlay operation.
   Future<T> _enqueue<T>(Future<T> Function() action) {
@@ -332,11 +362,18 @@ class MusicDesktopLyricsController implements MusicDesktopLyrics {
       _supported = await _querySupported();
       if (_disposed) return;
       var savedEnabled = false;
+      var savedMode = MusicDesktopLyricsMode.panel;
       try {
-        savedEnabled = _library.desktopLyricsConfig()?['enabled'] == true;
+        final config = _library.desktopLyricsConfig();
+        savedEnabled = config?['enabled'] == true;
+        savedMode = musicDesktopLyricsModeFromName(config?['mode']);
       } catch (_) {
         savedEnabled = false;
+        savedMode = MusicDesktopLyricsMode.panel;
       }
+      // 先恢复显示方式：即使 enabled=false 或后续因 unsupported/无权限清理
+      // enabled，也要保留用户上次选择的模式。
+      _setMode(savedMode);
       if (!_supported) {
         // 平台不支持（含测试/非 Android 无插件）时不订阅原生事件通道，
         // 避免 MissingPluginException 泄漏到调用方 Zone；仅清理已保存的开启态。
@@ -458,6 +495,7 @@ class MusicDesktopLyricsController implements MusicDesktopLyrics {
     try {
       await _library.saveDesktopLyricsConfig(<String, dynamic>{
         'enabled': value,
+        'mode': _safeMode().name,
       });
     } catch (_) {
       // 持久化失败不影响当前会话。
@@ -496,10 +534,27 @@ class MusicDesktopLyricsController implements MusicDesktopLyrics {
     }
   }
 
+  MusicDesktopLyricsMode _safeMode() {
+    try {
+      return _mode.value;
+    } catch (_) {
+      return MusicDesktopLyricsMode.panel;
+    }
+  }
+
   void _setEnabled(bool value) {
     if (_disposed) return;
     try {
       if (_enabled.value != value) _enabled.value = value;
+    } catch (_) {
+      // 通知器不可用时忽略。
+    }
+  }
+
+  void _setMode(MusicDesktopLyricsMode value) {
+    if (_disposed) return;
+    try {
+      if (_mode.value != value) _mode.value = value;
     } catch (_) {
       // 通知器不可用时忽略。
     }
@@ -512,6 +567,7 @@ class MusicDesktopLyricsController implements MusicDesktopLyrics {
         position: _safePosition(),
         playing: _safePlaying(),
         style: _safeStyle(),
+        mode: _safeMode(),
       );
 
   void _clearLoading(String trackId) {
@@ -701,6 +757,58 @@ class MusicDesktopLyricsController implements MusicDesktopLyrics {
     return _enqueueOutcome(_enableAfterPermissionInternal);
   }
 
+  @override
+  Future<MusicDesktopLyricsOutcome> setDisplayMode(
+    MusicDesktopLyricsMode mode,
+  ) async {
+    if (_disposed) return MusicDesktopLyricsOutcome.failed;
+    if (_attachFuture == null) {
+      // attach 尚未开始：先恢复持久化状态（含 saved enabled），避免按默认
+      // disabled 覆盖存储里的 enabled=true。
+      try {
+        await attach();
+      } catch (_) {
+        // attach 内部已吞错，这里仅防御。
+      }
+    } else {
+      await _waitForAttach();
+    }
+    if (_disposed) return MusicDesktopLyricsOutcome.failed;
+    return _enqueueOutcome(() => _setDisplayModeInternal(mode));
+  }
+
+  Future<MusicDesktopLyricsOutcome> _setDisplayModeInternal(
+    MusicDesktopLyricsMode mode,
+  ) async {
+    if (_disposed) return MusicDesktopLyricsOutcome.failed;
+    final previous = _mode.value;
+    if (previous == mode) {
+      // 同模式：仅按当前开关状态持久化（保留 mode），不重发 show/hide。
+      final enabled = _enabled.value;
+      await _persistEnabled(enabled);
+      if (_disposed) return MusicDesktopLyricsOutcome.failed;
+      return enabled
+          ? MusicDesktopLyricsOutcome.enabled
+          : MusicDesktopLyricsOutcome.disabled;
+    }
+    _setMode(mode);
+    if (!_enabled.value) {
+      // 关闭态只记录偏好：不请求权限、不自动开启、不 show。
+      await _persistEnabled(false);
+      if (_disposed) return MusicDesktopLyricsOutcome.failed;
+      return MusicDesktopLyricsOutcome.disabled;
+    }
+    // 已开启且切换模式：清空缓存状态并隐藏旧窗口，再按新模式重新加载/显示。
+    _loadingTrackId = null;
+    _loadedTrackId = null;
+    _document = null;
+    _shown = false;
+    _shownStyle = null;
+    await _invokeHide();
+    if (_disposed) return MusicDesktopLyricsOutcome.failed;
+    return _activateInternal();
+  }
+
   Future<void> _disableInternal() async {
     if (_disposed) return;
     _loadingTrackId = null;
@@ -760,6 +868,9 @@ class MusicDesktopLyricsController implements MusicDesktopLyrics {
     });
     try {
       _enabled.dispose();
+    } catch (_) {}
+    try {
+      _mode.dispose();
     } catch (_) {}
   }
 

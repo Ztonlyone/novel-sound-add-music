@@ -714,6 +714,7 @@ class _MusicNowPlayingPageState extends State<MusicNowPlayingPage>
       builder: (_) => MusicPlaybackSettingsSheet(
         player: widget.player,
         appearance: _appearance,
+        desktopLyrics: widget.desktopLyrics,
       ),
     );
   }

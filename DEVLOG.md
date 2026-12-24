@@ -5,6 +5,48 @@
 
 ---
 
+## 2026-12-24（下午）顶部胶囊悬浮歌词（仿灵动岛，与桌面歌词统一，计划 §27，用户确认）
+
+### 结论 / 决策
+
+- 用户对 §24 调研的决策：1）接受仿灵动岛悬浮层方案；2）接受跨应用显示；3）希望与桌面歌词做成一个东西（像 QQ 音乐/酷狗），不行再做独立顶部胶囊。最终采用**统一方案**：把状态栏/仿灵动岛歌词做成现有桌面歌词的第二种**显示方式**（`MusicDesktopLyricsMode{panel,capsule}`），共用开关、`SYSTEM_ALERT_WINDOW` 权限、样式（字号/颜色/渐变/行数）、控制器、持久化键与入口；不新增权限/Service/通知改动，不做真系统状态栏/真 OEM 灵动岛/无障碍。
+- **模式/持久化**：`state:desktop_lyrics` 扩展 `{'enabled': bool, 'mode': 'panel'|'capsule'}`（旧记录缺 mode→panel，不升 schema）；`MusicDesktopLyrics` 新增 `mode` 通知器与 `setDisplayMode(mode)`：关闭态只保存偏好（不自动开启/不请求权限/不 show），开启态在串行队列内 `hide` 旧窗口→按新模式 `show`（失败时 enabled=false 并保留新 mode）；同 mode no-op；toggle/权限返回续开/原生 closed 均保留当前 mode；payload 顶层新增 `mode`；dispose 释放 mode 通知器。
+- **原生胶囊**：`MusicDesktopLyricsPlugin.kt` 抽 `DesktopLyricsBaseView`，`OverlayLyricsView` 行为（面板位置预设/拖动/预测量/关闭列/缓存/日志）不变；插件记录 `overlayMode`，模式变化先移除旧视图再创建新视图；新增 `IslandLyricsView`：顶部居中黑色胶囊（`safe.top+4dp`、水平居中、安全区 clamp、attach/size/config 变化防循环重居中）、复用 `DesktopStyle` 颜色/渐变/`lineCount`（位置忽略、字号夹紧 11–20sp）、收起单行当前歌词（无同步歌词显示歌名）、点击展开当前+后续最多 3 行并带右侧 × 关闭（复用 `{type:"closed"}`）、再点其他区域收起；当前行按行起止时间整行左→右裁剪（`karaokeGradient=true` 底 baseColor + 已唱层 highlightColor→highlightEndColor 横向渐变；false 整行 highlightColor）；后续行 baseColor/0.82×；30fps 仅播放中重绘、暂停静止、`uptimeMillis` 插值；`isClickable` + `performClick` 支持无障碍展开/收起；展开最小高度 36dp；无拖动；日志附加 `mode=`。
+- **UI**：`MusicPlaybackSettingsSheet` 新增可选 `desktopLyrics`；播放设置「桌面歌词」区新增「显示方式」块（标题/说明/两枚 48dp ChoiceChip `music-desktop-lyrics-mode-panel`、`music-desktop-lyrics-mode-capsule`；关闭态显示「当前已关闭，先点顶栏开启」提示 `music-desktop-lyrics-mode-disabled-hint`；切换失败/权限/不支持显示内联反馈 `music-desktop-lyrics-mode-feedback`）；曲库页与全屏页打开播放设置时传入 `desktopLyrics`；顶栏「桌面歌词」按钮仍开关当前方式。
+- **l10n**：+5 三语 key（显示方式 title/桌面悬浮/顶部胶囊/共用提示/关闭态提示），共 **268 message keys**；同步更新桌面样式 hint 与位置 hint（顶部胶囊固定居中不受位置影响）。
+
+### 审查修复（2 个独立只读代理：核心/原生 + UI/交互）
+
+1. 面板拖动坐标与尺寸缓存被胶囊创建/移除污染 → 仅 panel 视图更新 `lastX/Y/PositionWasUser/PanelWidth/Height/Position`，`createIslandOverlay` 不改写，`removeOverlayView` 仅 panel 保存，保证拖动面板→胶囊→面板恢复拖动位置。
+2. `setDisplayMode` 在 attach 未开始时按默认 disabled 写盘覆盖 `enabled:true` → `_attachFuture == null` 先 `await attach()`。
+3. 胶囊 `performClick` 空实现无法无障碍展开 → `isClickable=true`，`performClick` 调 `toggleExpanded`，触摸 UP 普通点击不再重复切换。
+4. 最小字号单行展开高度可能小于收起高度 → 展开高度加 36dp 下限。
+5. 设置面板切换失败无反馈、关闭态无提示 → StatefulWidget 内联反馈 + disabled hint + fakes 失败禁用语义 + 测试；`compact=false` 芯片显式 `VisualDensity.standard` 全平台 48dp；位置 hint 说明胶囊忽略位置。
+6. 补测试：自动 attach 恢复+切换、无曲目开启态切换、快速串行、切换中 dispose、样式不变切换/规范化跳过、失败反馈映射、关闭态提示、appearance=null 隐藏、窄屏中英文提示/反馈不溢出。
+
+### 完成
+
+1. 服务：`lib/services/music_desktop_lyrics.dart`（模式枚举/持久化/控制器/载荷）。
+2. 原生：`android/app/src/main/kotlin/com/fqapp/fqapp/MusicDesktopLyricsPlugin.kt`（基类 + `IslandLyricsView` + 模式切换/状态隔离/无障碍）。
+3. 页面：`lib/pages/music_playback_settings_sheet.dart`（显示方式 Stateful 块/反馈/提示）、`music_library_page.dart`/`music_now_playing_page.dart` 传参。
+4. l10n：三份 ARB + `app_localizations.dart`（共 268 keys）。
+5. 测试：`music_desktop_lyrics_test` 55→79、`music_library_page_test` 86→88、`music_now_playing_page_test` 126→128；全量 **31 文件 1224 项全过**；`flutter analyze` 无问题、format 0 changed、diff-check 干净、Kotlin 编译通过。
+6. 文档：计划 §27 与状态表/§27.3；新 `../交接文档-2026-12-24-顶部胶囊悬浮歌词.md`；`../新增功能记录.md`；`../状态栏与灵动岛歌词可行性分析-2026-12-23.md` 追加决策与落地；`D:/flutter-install/verify/RUNBOOK.md` §27；契约 `island-lyrics-contract.md`。
+
+### 验证结果
+
+- 最终 APK（2026-12-24）：普通 `novel-sound-music-debug-arm64-1.0.207-island-20261224.apk`（109,674,658 B，sha1 `0849f3285052d5cc9d3c5ba0c2d5487c66315e27`，`com.fqapp.fqapp`）；共存 `novel-sound-music-coexist-debug-arm64-1.0.207-island-20261224.apk`（109,674,658 B，sha1 `266024e9dbdcb7ee61620064151601f8a434d1d3`，`com.fqapp.fqapp.mod`）。
+- 模拟器 `music_verify2`（`ly_island_*`/`ly_island_final_*`）：关闭态选顶部胶囊只保存不显示，播放设置显示关闭态提示；开启后 `island overlay added x=364 y=139 mode=capsule`、frame `[364,139][715,237]` 顶部居中，单行/渐变（fallback 歌名与同步歌词 `清晨的风吹过窗台`）正常；点击展开宽 945（3 行配置，当前+后续行+右侧 ×），再点收起恢复 351；展开点 × → `native close` 并移除窗口；关闭后保留胶囊模式重开仍为胶囊；已开启时切桌面悬浮：`hide removed=true` → `overlay added ... position=top anchor=true` 面板显示，`show ok ... mode=panel`；切回胶囊 `hide`→`island overlay added ... mode=capsule`；Home 跨应用后胶囊在桌面仍显示（`ly_island_13_home_crossapp.png`），返回应用正常；冷启进音乐页自动恢复胶囊 `show ok ... mode=capsule`；最终包冷启恢复、关闭态提示与两模式芯片正常；标准最终 logcat 1,647 行 0 命中、app.log 2,717 行 `[E]` 0；共存最终包启动/空库正常、logcat 2,191 行 0 命中、app.log 11,288 行 `[E]` 0；模拟器已关闭。
+
+### 遗留 / 注意
+
+- 不是系统状态栏/真 OEM 灵动岛；`TYPE_APPLICATION_OVERLAY` 位于状态栏下方安全区；锁屏/AOD 不承诺；跨应用依赖应用进程存活（音乐播放由现有前台服务保活）。
+- 胶囊固定顶部居中不可拖动、忽略样式 `position`、字号夹紧 11–20sp、展开最多 `lineCount` 行；当前行整行按行进度裁剪（非逐词）；与桌面面板共用 `enabled`，同一时刻仅一种方式显示；关闭态选方式不自动开启。
+- 设置面板内联反馈仅在面板打开时显示；切换失败会禁用悬浮歌词（保留新选 mode），需再次点顶栏开启。
+- 原生胶囊视觉/触摸/跨应用/真机挖孔和横屏未做 JVM 单测/真机多厂商验证（编译 + 模拟器验证）。
+
+---
+
 ## 2026-12-24（凌晨）实机反馈 5 项优化：桌面歌词独立样式 / 曲库搜索入口 / 胶囊播放条 / 黑胶唱片界面 + 状态栏/灵动岛歌词调研（计划 §20–§24）
 
 ### 结论 / 决策

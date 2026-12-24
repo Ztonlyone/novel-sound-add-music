@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../l10n/app_localizations.dart';
 import '../services/music_appearance.dart';
+import '../services/music_desktop_lyrics.dart';
 import '../services/music_playback_settings.dart';
 import '../services/playback_format.dart';
 import '../services/music_sleep_timer.dart';
@@ -38,21 +39,210 @@ IconData musicPlaybackModeIcon(MusicPlaybackMode mode) {
   }
 }
 
+Widget _sectionTitle(
+  String text,
+  HomePalette palette, {
+  bool singleLine = false,
+}) => Text(
+  text,
+  maxLines: singleLine ? 1 : null,
+  overflow: singleLine ? TextOverflow.ellipsis : null,
+  style: TextStyle(
+    fontSize: 13,
+    fontWeight: FontWeight.w600,
+    color: palette.ink,
+  ),
+);
+
+Widget _choiceChip({
+  required HomePalette palette,
+  required Key key,
+  required String label,
+  required bool selected,
+  required VoidCallback onTap,
+  Widget? avatar,
+  // 默认保持原有紧凑高度；false 时使用默认 48dp 触控高度（显示方式芯片）。
+  bool compact = true,
+}) {
+  return ChoiceChip(
+    key: key,
+    avatar: avatar,
+    label: Text(label),
+    selected: selected,
+    showCheckmark: false,
+    onSelected: (_) => onTap(),
+    labelStyle: TextStyle(
+      fontSize: 13,
+      fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+      color: selected ? palette.onAccent : palette.ink,
+    ),
+    selectedColor: palette.accentFill,
+    backgroundColor: palette.surface,
+    disabledColor: palette.surface,
+    surfaceTintColor: Colors.transparent,
+    shadowColor: Colors.transparent,
+    side: BorderSide(
+      color: selected ? palette.accentFill : palette.line,
+      width: 0.8,
+    ),
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+    visualDensity: compact ? VisualDensity.compact : VisualDensity.standard,
+    materialTapTargetSize: compact
+        ? MaterialTapTargetSize.shrinkWrap
+        : MaterialTapTargetSize.padded,
+  );
+}
+
+/// 「显示方式」区：两枚模式芯片、切换结果内联反馈与关闭态提示。
+class _DesktopLyricsModeSection extends StatefulWidget {
+  const _DesktopLyricsModeSection({
+    required this.palette,
+    required this.l10n,
+    required this.desktopLyrics,
+  });
+
+  final HomePalette palette;
+  final AppLocalizations l10n;
+  final MusicDesktopLyrics desktopLyrics;
+
+  @override
+  State<_DesktopLyricsModeSection> createState() =>
+      _DesktopLyricsModeSectionState();
+}
+
+class _DesktopLyricsModeSectionState extends State<_DesktopLyricsModeSection> {
+  String? _feedback;
+
+  Future<void> _selectMode(MusicDesktopLyricsMode mode) async {
+    MusicDesktopLyricsOutcome outcome;
+    try {
+      outcome = await widget.desktopLyrics.setDisplayMode(mode);
+    } catch (_) {
+      outcome = MusicDesktopLyricsOutcome.failed;
+    }
+    if (!mounted) return;
+    final l10n = widget.l10n;
+    final String? feedback;
+    switch (outcome) {
+      case MusicDesktopLyricsOutcome.failed:
+        feedback = l10n.musicDesktopLyricsFailed;
+      case MusicDesktopLyricsOutcome.permissionDenied:
+        feedback = l10n.musicDesktopLyricsPermissionDenied;
+      case MusicDesktopLyricsOutcome.permissionRequired:
+        feedback = l10n.musicDesktopLyricsPermissionNeeded;
+      case MusicDesktopLyricsOutcome.unsupported:
+        feedback = l10n.musicDesktopLyricsUnsupported;
+      case MusicDesktopLyricsOutcome.enabled:
+      case MusicDesktopLyricsOutcome.disabled:
+        feedback = null;
+    }
+    setState(() => _feedback = feedback);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = widget.palette;
+    final l10n = widget.l10n;
+    final desktopLyrics = widget.desktopLyrics;
+    final feedback = _feedback;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _sectionTitle(l10n.musicDesktopLyricsModeTitle, palette),
+        const SizedBox(height: 4),
+        Text(
+          l10n.musicDesktopLyricsModeHint,
+          key: const ValueKey('music-desktop-lyrics-mode-hint'),
+          style: TextStyle(fontSize: 12, height: 1.35, color: palette.muted),
+        ),
+        const SizedBox(height: 8),
+        ValueListenableBuilder<MusicDesktopLyricsMode>(
+          valueListenable: desktopLyrics.mode,
+          builder: (context, mode, _) => Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              _choiceChip(
+                palette: palette,
+                key: const ValueKey('music-desktop-lyrics-mode-panel'),
+                label: l10n.musicDesktopLyricsModePanel,
+                selected: mode == MusicDesktopLyricsMode.panel,
+                compact: false,
+                onTap: () =>
+                    unawaited(_selectMode(MusicDesktopLyricsMode.panel)),
+              ),
+              _choiceChip(
+                palette: palette,
+                key: const ValueKey('music-desktop-lyrics-mode-capsule'),
+                label: l10n.musicDesktopLyricsModeCapsule,
+                selected: mode == MusicDesktopLyricsMode.capsule,
+                compact: false,
+                onTap: () =>
+                    unawaited(_selectMode(MusicDesktopLyricsMode.capsule)),
+              ),
+            ],
+          ),
+        ),
+        if (feedback != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(
+              feedback,
+              key: const ValueKey('music-desktop-lyrics-mode-feedback'),
+              style: TextStyle(
+                fontSize: 12,
+                height: 1.35,
+                color: palette.accentFill,
+              ),
+            ),
+          ),
+        ValueListenableBuilder<bool>(
+          valueListenable: desktopLyrics.enabled,
+          builder: (context, enabled, _) => enabled
+              ? const SizedBox.shrink()
+              : Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(
+                    l10n.musicDesktopLyricsModeDisabledHint,
+                    key: const ValueKey(
+                      'music-desktop-lyrics-mode-disabled-hint',
+                    ),
+                    style: TextStyle(
+                      fontSize: 12,
+                      height: 1.35,
+                      color: palette.muted,
+                    ),
+                  ),
+                ),
+        ),
+      ],
+    );
+  }
+}
+
 /// 播放设置底部面板：播放模式、歌曲渐入渐出、音量渐入渐出与应用内音量。
 ///
 /// 传入 [appearance] 时额外显示「桌面歌词」区，可打开独立的桌面歌词样式面板；
 /// 为空时完全省略该区以兼容旧调用方。
+///
+/// 同时传入 [desktopLyrics] 时，在桌面歌词区最上方显示「显示方式」
+/// （桌面悬浮歌词 / 顶部胶囊歌词）；为空时隐藏该块以兼容旧调用方。
 class MusicPlaybackSettingsSheet extends StatelessWidget {
   const MusicPlaybackSettingsSheet({
     super.key,
     required this.player,
     this.appearance,
+    this.desktopLyrics,
   });
 
   final MusicPlayer player;
 
   /// 外观门面；为空时不显示桌面歌词样式入口。
   final MusicAppearanceStore? appearance;
+
+  /// 桌面歌词服务；为空时不显示「显示方式」切换块。
+  final MusicDesktopLyrics? desktopLyrics;
 
   Future<void> _openDesktopLyricsStyleSheet(BuildContext context) {
     final appearance = this.appearance;
@@ -65,41 +255,6 @@ class MusicPlaybackSettingsSheet extends StatelessWidget {
       backgroundColor: Colors.transparent,
       elevation: 0,
       builder: (_) => MusicDesktopLyricsStyleSheet(appearance: appearance),
-    );
-  }
-
-  Widget _choiceChip({
-    required HomePalette palette,
-    required Key key,
-    required String label,
-    required bool selected,
-    required VoidCallback onTap,
-    Widget? avatar,
-  }) {
-    return ChoiceChip(
-      key: key,
-      avatar: avatar,
-      label: Text(label),
-      selected: selected,
-      showCheckmark: false,
-      onSelected: (_) => onTap(),
-      labelStyle: TextStyle(
-        fontSize: 13,
-        fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-        color: selected ? palette.onAccent : palette.ink,
-      ),
-      selectedColor: palette.accentFill,
-      backgroundColor: palette.surface,
-      disabledColor: palette.surface,
-      surfaceTintColor: Colors.transparent,
-      shadowColor: Colors.transparent,
-      side: BorderSide(
-        color: selected ? palette.accentFill : palette.line,
-        width: 0.8,
-      ),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-      visualDensity: VisualDensity.compact,
-      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
     );
   }
 
@@ -316,21 +471,6 @@ class MusicPlaybackSettingsSheet extends StatelessWidget {
     unawaited(player.updatePlaybackSettings(next));
   }
 
-  Widget _sectionTitle(
-    String text,
-    HomePalette palette, {
-    bool singleLine = false,
-  }) => Text(
-    text,
-    maxLines: singleLine ? 1 : null,
-    overflow: singleLine ? TextOverflow.ellipsis : null,
-    style: TextStyle(
-      fontSize: 13,
-      fontWeight: FontWeight.w600,
-      color: palette.ink,
-    ),
-  );
-
   Widget _buildHeader(
     BuildContext context,
     HomePalette palette,
@@ -389,6 +529,7 @@ class MusicPlaybackSettingsSheet extends StatelessWidget {
     final palette = HomePalette.of(context);
     final l10n = AppLocalizations.of(context);
     final appearanceStore = appearance;
+    final desktopLyrics = this.desktopLyrics;
     return Align(
       alignment: Alignment.bottomCenter,
       heightFactor: 1.0,
@@ -643,6 +784,14 @@ class MusicPlaybackSettingsSheet extends StatelessWidget {
                                 ),
                                 if (appearanceStore != null) ...[
                                   const SizedBox(height: 16),
+                                  if (desktopLyrics != null) ...[
+                                    _DesktopLyricsModeSection(
+                                      palette: palette,
+                                      l10n: l10n,
+                                      desktopLyrics: desktopLyrics,
+                                    ),
+                                    const SizedBox(height: 16),
+                                  ],
                                   _sectionTitle(
                                     l10n.musicDesktopLyricsStyleTitle,
                                     palette,

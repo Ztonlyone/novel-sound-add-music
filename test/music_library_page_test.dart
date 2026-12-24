@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show Tristate;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -584,18 +585,30 @@ class _FakeImagePicker implements MusicImagePicker {
 /// Controllable picker double; records every contract call.
 /// No-op desktop lyrics double so page tests never touch real channels.
 class _FakeDesktopLyrics implements MusicDesktopLyrics {
-  _FakeDesktopLyrics({bool initialEnabled = false})
-    : enabled = ValueNotifier<bool>(initialEnabled);
+  _FakeDesktopLyrics({
+    bool initialEnabled = false,
+    MusicDesktopLyricsMode initialMode = MusicDesktopLyricsMode.panel,
+  }) : enabled = ValueNotifier<bool>(initialEnabled),
+       mode = ValueNotifier<MusicDesktopLyricsMode>(initialMode);
 
   @override
   final ValueNotifier<bool> enabled;
+
+  @override
+  final ValueNotifier<MusicDesktopLyricsMode> mode;
 
   int attachCalls = 0;
   int toggleCalls = 0;
   int enableAfterPermissionCalls = 0;
   int disableCalls = 0;
   int disposeCalls = 0;
+  final List<MusicDesktopLyricsMode> setDisplayModeCalls =
+      <MusicDesktopLyricsMode>[];
   MusicDesktopLyricsOutcome toggleOutcome = MusicDesktopLyricsOutcome.enabled;
+  MusicDesktopLyricsOutcome? setDisplayModeOutcome;
+  bool _disposed = false;
+
+  void setEnabled(bool value) => enabled.value = value;
 
   @override
   Future<void> attach() async {
@@ -609,6 +622,28 @@ class _FakeDesktopLyrics implements MusicDesktopLyrics {
     if (outcome == MusicDesktopLyricsOutcome.enabled) {
       enabled.value = true;
     } else if (outcome == MusicDesktopLyricsOutcome.disabled) {
+      enabled.value = false;
+    }
+    return outcome;
+  }
+
+  @override
+  Future<MusicDesktopLyricsOutcome> setDisplayMode(
+    MusicDesktopLyricsMode mode,
+  ) async {
+    setDisplayModeCalls.add(mode);
+    if (_disposed) return MusicDesktopLyricsOutcome.failed;
+    this.mode.value = mode;
+    final outcome =
+        setDisplayModeOutcome ??
+        (enabled.value
+            ? MusicDesktopLyricsOutcome.enabled
+            : MusicDesktopLyricsOutcome.disabled);
+    if (outcome == MusicDesktopLyricsOutcome.enabled) {
+      enabled.value = true;
+    } else if (outcome == MusicDesktopLyricsOutcome.failed ||
+        outcome == MusicDesktopLyricsOutcome.permissionDenied ||
+        outcome == MusicDesktopLyricsOutcome.disabled) {
       enabled.value = false;
     }
     return outcome;
@@ -630,7 +665,10 @@ class _FakeDesktopLyrics implements MusicDesktopLyrics {
   @override
   void dispose() {
     disposeCalls++;
+    if (_disposed) return;
+    _disposed = true;
     enabled.dispose();
+    mode.dispose();
   }
 }
 
@@ -4600,6 +4638,145 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('播放设置面板显示方式：曲库页传入 desktopLyrics，默认桌面悬浮并可切换顶部胶囊', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final handle = tester.ensureSemantics();
+    try {
+      final file = audioFile('desktop-mode.mp3');
+      final track = trackFromMap(
+        trackMap(
+          id: 'mode1',
+          title: '模式曲',
+          filePath: file.path,
+          addedAt: 1,
+          durationMs: 60000,
+        ),
+      );
+      store = _FakeStore(tracks: [track]);
+      final player = _FakePlayer([track]);
+      final desktopLyrics = _FakeDesktopLyrics();
+      addTearDown(desktopLyrics.dispose);
+      await mountPage(tester, player: player, desktopLyrics: desktopLyrics);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('music-playback-settings')));
+      await tester.pumpAndSettle();
+      final sheet = find.byKey(const ValueKey('music-playback-settings-sheet'));
+      expect(sheet, findsOneWidget);
+      final panelFinder = find.byKey(
+        const ValueKey('music-desktop-lyrics-mode-panel'),
+      );
+      final capsuleFinder = find.byKey(
+        const ValueKey('music-desktop-lyrics-mode-capsule'),
+      );
+      await tester.ensureVisible(panelFinder);
+      await tester.pumpAndSettle();
+      expect(find.text('显示方式'), findsOneWidget);
+      expect(
+        find.text('两种方式共用悬浮窗权限与下方样式；顶部胶囊固定在状态栏下方（仿灵动岛），跨应用显示，轻触展开或收起，展开后可关闭'),
+        findsOneWidget,
+      );
+      expect(find.text('桌面悬浮歌词'), findsOneWidget);
+      expect(find.text('顶部胶囊歌词'), findsOneWidget);
+      expect(tester.widget<ChoiceChip>(panelFinder).selected, isTrue);
+      expect(tester.widget<ChoiceChip>(capsuleFinder).selected, isFalse);
+      expect(
+        tester.getSemantics(panelFinder).flagsCollection.isSelected,
+        Tristate.isTrue,
+      );
+      expect(
+        tester.getSemantics(capsuleFinder).flagsCollection.isSelected,
+        Tristate.isFalse,
+      );
+      // 关闭态提示。
+      final disabledHintFinder = find.byKey(
+        const ValueKey('music-desktop-lyrics-mode-disabled-hint'),
+      );
+      final feedbackFinder = find.byKey(
+        const ValueKey('music-desktop-lyrics-mode-feedback'),
+      );
+      expect(find.text('桌面歌词当前已关闭；选择显示方式后，请在播放页点顶栏「桌面歌词」按钮开启'), findsOneWidget);
+      expect(disabledHintFinder, findsOneWidget);
+      // 保留原有桌面歌词样式标题、说明与入口。
+      expect(find.text('桌面歌词样式'), findsOneWidget);
+      expect(
+        find.text('桌面悬浮与顶部胶囊歌词共用样式：字号、颜色、行数和位置，不影响全屏歌词样式'),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('music-desktop-lyrics-settings-open')),
+        findsOneWidget,
+      );
+
+      await tester.tap(capsuleFinder);
+      await tester.pumpAndSettle();
+      expect(desktopLyrics.setDisplayModeCalls, [
+        MusicDesktopLyricsMode.capsule,
+      ]);
+      expect(desktopLyrics.mode.value, MusicDesktopLyricsMode.capsule);
+      expect(tester.widget<ChoiceChip>(capsuleFinder).selected, isTrue);
+      expect(tester.widget<ChoiceChip>(panelFinder).selected, isFalse);
+      expect(
+        tester.getSemantics(capsuleFinder).flagsCollection.isSelected,
+        Tristate.isTrue,
+      );
+      expect(feedbackFinder, findsNothing);
+      expect(disabledHintFinder, findsOneWidget);
+
+      // 开启态切回桌面悬浮，关闭态提示隐藏。
+      desktopLyrics.setEnabled(true);
+      await tester.pump();
+      expect(disabledHintFinder, findsNothing);
+      await tester.tap(panelFinder);
+      await tester.pumpAndSettle();
+      expect(desktopLyrics.setDisplayModeCalls, [
+        MusicDesktopLyricsMode.capsule,
+        MusicDesktopLyricsMode.panel,
+      ]);
+      expect(desktopLyrics.mode.value, MusicDesktopLyricsMode.panel);
+      expect(tester.widget<ChoiceChip>(panelFinder).selected, isTrue);
+      expect(tester.widget<ChoiceChip>(capsuleFinder).selected, isFalse);
+      expect(feedbackFinder, findsNothing);
+
+      // 注入失败：显示失败反馈并禁用，模式芯片选中新值。
+      desktopLyrics.setDisplayModeOutcome = MusicDesktopLyricsOutcome.failed;
+      await tester.tap(capsuleFinder);
+      await tester.pumpAndSettle();
+      expect(
+        desktopLyrics.setDisplayModeCalls.last,
+        MusicDesktopLyricsMode.capsule,
+      );
+      expect(desktopLyrics.mode.value, MusicDesktopLyricsMode.capsule);
+      expect(desktopLyrics.enabled.value, isFalse);
+      expect(tester.widget<ChoiceChip>(capsuleFinder).selected, isTrue);
+      expect(tester.widget<ChoiceChip>(panelFinder).selected, isFalse);
+      expect(find.text('桌面歌词开启失败'), findsOneWidget);
+      expect(feedbackFinder, findsOneWidget);
+      expect(disabledHintFinder, findsOneWidget);
+
+      // 成功切换（开启态）清空失败反馈并隐藏关闭态提示。
+      desktopLyrics.setDisplayModeOutcome = null;
+      desktopLyrics.setEnabled(true);
+      await tester.pump();
+      expect(disabledHintFinder, findsNothing);
+      await tester.tap(panelFinder);
+      await tester.pumpAndSettle();
+      expect(desktopLyrics.mode.value, MusicDesktopLyricsMode.panel);
+      expect(desktopLyrics.enabled.value, isTrue);
+      expect(feedbackFinder, findsNothing);
+      expect(disabledHintFinder, findsNothing);
+
+      await tester.tap(
+        find.byKey(const ValueKey('music-playback-settings-close')),
+      );
+      await tester.pumpAndSettle();
+      expect(sheet, findsNothing);
+      expect(tester.takeException(), isNull);
+    } finally {
+      handle.dispose();
+    }
+  });
+
   testWidgets('播放设置面板在 320dp 与 2.0 字号缩放下可滚动且不溢出', (tester) async {
     await tester.binding.setSurfaceSize(const Size(320, 360));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -4907,7 +5084,10 @@ void main() {
     expect(tester.widget<ChoiceChip>(customFinder).selected, isFalse);
 
     // 预设档位即时生效，重复点选当前档位不重复提交。
-    await tester.tap(find.byKey(const ValueKey('music-playback-rate-1.5')));
+    final rateOneHalf = find.byKey(const ValueKey('music-playback-rate-1.5'));
+    await tester.ensureVisible(rateOneHalf);
+    await tester.pumpAndSettle();
+    await tester.tap(rateOneHalf);
     await tester.pump();
     expect(player.playbackSettings.playbackRate, 1.5);
     expect(rateValue(), '1.5×');
@@ -4928,7 +5108,7 @@ void main() {
       isFalse,
     );
     final updatesAfterPreset = player.playbackSettingsUpdates.length;
-    await tester.tap(find.byKey(const ValueKey('music-playback-rate-1.5')));
+    await tester.tap(rateOneHalf);
     await tester.pump();
     expect(player.playbackSettingsUpdates.length, updatesAfterPreset);
 

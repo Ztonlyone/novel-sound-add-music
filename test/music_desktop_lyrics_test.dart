@@ -404,6 +404,7 @@ void main() {
         );
         expect(payload['positionMs'], 2600);
         expect(payload['playing'], isTrue);
+        expect(payload['mode'], 'panel');
         expect(payload['fallbackTitle'], '晴天');
         expect(payload['fallbackSubtitle'], '周杰伦 · 叶惠美');
         expect(payload['lines'], <Map<String, dynamic>>[
@@ -768,6 +769,63 @@ void main() {
         18.0,
       );
     });
+
+    test('payload carries mode defaulting to panel and capsule on request', () {
+      final track = _track(title: '模式');
+      final panel = buildDesktopLyricsPayload(
+        document: null,
+        track: track,
+        position: Duration.zero,
+        playing: false,
+        style: const MusicDesktopLyricsStyle(),
+      );
+      expect(panel['mode'], 'panel');
+      final capsule = buildDesktopLyricsPayload(
+        document: null,
+        track: track,
+        position: const Duration(milliseconds: 100),
+        playing: true,
+        style: const MusicDesktopLyricsStyle(),
+        mode: MusicDesktopLyricsMode.capsule,
+      );
+      expect(capsule['mode'], 'capsule');
+      expect(capsule['fallbackTitle'], '模式');
+      expect(capsule['lines'], isEmpty);
+    });
+
+    test(
+      'musicDesktopLyricsModeFromName maps capsule and falls back to panel',
+      () {
+        expect(
+          musicDesktopLyricsModeFromName('capsule'),
+          MusicDesktopLyricsMode.capsule,
+        );
+        expect(
+          musicDesktopLyricsModeFromName('panel'),
+          MusicDesktopLyricsMode.panel,
+        );
+        expect(
+          musicDesktopLyricsModeFromName(null),
+          MusicDesktopLyricsMode.panel,
+        );
+        expect(
+          musicDesktopLyricsModeFromName('CAPSULE'),
+          MusicDesktopLyricsMode.panel,
+        );
+        expect(
+          musicDesktopLyricsModeFromName(' capsule '),
+          MusicDesktopLyricsMode.panel,
+        );
+        expect(
+          musicDesktopLyricsModeFromName(42),
+          MusicDesktopLyricsMode.panel,
+        );
+        expect(
+          musicDesktopLyricsModeFromName(<String, dynamic>{}),
+          MusicDesktopLyricsMode.panel,
+        );
+      },
+    );
   });
 
   group('attach', () {
@@ -802,11 +860,12 @@ void main() {
         expect(h.channel.countOf('hasPermission'), 1);
         expect(h.channel.countOf('show'), 1);
         final payload = h.channel.payloadsFor('show').single;
+        expect(payload['mode'], 'panel');
         final line = (payload['lines'] as List<dynamic>).single;
         expect(line['text'], '第一句');
         expect(payload['fallbackTitle'], '恢复');
         expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
-          <String, dynamic>{'enabled': true},
+          <String, dynamic>{'enabled': true, 'mode': 'panel'},
         ]);
       },
     );
@@ -835,7 +894,7 @@ void main() {
         expect(h.channel.countOf('show'), 0);
         expect(h.channel.countOf('requestPermission'), 0);
         expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
-          <String, dynamic>{'enabled': false},
+          <String, dynamic>{'enabled': false, 'mode': 'panel'},
         ]);
       },
     );
@@ -850,7 +909,7 @@ void main() {
         expect(h.channel.countOf('hasPermission'), 0);
         expect(h.channel.countOf('show'), 0);
         expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
-          <String, dynamic>{'enabled': false},
+          <String, dynamic>{'enabled': false, 'mode': 'panel'},
         ]);
       },
     );
@@ -864,7 +923,7 @@ void main() {
       expect(h.controller.enabled.value, isFalse);
       expect(h.channel.countOf('show'), 0);
       expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
-        <String, dynamic>{'enabled': false},
+        <String, dynamic>{'enabled': false, 'mode': 'panel'},
       ]);
       expect(
         await h.controller.toggle(),
@@ -892,6 +951,7 @@ void main() {
       final h1 = _harness(desktopLyrics: <String, dynamic>{'enabled': 'yes'});
       await h1.controller.attach();
       expect(h1.controller.enabled.value, isFalse);
+      expect(h1.controller.mode.value, MusicDesktopLyricsMode.panel);
       expect(h1.channel.countOf('show'), 0);
       expect(h1.library.savedDesktopLyrics, isEmpty);
 
@@ -899,9 +959,98 @@ void main() {
       h2.library.readError = StateError('read failed');
       await h2.controller.attach();
       expect(h2.controller.enabled.value, isFalse);
+      expect(h2.controller.mode.value, MusicDesktopLyricsMode.panel);
       expect(h2.channel.countOf('hasPermission'), 0);
       expect(h2.library.savedDesktopLyrics, isEmpty);
     });
+
+    test(
+      'attach restores saved capsule mode without enabling when disabled',
+      () async {
+        final h = _harness(
+          desktopLyrics: <String, dynamic>{'enabled': false, 'mode': 'capsule'},
+        );
+        await h.controller.attach();
+        expect(h.controller.mode.value, MusicDesktopLyricsMode.capsule);
+        expect(h.controller.enabled.value, isFalse);
+        expect(h.channel.countOf('show'), 0);
+        expect(h.channel.countOf('hasPermission'), 0);
+        expect(h.library.savedDesktopLyrics, isEmpty);
+      },
+    );
+
+    test('attach treats legacy config without mode as panel', () async {
+      final h = _harness(desktopLyrics: <String, dynamic>{'enabled': false});
+      await h.controller.attach();
+      expect(h.controller.mode.value, MusicDesktopLyricsMode.panel);
+      expect(h.controller.enabled.value, isFalse);
+      expect(h.library.savedDesktopLyrics, isEmpty);
+    });
+
+    test('attach ignores unknown saved mode and falls back to panel', () async {
+      final h = _harness(
+        desktopLyrics: <String, dynamic>{'enabled': false, 'mode': 'nearby'},
+      );
+      await h.controller.attach();
+      expect(h.controller.mode.value, MusicDesktopLyricsMode.panel);
+      expect(h.library.savedDesktopLyrics, isEmpty);
+    });
+
+    test(
+      'attach restores enabled capsule mode and shows with mode capsule',
+      () async {
+        final h = _harness(
+          desktopLyrics: <String, dynamic>{'enabled': true, 'mode': 'capsule'},
+        );
+        h.player.setCurrent(_track(id: 't1', title: '胶囊恢复'));
+        h.lyricsStore.documents['t1'] = LrcDocument(
+          lines: <LrcLine>[_line(1000, '第一句')],
+        );
+        await h.controller.attach();
+        expect(h.controller.mode.value, MusicDesktopLyricsMode.capsule);
+        expect(h.controller.enabled.value, isTrue);
+        final payload = h.channel.payloadsFor('show').single;
+        expect(payload['mode'], 'capsule');
+        expect((payload['lines'] as List<dynamic>).single['text'], '第一句');
+        expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
+          <String, dynamic>{'enabled': true, 'mode': 'capsule'},
+        ]);
+      },
+    );
+
+    test(
+      'attach cleanup for missing permission or unsupported keeps capsule mode',
+      () async {
+        final noPermission = _harness(
+          desktopLyrics: <String, dynamic>{'enabled': true, 'mode': 'capsule'},
+        );
+        noPermission.channel.hasPermission = false;
+        await noPermission.controller.attach();
+        expect(
+          noPermission.controller.mode.value,
+          MusicDesktopLyricsMode.capsule,
+        );
+        expect(noPermission.controller.enabled.value, isFalse);
+        expect(noPermission.channel.countOf('show'), 0);
+        expect(noPermission.library.savedDesktopLyrics, <Map<String, dynamic>>[
+          <String, dynamic>{'enabled': false, 'mode': 'capsule'},
+        ]);
+
+        final unsupported = _harness(
+          desktopLyrics: <String, dynamic>{'enabled': true, 'mode': 'capsule'},
+        );
+        unsupported.channel.supportedResult = false;
+        await unsupported.controller.attach();
+        expect(
+          unsupported.controller.mode.value,
+          MusicDesktopLyricsMode.capsule,
+        );
+        expect(unsupported.controller.enabled.value, isFalse);
+        expect(unsupported.library.savedDesktopLyrics, <Map<String, dynamic>>[
+          <String, dynamic>{'enabled': false, 'mode': 'capsule'},
+        ]);
+      },
+    );
   });
 
   group('toggle and permission flow', () {
@@ -996,7 +1145,7 @@ void main() {
         expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.enabled);
         expect(h.controller.enabled.value, isTrue);
         expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
-          <String, dynamic>{'enabled': true},
+          <String, dynamic>{'enabled': true, 'mode': 'panel'},
         ]);
         final payload = h.channel.payloadsFor('show').single;
         expect(payload['positionMs'], 2000);
@@ -1035,8 +1184,8 @@ void main() {
         expect(h.channel.countOf('hide'), 1);
         expect(h.channel.countOf('show'), 0);
         expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
-          <String, dynamic>{'enabled': true},
-          <String, dynamic>{'enabled': false},
+          <String, dynamic>{'enabled': true, 'mode': 'panel'},
+          <String, dynamic>{'enabled': false, 'mode': 'panel'},
         ]);
         expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.enabled);
         expect(h.controller.enabled.value, isTrue);
@@ -1056,8 +1205,8 @@ void main() {
         expect(h.controller.enabled.value, isFalse);
         expect(h.channel.countOf('hide'), 1);
         expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
-          <String, dynamic>{'enabled': true},
-          <String, dynamic>{'enabled': false},
+          <String, dynamic>{'enabled': true, 'mode': 'panel'},
+          <String, dynamic>{'enabled': false, 'mode': 'panel'},
         ]);
       },
     );
@@ -1072,7 +1221,7 @@ void main() {
         expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.failed);
         expect(h.controller.enabled.value, isFalse);
         expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
-          <String, dynamic>{'enabled': false},
+          <String, dynamic>{'enabled': false, 'mode': 'panel'},
         ]);
         expect(h.channel.countOf('hide'), 0);
       },
@@ -1091,14 +1240,14 @@ void main() {
         expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.failed);
         expect(h.controller.enabled.value, isFalse);
         expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
-          <String, dynamic>{'enabled': false},
+          <String, dynamic>{'enabled': false, 'mode': 'panel'},
         ]);
         h.channel.showError = MissingPluginException('gone');
         expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.failed);
         expect(h.controller.enabled.value, isFalse);
         expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
-          <String, dynamic>{'enabled': false},
-          <String, dynamic>{'enabled': false},
+          <String, dynamic>{'enabled': false, 'mode': 'panel'},
+          <String, dynamic>{'enabled': false, 'mode': 'panel'},
         ]);
       },
     );
@@ -1167,7 +1316,7 @@ void main() {
         );
         expect(h.controller.enabled.value, isTrue);
         expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
-          <String, dynamic>{'enabled': true},
+          <String, dynamic>{'enabled': true, 'mode': 'panel'},
         ]);
         final payload = h.channel.payloadsFor('show').single;
         expect((payload['lines'] as List<dynamic>).single['text'], '开始');
@@ -1183,7 +1332,7 @@ void main() {
         expect(h.controller.enabled.value, isTrue);
         expect(h.channel.countOf('show'), 0);
         expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
-          <String, dynamic>{'enabled': true},
+          <String, dynamic>{'enabled': true, 'mode': 'panel'},
         ]);
 
         final track = _track(title: '稍后');
@@ -1253,9 +1402,588 @@ void main() {
         expect(h.channel.countOf('hide'), 1);
         expect(h.channel.methods.last, 'hide');
         expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
-          <String, dynamic>{'enabled': true},
-          <String, dynamic>{'enabled': false},
+          <String, dynamic>{'enabled': true, 'mode': 'panel'},
+          <String, dynamic>{'enabled': false, 'mode': 'panel'},
         ]);
+      },
+    );
+
+    test(
+      'toggle uses the current capsule mode for show, disable and persistence',
+      () async {
+        final h = _harness();
+        await h.controller.attach();
+        h.player.setCurrent(_track(title: '胶囊开关'));
+        h.lyricsStore.documents['t1'] = LrcDocument(
+          lines: <LrcLine>[_line(100, '行')],
+        );
+        expect(
+          await h.controller.setDisplayMode(MusicDesktopLyricsMode.capsule),
+          MusicDesktopLyricsOutcome.disabled,
+        );
+        expect(h.channel.countOf('show'), 0);
+        expect(h.channel.countOf('requestPermission'), 0);
+        expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
+          <String, dynamic>{'enabled': false, 'mode': 'capsule'},
+        ]);
+        expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.enabled);
+        expect(h.controller.mode.value, MusicDesktopLyricsMode.capsule);
+        expect(h.controller.enabled.value, isTrue);
+        expect(h.channel.payloadsFor('show').single['mode'], 'capsule');
+        expect(h.library.savedDesktopLyrics.last, <String, dynamic>{
+          'enabled': true,
+          'mode': 'capsule',
+        });
+        h.channel.calls.clear();
+        expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.disabled);
+        expect(h.controller.enabled.value, isFalse);
+        expect(h.channel.countOf('hide'), 1);
+        expect(h.library.savedDesktopLyrics.last, <String, dynamic>{
+          'enabled': false,
+          'mode': 'capsule',
+        });
+      },
+    );
+
+    test(
+      'enableAfterPermission continues with capsule mode chosen before permission',
+      () async {
+        final h = _harness();
+        h.channel.hasPermission = false;
+        await h.controller.attach();
+        h.player.setCurrent(_track(title: '权限胶囊'));
+        h.lyricsStore.documents['t1'] = LrcDocument(
+          lines: <LrcLine>[_line(500, '开始')],
+        );
+        expect(
+          await h.controller.setDisplayMode(MusicDesktopLyricsMode.capsule),
+          MusicDesktopLyricsOutcome.disabled,
+        );
+        expect(
+          await h.controller.toggle(),
+          MusicDesktopLyricsOutcome.permissionRequired,
+        );
+        expect(h.channel.countOf('requestPermission'), 1);
+        expect(h.channel.countOf('show'), 0);
+        expect(h.controller.enabled.value, isFalse);
+        expect(h.controller.mode.value, MusicDesktopLyricsMode.capsule);
+        h.channel.hasPermission = true;
+        expect(
+          await h.controller.enableAfterPermission(),
+          MusicDesktopLyricsOutcome.enabled,
+        );
+        expect(h.controller.enabled.value, isTrue);
+        expect(h.controller.mode.value, MusicDesktopLyricsMode.capsule);
+        final payload = h.channel.payloadsFor('show').single;
+        expect(payload['mode'], 'capsule');
+        expect((payload['lines'] as List<dynamic>).single['text'], '开始');
+        expect(h.library.savedDesktopLyrics.last, <String, dynamic>{
+          'enabled': true,
+          'mode': 'capsule',
+        });
+      },
+    );
+  });
+
+  group('display mode', () {
+    test(
+      'setDisplayMode while disabled only persists without permission or show',
+      () async {
+        final h = _harness();
+        await h.controller.attach();
+        h.channel.calls.clear();
+        expect(
+          await h.controller.setDisplayMode(MusicDesktopLyricsMode.capsule),
+          MusicDesktopLyricsOutcome.disabled,
+        );
+        expect(h.controller.mode.value, MusicDesktopLyricsMode.capsule);
+        expect(h.controller.enabled.value, isFalse);
+        expect(h.channel.calls, isEmpty);
+        expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
+          <String, dynamic>{'enabled': false, 'mode': 'capsule'},
+        ]);
+        expect(
+          await h.controller.setDisplayMode(MusicDesktopLyricsMode.panel),
+          MusicDesktopLyricsOutcome.disabled,
+        );
+        expect(h.controller.mode.value, MusicDesktopLyricsMode.panel);
+        expect(h.channel.calls, isEmpty);
+        expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
+          <String, dynamic>{'enabled': false, 'mode': 'capsule'},
+          <String, dynamic>{'enabled': false, 'mode': 'panel'},
+        ]);
+      },
+    );
+
+    test(
+      'setDisplayMode panel to capsule while enabled hides then shows capsule',
+      () async {
+        final h = _harness();
+        await h.controller.attach();
+        h.player.setCurrent(_track(title: '切换'));
+        h.lyricsStore.documents['t1'] = LrcDocument(
+          lines: <LrcLine>[_line(100, '第一句'), _line(2000, '第二句')],
+        );
+        expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.enabled);
+        expect(h.channel.payloadsFor('show').single['mode'], 'panel');
+        h.channel.calls.clear();
+        final noticed = <MusicDesktopLyricsMode>[];
+        h.controller.mode.addListener(() {
+          noticed.add(h.controller.mode.value);
+        });
+        expect(
+          await h.controller.setDisplayMode(MusicDesktopLyricsMode.capsule),
+          MusicDesktopLyricsOutcome.enabled,
+        );
+        expect(h.controller.mode.value, MusicDesktopLyricsMode.capsule);
+        expect(noticed, <MusicDesktopLyricsMode>[
+          MusicDesktopLyricsMode.capsule,
+        ]);
+        expect(h.controller.enabled.value, isTrue);
+        expect(h.channel.methods, <String>['hide', 'show']);
+        final payload = h.channel.payloadsFor('show').single;
+        expect(payload['mode'], 'capsule');
+        expect(payload['fallbackTitle'], '切换');
+        expect((payload['lines'] as List<dynamic>).length, 2);
+        expect(h.lyricsStore.loadedTrackIds, <String>['t1', 't1']);
+        expect(h.library.savedDesktopLyrics.last, <String, dynamic>{
+          'enabled': true,
+          'mode': 'capsule',
+        });
+      },
+    );
+
+    test(
+      'setDisplayMode capsule to panel while enabled hides then shows panel',
+      () async {
+        final h = _harness(
+          desktopLyrics: <String, dynamic>{'enabled': true, 'mode': 'capsule'},
+        );
+        h.player.setCurrent(_track(title: '反向'));
+        h.lyricsStore.documents['t1'] = LrcDocument(
+          lines: <LrcLine>[_line(100, '第一句'), _line(2000, '第二句')],
+        );
+        await h.controller.attach();
+        expect(h.controller.mode.value, MusicDesktopLyricsMode.capsule);
+        expect(h.channel.payloadsFor('show').single['mode'], 'capsule');
+        h.channel.calls.clear();
+        expect(
+          await h.controller.setDisplayMode(MusicDesktopLyricsMode.panel),
+          MusicDesktopLyricsOutcome.enabled,
+        );
+        expect(h.controller.mode.value, MusicDesktopLyricsMode.panel);
+        expect(h.controller.enabled.value, isTrue);
+        expect(h.channel.methods, <String>['hide', 'show']);
+        expect(h.channel.payloadsFor('show').single['mode'], 'panel');
+        expect(h.library.savedDesktopLyrics.last, <String, dynamic>{
+          'enabled': true,
+          'mode': 'panel',
+        });
+      },
+    );
+
+    test('setDisplayMode with the same mode is a persisted no-op', () async {
+      final h = _harness();
+      await h.controller.attach();
+      h.player.setCurrent(_track());
+      h.lyricsStore.documents['t1'] = LrcDocument(
+        lines: <LrcLine>[_line(100, '行')],
+      );
+      expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.enabled);
+      h.channel.calls.clear();
+      expect(
+        await h.controller.setDisplayMode(MusicDesktopLyricsMode.panel),
+        MusicDesktopLyricsOutcome.enabled,
+      );
+      expect(h.channel.calls, isEmpty);
+      expect(h.controller.mode.value, MusicDesktopLyricsMode.panel);
+      expect(h.controller.enabled.value, isTrue);
+      expect(h.library.savedDesktopLyrics.last, <String, dynamic>{
+        'enabled': true,
+        'mode': 'panel',
+      });
+
+      final disabled = _harness(
+        desktopLyrics: <String, dynamic>{'enabled': false, 'mode': 'capsule'},
+      );
+      await disabled.controller.attach();
+      disabled.channel.calls.clear();
+      expect(
+        await disabled.controller.setDisplayMode(
+          MusicDesktopLyricsMode.capsule,
+        ),
+        MusicDesktopLyricsOutcome.disabled,
+      );
+      expect(disabled.channel.calls, isEmpty);
+      expect(disabled.controller.mode.value, MusicDesktopLyricsMode.capsule);
+      expect(disabled.controller.enabled.value, isFalse);
+      expect(disabled.library.savedDesktopLyrics.last, <String, dynamic>{
+        'enabled': false,
+        'mode': 'capsule',
+      });
+    });
+
+    test(
+      'mode switch show failure disables and keeps the newly selected mode',
+      () async {
+        final h = _harness();
+        await h.controller.attach();
+        h.player.setCurrent(_track());
+        h.lyricsStore.documents['t1'] = LrcDocument(
+          lines: <LrcLine>[_line(100, '行')],
+        );
+        expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.enabled);
+        h.channel.calls.clear();
+        h.channel.showResult = false;
+        expect(
+          await h.controller.setDisplayMode(MusicDesktopLyricsMode.capsule),
+          MusicDesktopLyricsOutcome.failed,
+        );
+        expect(h.controller.mode.value, MusicDesktopLyricsMode.capsule);
+        expect(h.controller.enabled.value, isFalse);
+        expect(h.channel.methods, <String>['hide', 'show']);
+        expect(h.library.savedDesktopLyrics.last, <String, dynamic>{
+          'enabled': false,
+          'mode': 'capsule',
+        });
+
+        h.channel.calls.clear();
+        h.channel.showResult = true;
+        expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.enabled);
+        expect(h.channel.payloadsFor('show').single['mode'], 'capsule');
+        h.channel.calls.clear();
+        h.channel.showError = PlatformException(code: 'OVERLAY_FAILED');
+        expect(
+          await h.controller.setDisplayMode(MusicDesktopLyricsMode.panel),
+          MusicDesktopLyricsOutcome.failed,
+        );
+        expect(h.controller.mode.value, MusicDesktopLyricsMode.panel);
+        expect(h.controller.enabled.value, isFalse);
+        expect(h.channel.methods, <String>['hide', 'show']);
+        expect(h.library.savedDesktopLyrics.last, <String, dynamic>{
+          'enabled': false,
+          'mode': 'panel',
+        });
+      },
+    );
+
+    test('native closed keeps the selected capsule mode', () async {
+      final h = _harness(
+        desktopLyrics: <String, dynamic>{'enabled': true, 'mode': 'capsule'},
+      );
+      h.player.setCurrent(_track(title: '关闭保留'));
+      h.lyricsStore.documents['t1'] = LrcDocument(
+        lines: <LrcLine>[_line(100, '行')],
+      );
+      await h.controller.attach();
+      h.channel.calls.clear();
+      h.events.add(<String, dynamic>{'type': 'closed'});
+      await _flush();
+      expect(h.controller.enabled.value, isFalse);
+      expect(h.controller.mode.value, MusicDesktopLyricsMode.capsule);
+      expect(h.channel.countOf('hide'), 1);
+      expect(h.library.savedDesktopLyrics.last, <String, dynamic>{
+        'enabled': false,
+        'mode': 'capsule',
+      });
+      expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.enabled);
+      expect(h.channel.payloadsFor('show').single['mode'], 'capsule');
+    });
+
+    test(
+      'desktop style changes in capsule mode re-show with mode capsule',
+      () async {
+        final h = _harness(
+          desktopLyrics: <String, dynamic>{'enabled': true, 'mode': 'capsule'},
+        );
+        h.player.setCurrent(_track(title: '胶囊样式'));
+        h.lyricsStore.documents['t1'] = LrcDocument(
+          lines: <LrcLine>[_line(100, '行')],
+        );
+        await h.controller.attach();
+        h.channel.calls.clear();
+        h.appearance.desktopLyricsStyle.value = const MusicDesktopLyricsStyle(
+          fontSize: 28,
+          baseColor: MusicLyricColor.pink,
+          highlightColor: MusicLyricColor.cyan,
+          gradientEndColor: MusicLyricColor.yellow,
+          karaokeGradient: false,
+          lineCount: 3,
+          position: MusicDesktopLyricsPosition.bottom,
+        );
+        await _flush();
+        expect(h.channel.countOf('show'), 1);
+        final payload = h.channel.payloadsFor('show').single;
+        expect(payload['mode'], 'capsule');
+        expect(payload['style'], <String, dynamic>{
+          'baseColor': 0xFFFF8FB1,
+          'highlightColor': 0xFF62E0E6,
+          'highlightEndColor': 0xFFFFE36E,
+          'fontSize': 28.0,
+          'karaokeGradient': false,
+          'lineCount': 3,
+          'position': 'bottom',
+        });
+        expect(h.library.savedDesktopLyrics.last, <String, dynamic>{
+          'enabled': true,
+          'mode': 'capsule',
+        });
+      },
+    );
+
+    test(
+      'dispose releases the mode notifier and blocks setDisplayMode',
+      () async {
+        final h = _harness(
+          desktopLyrics: <String, dynamic>{'enabled': false, 'mode': 'capsule'},
+        );
+        await h.controller.attach();
+        final mode = h.controller.mode;
+        expect(mode.value, MusicDesktopLyricsMode.capsule);
+        h.controller.dispose();
+        expect(mode.value, MusicDesktopLyricsMode.capsule);
+        expect(() => mode.addListener(() {}), throwsStateError);
+        expect(
+          await h.controller.setDisplayMode(MusicDesktopLyricsMode.panel),
+          MusicDesktopLyricsOutcome.failed,
+        );
+        h.controller.dispose();
+      },
+    );
+
+    test(
+      'setDisplayMode without prior attach restores saved enabled and switches',
+      () async {
+        final h = _harness(
+          desktopLyrics: <String, dynamic>{'enabled': true, 'mode': 'panel'},
+        );
+        h.player.setCurrent(_track(title: '自动恢复'));
+        h.lyricsStore.documents['t1'] = LrcDocument(
+          lines: <LrcLine>[_line(100, '行')],
+        );
+        expect(
+          await h.controller.setDisplayMode(MusicDesktopLyricsMode.capsule),
+          MusicDesktopLyricsOutcome.enabled,
+        );
+        expect(h.channel.countOf('isSupported'), 1);
+        expect(h.channel.countOf('hasPermission'), 1);
+        expect(h.controller.enabled.value, isTrue);
+        expect(h.controller.mode.value, MusicDesktopLyricsMode.capsule);
+        final payloads = h.channel.payloadsFor('show');
+        expect(payloads.map((payload) => payload['mode']).toList(), <String>[
+          'panel',
+          'capsule',
+        ]);
+        expect(
+          h.channel.methods,
+          containsAllInOrder(<String>[
+            'isSupported',
+            'hasPermission',
+            'show',
+            'hide',
+            'show',
+          ]),
+        );
+        expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
+          <String, dynamic>{'enabled': true, 'mode': 'panel'},
+          <String, dynamic>{'enabled': true, 'mode': 'capsule'},
+        ]);
+      },
+    );
+
+    test(
+      'setDisplayMode without prior attach keeps stored disabled state',
+      () async {
+        final h = _harness(
+          desktopLyrics: <String, dynamic>{'enabled': false, 'mode': 'panel'},
+        );
+        expect(
+          await h.controller.setDisplayMode(MusicDesktopLyricsMode.capsule),
+          MusicDesktopLyricsOutcome.disabled,
+        );
+        expect(h.channel.countOf('isSupported'), 1);
+        expect(h.channel.countOf('hasPermission'), 0);
+        expect(h.channel.countOf('show'), 0);
+        expect(h.controller.enabled.value, isFalse);
+        expect(h.controller.mode.value, MusicDesktopLyricsMode.capsule);
+        expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
+          <String, dynamic>{'enabled': false, 'mode': 'capsule'},
+        ]);
+      },
+    );
+
+    test(
+      'setDisplayMode while enabled without a track keeps enabled and shows new mode later',
+      () async {
+        final h = _harness();
+        await h.controller.attach();
+        expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.enabled);
+        expect(h.controller.enabled.value, isTrue);
+        expect(h.channel.countOf('show'), 0);
+        h.channel.calls.clear();
+        expect(
+          await h.controller.setDisplayMode(MusicDesktopLyricsMode.capsule),
+          MusicDesktopLyricsOutcome.enabled,
+        );
+        expect(h.controller.mode.value, MusicDesktopLyricsMode.capsule);
+        expect(h.controller.enabled.value, isTrue);
+        expect(h.channel.countOf('show'), 0);
+        expect(h.library.savedDesktopLyrics.last, <String, dynamic>{
+          'enabled': true,
+          'mode': 'capsule',
+        });
+        h.lyricsStore.documents['t1'] = LrcDocument(
+          lines: <LrcLine>[_line(100, '行')],
+        );
+        h.player.setCurrent(_track(title: '稍后胶囊'));
+        await _flush();
+        expect(h.channel.countOf('show'), 1);
+        final payload = h.channel.payloadsFor('show').single;
+        expect(payload['mode'], 'capsule');
+        expect(payload['fallbackTitle'], '稍后胶囊');
+        expect(h.controller.enabled.value, isTrue);
+      },
+    );
+
+    test(
+      'mode switch with unchanged style still shows; normalized-equal style change is skipped',
+      () async {
+        final h = _harness();
+        await h.controller.attach();
+        h.player.setCurrent(_track(title: '样式不变'));
+        h.lyricsStore.documents['t1'] = LrcDocument(
+          lines: <LrcLine>[_line(100, '行')],
+        );
+        expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.enabled);
+        h.channel.calls.clear();
+        // 模式切换即使样式未变也必须 hide→show 新模式（不被 _shownStyle 比较跳过）。
+        expect(
+          await h.controller.setDisplayMode(MusicDesktopLyricsMode.capsule),
+          MusicDesktopLyricsOutcome.enabled,
+        );
+        expect(h.channel.methods, <String>['hide', 'show']);
+        expect(h.channel.payloadsFor('show').single['mode'], 'capsule');
+        h.channel.calls.clear();
+        // 切换成功后 _shownStyle 已是胶囊载荷样式：规范化后相同的样式变化仍跳过。
+        h.appearance.desktopLyricsStyle.value = const MusicDesktopLyricsStyle(
+          fontSize: 20.4,
+        );
+        await _flush();
+        expect(h.channel.countOf('show'), 0);
+        // 样式实际变化才重发 show，并继续携带 mode=capsule。
+        h.appearance.desktopLyricsStyle.value = const MusicDesktopLyricsStyle(
+          fontSize: 20.4,
+          baseColor: MusicLyricColor.pink,
+        );
+        await _flush();
+        expect(h.channel.countOf('show'), 1);
+        expect(h.channel.payloadsFor('show').single['mode'], 'capsule');
+      },
+    );
+  });
+
+  group('display mode serialization', () {
+    test(
+      'setDisplayMode queued behind an in-flight show switches after activation',
+      () async {
+        final h = _harness();
+        await h.controller.attach();
+        h.player.setCurrent(_track(title: '排队'));
+        h.lyricsStore.documents['t1'] = LrcDocument(
+          lines: <LrcLine>[_line(100, '行')],
+        );
+        final gate = Completer<void>();
+        h.channel.showGate = gate;
+        final enabling = h.controller.toggle();
+        await _flush();
+        expect(h.channel.countOf('show'), 1);
+        final switching = h.controller.setDisplayMode(
+          MusicDesktopLyricsMode.capsule,
+        );
+        await _flush();
+        expect(h.channel.countOf('hide'), 0);
+        gate.complete();
+        expect(await enabling, MusicDesktopLyricsOutcome.enabled);
+        expect(await switching, MusicDesktopLyricsOutcome.enabled);
+        await _flush();
+        final payloads = h.channel.payloadsFor('show');
+        expect(payloads.map((payload) => payload['mode']).toList(), <String>[
+          'panel',
+          'capsule',
+        ]);
+        expect(h.channel.countOf('hide'), 1);
+        expect(h.controller.enabled.value, isTrue);
+        expect(h.controller.mode.value, MusicDesktopLyricsMode.capsule);
+        expect(h.library.savedDesktopLyrics.last, <String, dynamic>{
+          'enabled': true,
+          'mode': 'capsule',
+        });
+      },
+    );
+
+    test('rapid consecutive setDisplayMode calls serialize in order', () async {
+      final h = _harness();
+      await h.controller.attach();
+      h.player.setCurrent(_track(title: '连续切换'));
+      h.lyricsStore.documents['t1'] = LrcDocument(
+        lines: <LrcLine>[_line(100, '行')],
+      );
+      expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.enabled);
+      h.channel.calls.clear();
+      final first = h.controller.setDisplayMode(MusicDesktopLyricsMode.capsule);
+      final second = h.controller.setDisplayMode(MusicDesktopLyricsMode.panel);
+      expect(await first, MusicDesktopLyricsOutcome.enabled);
+      expect(await second, MusicDesktopLyricsOutcome.enabled);
+      await _flush();
+      expect(h.channel.methods, <String>['hide', 'show', 'hide', 'show']);
+      expect(
+        h.channel
+            .payloadsFor('show')
+            .map((payload) => payload['mode'])
+            .toList(),
+        <String>['capsule', 'panel'],
+      );
+      expect(h.controller.mode.value, MusicDesktopLyricsMode.panel);
+      expect(h.controller.enabled.value, isTrue);
+      expect(h.library.savedDesktopLyrics.last, <String, dynamic>{
+        'enabled': true,
+        'mode': 'panel',
+      });
+    });
+
+    test(
+      'dispose during a mode switch completes safely without corrupting persistence',
+      () async {
+        final h = _harness();
+        await h.controller.attach();
+        h.player.setCurrent(_track(title: '切换中释放'));
+        h.lyricsStore.documents['t1'] = LrcDocument(
+          lines: <LrcLine>[_line(100, '行')],
+        );
+        expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.enabled);
+        final savedBeforeSwitch = List<Map<String, dynamic>>.of(
+          h.library.savedDesktopLyrics,
+        );
+        h.channel.calls.clear();
+        final gate = Completer<void>();
+        h.channel.showGate = gate;
+        final switching = h.controller.setDisplayMode(
+          MusicDesktopLyricsMode.capsule,
+        );
+        await _flush();
+        expect(h.channel.countOf('show'), 1);
+        h.controller.dispose();
+        await _flush();
+        gate.complete();
+        expect(await switching, MusicDesktopLyricsOutcome.failed);
+        await _flush();
+        expect(h.channel.methods.last, 'hide');
+        expect(h.controller.mode.value, MusicDesktopLyricsMode.capsule);
+        expect(h.library.savedDesktopLyrics, savedBeforeSwitch);
+        expect(
+          await h.controller.setDisplayMode(MusicDesktopLyricsMode.panel),
+          MusicDesktopLyricsOutcome.failed,
+        );
       },
     );
   });
@@ -1559,6 +2287,7 @@ void main() {
         expect(h.controller.enabled.value, isTrue);
         expect(h.library.savedDesktopLyrics.last, <String, dynamic>{
           'enabled': true,
+          'mode': 'panel',
         });
 
         h.channel.calls.clear();
@@ -1663,8 +2392,8 @@ void main() {
         expect(h.channel.countOf('hide'), 1);
         expect(h.channel.methods.last, 'hide');
         expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
-          <String, dynamic>{'enabled': true},
-          <String, dynamic>{'enabled': false},
+          <String, dynamic>{'enabled': true, 'mode': 'panel'},
+          <String, dynamic>{'enabled': false, 'mode': 'panel'},
         ]);
         expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.enabled);
         expect(h.controller.enabled.value, isTrue);
@@ -1687,7 +2416,7 @@ void main() {
       expect(h.controller.enabled.value, isTrue);
       expect(h.channel.countOf('hide'), 0);
       expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
-        <String, dynamic>{'enabled': true},
+        <String, dynamic>{'enabled': true, 'mode': 'panel'},
       ]);
     });
   });
@@ -1810,7 +2539,7 @@ void main() {
         expect(h.channel.countOf('hide'), greaterThanOrEqualTo(1));
         expect(h.channel.methods.last, 'hide');
         expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
-          <String, dynamic>{'enabled': true},
+          <String, dynamic>{'enabled': true, 'mode': 'panel'},
         ]);
       },
     );
@@ -1898,8 +2627,8 @@ void main() {
       expect(h.channel.countOf('show'), 1);
       expect(h.channel.countOf('hide'), 1);
       expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
-        <String, dynamic>{'enabled': true},
-        <String, dynamic>{'enabled': false},
+        <String, dynamic>{'enabled': true, 'mode': 'panel'},
+        <String, dynamic>{'enabled': false, 'mode': 'panel'},
       ]);
     });
 
@@ -1924,7 +2653,7 @@ void main() {
         expect(h.channel.methods, <String>['hasPermission', 'show']);
         expect(h.channel.countOf('hide'), 0);
         expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
-          <String, dynamic>{'enabled': true},
+          <String, dynamic>{'enabled': true, 'mode': 'panel'},
         ]);
       },
     );
@@ -1979,8 +2708,8 @@ void main() {
         expect(h.channel.countOf('hide'), 1);
         expect(h.channel.methods.last, 'hide');
         expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
-          <String, dynamic>{'enabled': true},
-          <String, dynamic>{'enabled': false},
+          <String, dynamic>{'enabled': true, 'mode': 'panel'},
+          <String, dynamic>{'enabled': false, 'mode': 'panel'},
         ]);
       },
     );

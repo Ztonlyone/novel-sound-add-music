@@ -506,25 +506,37 @@ class _FakeImagePicker implements MusicImagePicker {
 }
 
 class _FakeDesktopLyrics implements MusicDesktopLyrics {
-  _FakeDesktopLyrics({bool enabled = false})
-    : enabled = ValueNotifier<bool>(enabled);
+  _FakeDesktopLyrics({
+    bool enabled = false,
+    MusicDesktopLyricsMode initialMode = MusicDesktopLyricsMode.panel,
+  }) : enabled = ValueNotifier<bool>(enabled),
+       mode = ValueNotifier<MusicDesktopLyricsMode>(initialMode);
 
   @override
   final ValueNotifier<bool> enabled;
+
+  @override
+  final ValueNotifier<MusicDesktopLyricsMode> mode;
 
   int attachCalls = 0;
   int toggleCalls = 0;
   int enableAfterPermissionCalls = 0;
   int disableCalls = 0;
   int disposeCalls = 0;
+  final List<MusicDesktopLyricsMode> setDisplayModeCalls =
+      <MusicDesktopLyricsMode>[];
 
   MusicDesktopLyricsOutcome toggleOutcome = MusicDesktopLyricsOutcome.enabled;
   MusicDesktopLyricsOutcome enableOutcome = MusicDesktopLyricsOutcome.enabled;
+  MusicDesktopLyricsOutcome? setDisplayModeOutcome;
   Object? toggleError;
   Object? enableError;
   bool toggleUpdatesEnabled = true;
+  bool _disposed = false;
 
   void setEnabled(bool value) => enabled.value = value;
+
+  void setMode(MusicDesktopLyricsMode value) => mode.value = value;
 
   @override
   Future<void> attach() async {
@@ -543,6 +555,28 @@ class _FakeDesktopLyrics implements MusicDesktopLyrics {
       } else if (outcome == MusicDesktopLyricsOutcome.disabled) {
         enabled.value = false;
       }
+    }
+    return outcome;
+  }
+
+  @override
+  Future<MusicDesktopLyricsOutcome> setDisplayMode(
+    MusicDesktopLyricsMode mode,
+  ) async {
+    setDisplayModeCalls.add(mode);
+    if (_disposed) return MusicDesktopLyricsOutcome.failed;
+    this.mode.value = mode;
+    final outcome =
+        setDisplayModeOutcome ??
+        (enabled.value
+            ? MusicDesktopLyricsOutcome.enabled
+            : MusicDesktopLyricsOutcome.disabled);
+    if (outcome == MusicDesktopLyricsOutcome.enabled) {
+      enabled.value = true;
+    } else if (outcome == MusicDesktopLyricsOutcome.failed ||
+        outcome == MusicDesktopLyricsOutcome.permissionDenied ||
+        outcome == MusicDesktopLyricsOutcome.disabled) {
+      enabled.value = false;
     }
     return outcome;
   }
@@ -568,7 +602,10 @@ class _FakeDesktopLyrics implements MusicDesktopLyrics {
   @override
   void dispose() {
     disposeCalls++;
+    if (_disposed) return;
+    _disposed = true;
     enabled.dispose();
+    mode.dispose();
   }
 }
 
@@ -6280,8 +6317,21 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('桌面歌词样式'), findsOneWidget);
-      expect(find.text('桌面悬浮歌词独立设置：字号、颜色、行数和位置，不影响全屏歌词样式'), findsOneWidget);
+      expect(
+        find.text('桌面悬浮与顶部胶囊歌词共用样式：字号、颜色、行数和位置，不影响全屏歌词样式'),
+        findsOneWidget,
+      );
       expect(find.text('桌面歌词样式…'), findsOneWidget);
+      // 未注入 desktopLyrics 时不显示「显示方式」块（兼容旧调用）。
+      expect(find.text('显示方式'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('music-desktop-lyrics-mode-panel')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('music-desktop-lyrics-mode-capsule')),
+        findsNothing,
+      );
 
       final open = find.byKey(
         const ValueKey('music-desktop-lyrics-settings-open'),
@@ -6400,6 +6450,501 @@ void main() {
     }
   });
 
+  testWidgets('播放设置面板显示方式：默认桌面悬浮，关闭态与开启态均可切换并调用 setDisplayMode', (
+    tester,
+  ) async {
+    final handle = tester.ensureSemantics();
+    try {
+      final track = _track('t1', title: '模式曲');
+      final player = _FakePlayer(current: track);
+      final store = _FakeLibraryStore(tracks: [track]);
+      final lyricsStore = _FakeLyricsStore();
+      final appearance = MusicAppearanceStore(library: store);
+      final desktopLyrics = _FakeDesktopLyrics();
+      addTearDown(desktopLyrics.dispose);
+      await _pumpPage(
+        tester,
+        player: player,
+        store: store,
+        lyricsStore: lyricsStore,
+        appearance: appearance,
+        desktopLyrics: desktopLyrics,
+      );
+      await _openPlaybackSettings(tester);
+      final panelFinder = find.byKey(
+        const ValueKey('music-desktop-lyrics-mode-panel'),
+      );
+      final capsuleFinder = find.byKey(
+        const ValueKey('music-desktop-lyrics-mode-capsule'),
+      );
+      await tester.ensureVisible(panelFinder);
+      await tester.pumpAndSettle();
+      expect(find.text('显示方式'), findsOneWidget);
+      expect(
+        find.text('两种方式共用悬浮窗权限与下方样式；顶部胶囊固定在状态栏下方（仿灵动岛），跨应用显示，轻触展开或收起，展开后可关闭'),
+        findsOneWidget,
+      );
+      expect(find.text('桌面悬浮歌词'), findsOneWidget);
+      expect(find.text('顶部胶囊歌词'), findsOneWidget);
+      expect(tester.widget<ChoiceChip>(panelFinder).selected, isTrue);
+      expect(tester.widget<ChoiceChip>(capsuleFinder).selected, isFalse);
+      expect(
+        tester.getSemantics(panelFinder).flagsCollection.isSelected,
+        Tristate.isTrue,
+      );
+      expect(
+        tester.getSemantics(capsuleFinder).flagsCollection.isSelected,
+        Tristate.isFalse,
+      );
+      // 显示方式芯片使用默认 48dp 触控高度。
+      for (final finder in [panelFinder, capsuleFinder]) {
+        final size = tester.getSize(finder);
+        expect(size.width, greaterThanOrEqualTo(48.0));
+        expect(size.height, greaterThanOrEqualTo(48.0));
+      }
+      // 保留原有桌面歌词样式标题、说明与入口。
+      expect(find.text('桌面歌词样式'), findsOneWidget);
+      expect(
+        find.text('桌面悬浮与顶部胶囊歌词共用样式：字号、颜色、行数和位置，不影响全屏歌词样式'),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('music-desktop-lyrics-settings-open')),
+        findsOneWidget,
+      );
+
+      // 关闭态显示提示；仅更新显示方式偏好，不改变启用状态。
+      final disabledHintFinder = find.byKey(
+        const ValueKey('music-desktop-lyrics-mode-disabled-hint'),
+      );
+      final feedbackFinder = find.byKey(
+        const ValueKey('music-desktop-lyrics-mode-feedback'),
+      );
+      expect(find.text('桌面歌词当前已关闭；选择显示方式后，请在播放页点顶栏「桌面歌词」按钮开启'), findsOneWidget);
+      expect(disabledHintFinder, findsOneWidget);
+      expect(desktopLyrics.enabled.value, isFalse);
+      await tester.tap(capsuleFinder);
+      await tester.pumpAndSettle();
+      expect(desktopLyrics.setDisplayModeCalls, [
+        MusicDesktopLyricsMode.capsule,
+      ]);
+      expect(desktopLyrics.mode.value, MusicDesktopLyricsMode.capsule);
+      expect(desktopLyrics.enabled.value, isFalse);
+      expect(tester.widget<ChoiceChip>(capsuleFinder).selected, isTrue);
+      expect(tester.widget<ChoiceChip>(panelFinder).selected, isFalse);
+      expect(
+        tester.getSemantics(capsuleFinder).flagsCollection.isSelected,
+        Tristate.isTrue,
+      );
+      expect(feedbackFinder, findsNothing);
+      expect(disabledHintFinder, findsOneWidget);
+
+      // 开启态：提示隐藏，仍可切回桌面悬浮。
+      desktopLyrics.setEnabled(true);
+      await tester.pump();
+      expect(disabledHintFinder, findsNothing);
+      await tester.tap(panelFinder);
+      await tester.pumpAndSettle();
+      expect(desktopLyrics.setDisplayModeCalls, [
+        MusicDesktopLyricsMode.capsule,
+        MusicDesktopLyricsMode.panel,
+      ]);
+      expect(desktopLyrics.mode.value, MusicDesktopLyricsMode.panel);
+      expect(desktopLyrics.enabled.value, isTrue);
+      expect(tester.widget<ChoiceChip>(panelFinder).selected, isTrue);
+      expect(tester.widget<ChoiceChip>(capsuleFinder).selected, isFalse);
+      expect(feedbackFinder, findsNothing);
+      expect(disabledHintFinder, findsNothing);
+
+      // 注入失败结果：显示失败反馈、禁用并选中新模式，不抛出。
+      desktopLyrics.setDisplayModeOutcome = MusicDesktopLyricsOutcome.failed;
+      await tester.tap(capsuleFinder);
+      await tester.pumpAndSettle();
+      expect(
+        desktopLyrics.setDisplayModeCalls.last,
+        MusicDesktopLyricsMode.capsule,
+      );
+      expect(desktopLyrics.mode.value, MusicDesktopLyricsMode.capsule);
+      expect(desktopLyrics.enabled.value, isFalse);
+      expect(tester.widget<ChoiceChip>(capsuleFinder).selected, isTrue);
+      expect(tester.widget<ChoiceChip>(panelFinder).selected, isFalse);
+      expect(find.text('桌面歌词开启失败'), findsOneWidget);
+      expect(feedbackFinder, findsOneWidget);
+      final palette = HomePalette.of(
+        tester.element(
+          find.byKey(const ValueKey('music-playback-settings-sheet')),
+        ),
+      );
+      final feedback = tester.widget<Text>(feedbackFinder);
+      expect(feedback.style?.fontSize, 12);
+      expect(feedback.style?.color, palette.accentFill);
+      expect(disabledHintFinder, findsOneWidget);
+
+      // 成功切换后清空失败反馈，开启态提示隐藏。
+      desktopLyrics.setDisplayModeOutcome = null;
+      desktopLyrics.setEnabled(true);
+      await tester.pump();
+      expect(disabledHintFinder, findsNothing);
+      await tester.tap(panelFinder);
+      await tester.pumpAndSettle();
+      expect(desktopLyrics.mode.value, MusicDesktopLyricsMode.panel);
+      expect(desktopLyrics.enabled.value, isTrue);
+      expect(feedbackFinder, findsNothing);
+      expect(disabledHintFinder, findsNothing);
+      expect(
+        find.byKey(const ValueKey('music-playback-settings-sheet')),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  testWidgets('显示方式反馈映射：权限拒绝/需授权/不支持文案，成功切换清空', (tester) async {
+    final track = _track('feedback', title: '反馈曲');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore();
+    final appearance = MusicAppearanceStore(library: store);
+    final desktopLyrics = _FakeDesktopLyrics();
+    addTearDown(desktopLyrics.dispose);
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: appearance,
+      desktopLyrics: desktopLyrics,
+    );
+    await _openPlaybackSettings(tester);
+    final panelFinder = find.byKey(
+      const ValueKey('music-desktop-lyrics-mode-panel'),
+    );
+    final capsuleFinder = find.byKey(
+      const ValueKey('music-desktop-lyrics-mode-capsule'),
+    );
+    final feedbackFinder = find.byKey(
+      const ValueKey('music-desktop-lyrics-mode-feedback'),
+    );
+    await tester.ensureVisible(capsuleFinder);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('music-desktop-lyrics-mode-disabled-hint')),
+      findsOneWidget,
+    );
+
+    const cases = <(MusicDesktopLyricsOutcome, String)>[
+      (MusicDesktopLyricsOutcome.permissionDenied, '未获得悬浮窗权限，桌面歌词未开启'),
+      (
+        MusicDesktopLyricsOutcome.permissionRequired,
+        '请在系统设置中允许「显示在其他应用上层」以开启桌面歌词',
+      ),
+      (MusicDesktopLyricsOutcome.unsupported, '当前设备不支持桌面歌词'),
+      (MusicDesktopLyricsOutcome.failed, '桌面歌词开启失败'),
+    ];
+    for (final (outcome, text) in cases) {
+      desktopLyrics.setDisplayModeOutcome = outcome;
+      await tester.tap(capsuleFinder);
+      await tester.pumpAndSettle();
+      expect(find.text(text), findsOneWidget, reason: '$outcome');
+      expect(feedbackFinder, findsOneWidget, reason: '$outcome');
+      expect(
+        tester.widget<Text>(feedbackFinder).style?.fontSize,
+        12,
+        reason: '$outcome',
+      );
+      expect(
+        tester.widget<ChoiceChip>(capsuleFinder).selected,
+        isTrue,
+        reason: '$outcome',
+      );
+    }
+    expect(desktopLyrics.enabled.value, isFalse);
+    expect(desktopLyrics.mode.value, MusicDesktopLyricsMode.capsule);
+
+    // 成功切换（enabled）清空反馈并开启。
+    desktopLyrics.setDisplayModeOutcome = null;
+    desktopLyrics.setEnabled(true);
+    await tester.pump();
+    await tester.tap(panelFinder);
+    await tester.pumpAndSettle();
+    expect(
+      desktopLyrics.setDisplayModeCalls.last,
+      MusicDesktopLyricsMode.panel,
+    );
+    expect(desktopLyrics.mode.value, MusicDesktopLyricsMode.panel);
+    expect(desktopLyrics.enabled.value, isTrue);
+    expect(feedbackFinder, findsNothing);
+    expect(
+      find.byKey(const ValueKey('music-desktop-lyrics-mode-disabled-hint')),
+      findsNothing,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('播放设置面板 appearance 为空时即使传入 desktopLyrics 也隐藏显示方式', (
+    tester,
+  ) async {
+    final player = _FakePlayer(current: _track('t1', title: '空外观'));
+    final desktopLyrics = _FakeDesktopLyrics();
+    addTearDown(desktopLyrics.dispose);
+    await tester.pumpWidget(
+      _app(
+        Scaffold(
+          body: MusicPlaybackSettingsSheet(
+            player: player,
+            desktopLyrics: desktopLyrics,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('music-playback-settings-sheet')),
+      findsOneWidget,
+    );
+    expect(find.text('显示方式'), findsNothing);
+    expect(
+      find.byKey(const ValueKey('music-desktop-lyrics-mode-panel')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey('music-desktop-lyrics-mode-capsule')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey('music-desktop-lyrics-mode-disabled-hint')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey('music-desktop-lyrics-mode-feedback')),
+      findsNothing,
+    );
+    expect(find.text('桌面歌词样式'), findsNothing);
+    expect(
+      find.byKey(const ValueKey('music-desktop-lyrics-settings-open')),
+      findsNothing,
+    );
+    expect(desktopLyrics.setDisplayModeCalls, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('墨水屏下播放设置面板显示方式高对比且可读', (tester) async {
+    final track = _track('eink-mode', title: '墨水屏模式');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore();
+    final appearance = MusicAppearanceStore(library: store);
+    final desktopLyrics = _FakeDesktopLyrics();
+    addTearDown(desktopLyrics.dispose);
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: appearance,
+      desktopLyrics: desktopLyrics,
+      eink: true,
+    );
+    await _openPlaybackSettings(tester);
+    final sheet = find.byKey(const ValueKey('music-playback-settings-sheet'));
+    final palette = HomePalette.of(tester.element(sheet));
+    expect(palette.eink, isTrue);
+    final panelFinder = find.byKey(
+      const ValueKey('music-desktop-lyrics-mode-panel'),
+    );
+    final capsuleFinder = find.byKey(
+      const ValueKey('music-desktop-lyrics-mode-capsule'),
+    );
+    await tester.ensureVisible(panelFinder);
+    await tester.pumpAndSettle();
+    final panelChip = tester.widget<ChoiceChip>(panelFinder);
+    expect(panelChip.selected, isTrue);
+    expect(panelChip.selectedColor, Colors.black);
+    expect(panelChip.labelStyle?.color, Colors.white);
+    expect(panelChip.backgroundColor, Colors.white);
+    expect(panelChip.showCheckmark, isFalse);
+    final capsuleChip = tester.widget<ChoiceChip>(capsuleFinder);
+    expect(capsuleChip.selected, isFalse);
+    expect(capsuleChip.labelStyle?.color, Colors.black);
+    expect(capsuleChip.backgroundColor, Colors.white);
+    final hint = tester.widget<Text>(
+      find.byKey(const ValueKey('music-desktop-lyrics-mode-hint')),
+    );
+    expect(hint.style?.color, palette.muted);
+    expect(hint.style?.color, Colors.black);
+    final disabledHint = tester.widget<Text>(
+      find.byKey(const ValueKey('music-desktop-lyrics-mode-disabled-hint')),
+    );
+    expect(disabledHint.style?.color, palette.muted);
+    expect(disabledHint.style?.color, Colors.black);
+    expect(disabledHint.style?.fontSize, 12);
+
+    await tester.tap(capsuleFinder);
+    await tester.pumpAndSettle();
+    final panelAfter = tester.widget<ChoiceChip>(panelFinder);
+    expect(panelAfter.selected, isFalse);
+    expect(panelAfter.labelStyle?.color, Colors.black);
+    final capsuleAfter = tester.widget<ChoiceChip>(capsuleFinder);
+    expect(capsuleAfter.selected, isTrue);
+    expect(capsuleAfter.selectedColor, Colors.black);
+    expect(capsuleAfter.labelStyle?.color, Colors.white);
+    expect(capsuleAfter.backgroundColor, Colors.white);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('播放设置面板显示方式 320×360 + 2.0/3.0 字号中英文不溢出且可切换', (tester) async {
+    for (final config in <({double scale, Locale locale})>[
+      (scale: 2.0, locale: const Locale('zh', 'CN')),
+      (scale: 3.0, locale: const Locale('zh', 'CN')),
+      (scale: 2.0, locale: const Locale('en', 'US')),
+      (scale: 3.0, locale: const Locale('en', 'US')),
+    ]) {
+      final tag = '${config.locale.languageCode} ${config.scale}';
+      final track = _track(
+        'mode-narrow-${config.locale.languageCode}-${config.scale.round()}',
+        title: config.locale.languageCode == 'en'
+            ? 'Narrow mode track'
+            : '窄屏模式曲',
+      );
+      final player = _FakePlayer(current: track);
+      final store = _FakeLibraryStore(tracks: [track]);
+      final lyricsStore = _FakeLyricsStore();
+      final appearance = MusicAppearanceStore(library: store);
+      final desktopLyrics = _FakeDesktopLyrics();
+      await _pumpPage(
+        tester,
+        player: player,
+        store: store,
+        lyricsStore: lyricsStore,
+        appearance: appearance,
+        desktopLyrics: desktopLyrics,
+        textScale: config.scale,
+        size: const Size(320, 360),
+        locale: config.locale,
+      );
+      expect(tester.takeException(), isNull, reason: tag);
+      await _openPlaybackSettings(tester);
+      final sheet = find.byKey(const ValueKey('music-playback-settings-sheet'));
+      final sheetRect = tester.getRect(sheet);
+      expect(sheetRect.width, lessThanOrEqualTo(320.5), reason: tag);
+      expect(
+        sheetRect.height,
+        lessThanOrEqualTo(360 * 0.85 + 0.5),
+        reason: tag,
+      );
+      final panelFinder = find.byKey(
+        const ValueKey('music-desktop-lyrics-mode-panel'),
+      );
+      final capsuleFinder = find.byKey(
+        const ValueKey('music-desktop-lyrics-mode-capsule'),
+      );
+      await tester.ensureVisible(panelFinder);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull, reason: tag);
+      if (config.locale.languageCode == 'en') {
+        expect(find.text('Display mode'), findsOneWidget, reason: tag);
+        expect(find.text('Desktop overlay'), findsOneWidget, reason: tag);
+        expect(find.text('Top capsule'), findsOneWidget, reason: tag);
+        expect(
+          find.textContaining('Both modes share the overlay permission'),
+          findsOneWidget,
+          reason: tag,
+        );
+        expect(
+          find.textContaining('Desktop lyrics are off'),
+          findsOneWidget,
+          reason: tag,
+        );
+      } else {
+        expect(find.text('显示方式'), findsOneWidget, reason: tag);
+        expect(find.text('桌面悬浮歌词'), findsOneWidget, reason: tag);
+        expect(find.text('顶部胶囊歌词'), findsOneWidget, reason: tag);
+        expect(find.textContaining('两种方式共用悬浮窗权限'), findsOneWidget, reason: tag);
+        expect(find.textContaining('桌面歌词当前已关闭'), findsOneWidget, reason: tag);
+      }
+      final disabledHintFinder = find.byKey(
+        const ValueKey('music-desktop-lyrics-mode-disabled-hint'),
+      );
+      expect(disabledHintFinder, findsOneWidget, reason: tag);
+      for (final finder in [panelFinder, capsuleFinder]) {
+        final rect = tester.getRect(finder);
+        expect(
+          rect.left,
+          greaterThanOrEqualTo(sheetRect.left - 0.5),
+          reason: tag,
+        );
+        expect(
+          rect.right,
+          lessThanOrEqualTo(sheetRect.right + 0.5),
+          reason: tag,
+        );
+      }
+      await tester.ensureVisible(capsuleFinder);
+      await tester.pumpAndSettle();
+      final capsuleRect = tester.getRect(capsuleFinder);
+      expect(
+        capsuleRect.right,
+        lessThanOrEqualTo(sheetRect.right + 0.5),
+        reason: tag,
+      );
+      // 注入失败：同时显示失败反馈与关闭态提示，窄屏大字号仍不溢出。
+      desktopLyrics.setDisplayModeOutcome = MusicDesktopLyricsOutcome.failed;
+      await tester.tap(capsuleFinder);
+      await tester.pumpAndSettle();
+      expect(desktopLyrics.setDisplayModeCalls, [
+        MusicDesktopLyricsMode.capsule,
+      ], reason: tag);
+      expect(
+        desktopLyrics.mode.value,
+        MusicDesktopLyricsMode.capsule,
+        reason: tag,
+      );
+      expect(desktopLyrics.enabled.value, isFalse, reason: tag);
+      final feedbackFinder = find.byKey(
+        const ValueKey('music-desktop-lyrics-mode-feedback'),
+      );
+      await tester.ensureVisible(feedbackFinder);
+      await tester.pumpAndSettle();
+      expect(feedbackFinder, findsOneWidget, reason: tag);
+      expect(
+        find.text(
+          config.locale.languageCode == 'en'
+              ? 'Could not enable desktop lyrics'
+              : '桌面歌词开启失败',
+        ),
+        findsOneWidget,
+        reason: tag,
+      );
+      expect(disabledHintFinder, findsOneWidget, reason: tag);
+      final feedbackRect = tester.getRect(feedbackFinder);
+      expect(
+        feedbackRect.left,
+        greaterThanOrEqualTo(sheetRect.left - 0.5),
+        reason: tag,
+      );
+      expect(
+        feedbackRect.right,
+        lessThanOrEqualTo(sheetRect.right + 0.5),
+        reason: tag,
+      );
+      expect(tester.takeException(), isNull, reason: tag);
+      await tester.tap(
+        find.byKey(const ValueKey('music-playback-settings-close')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('music-playback-settings-sheet')),
+        findsNothing,
+        reason: tag,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      desktopLyrics.dispose();
+    }
+  });
+
   testWidgets('桌面歌词样式面板：字号/色板/卡拉OK/行数/位置/重置即时生效并持久化，不改全屏样式', (tester) async {
     final handle = tester.ensureSemantics();
     try {
@@ -6457,7 +7002,10 @@ void main() {
       expect(autoNode.flagsCollection.isSelected, Tristate.isTrue);
       expect(find.text('渐变结束色默认跟随高亮颜色；选择其他颜色后，已唱部分呈卡拉OK式渐变'), findsOneWidget);
       expect(find.text('已唱部分从左到右填充；关闭后当前整行显示高亮颜色'), findsOneWidget);
-      expect(find.text('选择位置后悬浮歌词会重新定位，仍可拖动微调'), findsOneWidget);
+      expect(
+        find.text('选择位置后桌面悬浮歌词会重新定位，仍可拖动微调；顶部胶囊固定居中，不受位置影响'),
+        findsOneWidget,
+      );
 
       // 字号滑杆：min/max/divisions 与读数。
       final sliderFinder = find.byKey(

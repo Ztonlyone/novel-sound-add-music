@@ -798,8 +798,11 @@ class _MusicLibraryPageState extends State<MusicLibraryPage>
       showDragHandle: false,
       backgroundColor: Colors.transparent,
       elevation: 0,
-      builder: (_) =>
-          MusicPlaybackSettingsSheet(player: _player, appearance: _appearance),
+      builder: (_) => MusicPlaybackSettingsSheet(
+        player: _player,
+        appearance: _appearance,
+        desktopLyrics: _desktopLyrics,
+      ),
     );
   }
 

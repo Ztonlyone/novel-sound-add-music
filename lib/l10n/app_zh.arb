@@ -244,7 +244,7 @@
   "musicSpectrumColorCover": "封面取色",
   "musicDesktopLyricsStyleTitle": "桌面歌词样式",
   "musicDesktopLyricsStyleOpen": "桌面歌词样式…",
-  "musicDesktopLyricsStyleHint": "桌面悬浮歌词独立设置：字号、颜色、行数和位置，不影响全屏歌词样式",
+  "musicDesktopLyricsStyleHint": "桌面悬浮与顶部胶囊歌词共用样式：字号、颜色、行数和位置，不影响全屏歌词样式",
   "musicDesktopLyricsFontSize": "字号",
   "musicDesktopLyricsFontSizeValue": "{size} sp",
   "musicDesktopLyricsGradientEndColor": "渐变结束色",
@@ -257,10 +257,15 @@
   "musicDesktopLyricsPositionTop": "顶部",
   "musicDesktopLyricsPositionCenter": "中部",
   "musicDesktopLyricsPositionBottom": "底部",
-  "musicDesktopLyricsPositionHint": "选择位置后悬浮歌词会重新定位，仍可拖动微调",
+  "musicDesktopLyricsPositionHint": "选择位置后桌面悬浮歌词会重新定位，仍可拖动微调；顶部胶囊固定居中，不受位置影响",
   "musicDesktopLyricsReset": "恢复默认",
   "musicVinylDiscTitle": "黑胶唱片界面",
   "musicVinylDiscHint": "全屏播放显示旋转唱片，轻触唱片或空白区域切换到歌词",
   "musicVinylShowLyrics": "切换到歌词",
-  "musicVinylShowRecord": "切换到唱片"
+  "musicVinylShowRecord": "切换到唱片",
+  "musicDesktopLyricsModeTitle": "显示方式",
+  "musicDesktopLyricsModePanel": "桌面悬浮歌词",
+  "musicDesktopLyricsModeCapsule": "顶部胶囊歌词",
+  "musicDesktopLyricsModeHint": "两种方式共用悬浮窗权限与下方样式；顶部胶囊固定在状态栏下方（仿灵动岛），跨应用显示，轻触展开或收起，展开后可关闭",
+  "musicDesktopLyricsModeDisabledHint": "桌面歌词当前已关闭；选择显示方式后，请在播放页点顶栏「桌面歌词」按钮开启"
 }
