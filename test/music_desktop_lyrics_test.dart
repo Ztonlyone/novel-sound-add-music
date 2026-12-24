@@ -429,6 +429,9 @@ void main() {
           'karaokeGradient': true,
           'lineCount': 2,
           'position': 'top',
+          'statusBarWidthFraction': 0.6,
+          'statusBarHorizontalOffset': 0.0,
+          'statusBarVerticalOffset': 0.0,
         });
       },
     );
@@ -711,6 +714,9 @@ void main() {
           'karaokeGradient': true,
           'lineCount': 2,
           'position': 'top',
+          'statusBarWidthFraction': 0.6,
+          'statusBarHorizontalOffset': 0.0,
+          'statusBarVerticalOffset': 0.0,
         },
       );
       expect(
@@ -723,6 +729,9 @@ void main() {
             karaokeGradient: false,
             lineCount: 3,
             position: MusicDesktopLyricsPosition.bottom,
+            statusBarWidthFraction: 0.75,
+            statusBarHorizontalOffset: 24.0,
+            statusBarVerticalOffset: -6.0,
           ),
         ),
         <String, dynamic>{
@@ -733,6 +742,9 @@ void main() {
           'karaokeGradient': false,
           'lineCount': 3,
           'position': 'bottom',
+          'statusBarWidthFraction': 0.75,
+          'statusBarHorizontalOffset': 24.0,
+          'statusBarVerticalOffset': -6.0,
         },
       );
       // gradientEndColor auto 跟随 highlightColor。
@@ -768,9 +780,51 @@ void main() {
         )['fontSize'],
         18.0,
       );
+      // 状态栏布局字段：宽度比例保留 2 位小数；偏移 clamp 后取整数 dp；
+      // 非有限值回退默认。
+      final statusBarNormalized = buildDesktopLyricsStyle(
+        const MusicDesktopLyricsStyle(
+          statusBarWidthFraction: 0.573,
+          statusBarHorizontalOffset: 20.6,
+          statusBarVerticalOffset: -3.4,
+        ),
+      );
+      expect(statusBarNormalized['statusBarWidthFraction'], 0.57);
+      expect(statusBarNormalized['statusBarHorizontalOffset'], 21.0);
+      expect(statusBarNormalized['statusBarVerticalOffset'], -3.0);
+      final statusBarClamped = buildDesktopLyricsStyle(
+        const MusicDesktopLyricsStyle(
+          statusBarWidthFraction: 9.0,
+          statusBarHorizontalOffset: 999.0,
+          statusBarVerticalOffset: -999.0,
+        ),
+      );
+      expect(statusBarClamped['statusBarWidthFraction'], 1.0);
+      expect(statusBarClamped['statusBarHorizontalOffset'], 120.0);
+      expect(statusBarClamped['statusBarVerticalOffset'], -12.0);
+      final statusBarFloored = buildDesktopLyricsStyle(
+        const MusicDesktopLyricsStyle(
+          statusBarWidthFraction: 0.1,
+          statusBarHorizontalOffset: -999.0,
+          statusBarVerticalOffset: 999.0,
+        ),
+      );
+      expect(statusBarFloored['statusBarWidthFraction'], 0.3);
+      expect(statusBarFloored['statusBarHorizontalOffset'], -120.0);
+      expect(statusBarFloored['statusBarVerticalOffset'], 12.0);
+      final statusBarNonFinite = buildDesktopLyricsStyle(
+        const MusicDesktopLyricsStyle(
+          statusBarWidthFraction: double.nan,
+          statusBarHorizontalOffset: double.infinity,
+          statusBarVerticalOffset: double.negativeInfinity,
+        ),
+      );
+      expect(statusBarNonFinite['statusBarWidthFraction'], 0.6);
+      expect(statusBarNonFinite['statusBarHorizontalOffset'], 0.0);
+      expect(statusBarNonFinite['statusBarVerticalOffset'], 0.0);
     });
 
-    test('payload carries mode defaulting to panel and capsule on request', () {
+    test('payload carries mode defaulting to panel, capsule or statusBar', () {
       final track = _track(title: '模式');
       final panel = buildDesktopLyricsPayload(
         document: null,
@@ -791,11 +845,40 @@ void main() {
       expect(capsule['mode'], 'capsule');
       expect(capsule['fallbackTitle'], '模式');
       expect(capsule['lines'], isEmpty);
+      final statusBar = buildDesktopLyricsPayload(
+        document: null,
+        track: track,
+        position: const Duration(milliseconds: 120),
+        playing: true,
+        style: const MusicDesktopLyricsStyle(
+          statusBarWidthFraction: 0.75,
+          statusBarHorizontalOffset: -12.0,
+          statusBarVerticalOffset: 3.0,
+        ),
+        mode: MusicDesktopLyricsMode.statusBar,
+      );
+      expect(statusBar['mode'], 'statusBar');
+      expect(statusBar['fallbackTitle'], '模式');
+      expect(statusBar['positionMs'], 120);
+      expect(statusBar['playing'], isTrue);
+      expect(statusBar['lines'], isEmpty);
+      final statusBarStyle = statusBar['style'] as Map<String, dynamic>;
+      expect(statusBarStyle['statusBarWidthFraction'], 0.75);
+      expect(statusBarStyle['statusBarHorizontalOffset'], -12.0);
+      expect(statusBarStyle['statusBarVerticalOffset'], 3.0);
     });
 
     test(
-      'musicDesktopLyricsModeFromName maps capsule and falls back to panel',
+      'musicDesktopLyricsModeFromName maps statusBar and capsule, falling back to panel',
       () {
+        expect(
+          musicDesktopLyricsModeFromName('statusBar'),
+          MusicDesktopLyricsMode.statusBar,
+        );
+        expect(
+          musicDesktopLyricsModeFromName('statusbar'),
+          MusicDesktopLyricsMode.statusBar,
+        );
         expect(
           musicDesktopLyricsModeFromName('capsule'),
           MusicDesktopLyricsMode.capsule,
@@ -808,22 +891,29 @@ void main() {
           musicDesktopLyricsModeFromName(null),
           MusicDesktopLyricsMode.panel,
         );
-        expect(
-          musicDesktopLyricsModeFromName('CAPSULE'),
-          MusicDesktopLyricsMode.panel,
-        );
-        expect(
-          musicDesktopLyricsModeFromName(' capsule '),
-          MusicDesktopLyricsMode.panel,
-        );
-        expect(
-          musicDesktopLyricsModeFromName(42),
-          MusicDesktopLyricsMode.panel,
-        );
-        expect(
-          musicDesktopLyricsModeFromName(<String, dynamic>{}),
-          MusicDesktopLyricsMode.panel,
-        );
+        for (final raw in <Object?>[
+          'STATUS_BAR',
+          'STATUSBAR',
+          'StatusBar',
+          'Statusbar',
+          ' statusbar ',
+          'statusBar ',
+          'STATUS_BAR',
+          'CAPSULE',
+          ' capsule ',
+          'panels',
+          '',
+          42,
+          true,
+          <String, dynamic>{},
+          <Object?>[],
+        ]) {
+          expect(
+            musicDesktopLyricsModeFromName(raw),
+            MusicDesktopLyricsMode.panel,
+            reason: '$raw',
+          );
+        }
       },
     );
   });
@@ -1723,6 +1813,9 @@ void main() {
           'karaokeGradient': false,
           'lineCount': 3,
           'position': 'bottom',
+          'statusBarWidthFraction': 0.6,
+          'statusBarHorizontalOffset': 0.0,
+          'statusBarVerticalOffset': 0.0,
         });
         expect(h.library.savedDesktopLyrics.last, <String, dynamic>{
           'enabled': true,
@@ -1878,6 +1971,439 @@ void main() {
         await _flush();
         expect(h.channel.countOf('show'), 1);
         expect(h.channel.payloadsFor('show').single['mode'], 'capsule');
+      },
+    );
+  });
+
+  group('statusBar display mode', () {
+    test('attach restores enabled statusBar mode and shows payload', () async {
+      final h = _harness(
+        desktopLyrics: <String, dynamic>{'enabled': true, 'mode': 'statusBar'},
+      );
+      h.player.setCurrent(_track(title: '状态栏恢复'));
+      h.lyricsStore.documents['t1'] = LrcDocument(
+        lines: <LrcLine>[_line(1000, '第一句')],
+      );
+      await h.controller.attach();
+      expect(h.controller.mode.value, MusicDesktopLyricsMode.statusBar);
+      expect(h.controller.enabled.value, isTrue);
+      final payload = h.channel.payloadsFor('show').single;
+      expect(payload['mode'], 'statusBar');
+      expect(payload['fallbackTitle'], '状态栏恢复');
+      expect((payload['lines'] as List<dynamic>).single['text'], '第一句');
+      final style = payload['style'] as Map<String, dynamic>;
+      expect(style['statusBarWidthFraction'], 0.6);
+      expect(style['statusBarHorizontalOffset'], 0.0);
+      expect(style['statusBarVerticalOffset'], 0.0);
+      expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
+        <String, dynamic>{'enabled': true, 'mode': 'statusBar'},
+      ]);
+    });
+
+    test(
+      'attach restores lowercase statusbar preference while disabled',
+      () async {
+        final h = _harness(
+          desktopLyrics: <String, dynamic>{
+            'enabled': false,
+            'mode': 'statusbar',
+          },
+        );
+        await h.controller.attach();
+        expect(h.controller.mode.value, MusicDesktopLyricsMode.statusBar);
+        expect(h.controller.enabled.value, isFalse);
+        expect(h.channel.countOf('show'), 0);
+        expect(h.channel.countOf('hasPermission'), 0);
+        expect(h.library.savedDesktopLyrics, isEmpty);
+      },
+    );
+
+    test('attach keeps statusBar mode when cleanup clears enabled', () async {
+      final noPermission = _harness(
+        desktopLyrics: <String, dynamic>{'enabled': true, 'mode': 'statusBar'},
+      );
+      noPermission.channel.hasPermission = false;
+      await noPermission.controller.attach();
+      expect(
+        noPermission.controller.mode.value,
+        MusicDesktopLyricsMode.statusBar,
+      );
+      expect(noPermission.controller.enabled.value, isFalse);
+      expect(noPermission.channel.countOf('show'), 0);
+      expect(noPermission.library.savedDesktopLyrics, <Map<String, dynamic>>[
+        <String, dynamic>{'enabled': false, 'mode': 'statusBar'},
+      ]);
+
+      final unsupported = _harness(
+        desktopLyrics: <String, dynamic>{'enabled': true, 'mode': 'statusBar'},
+      );
+      unsupported.channel.supportedResult = false;
+      await unsupported.controller.attach();
+      expect(
+        unsupported.controller.mode.value,
+        MusicDesktopLyricsMode.statusBar,
+      );
+      expect(unsupported.controller.enabled.value, isFalse);
+      expect(unsupported.library.savedDesktopLyrics, <Map<String, dynamic>>[
+        <String, dynamic>{'enabled': false, 'mode': 'statusBar'},
+      ]);
+    });
+
+    test(
+      'setDisplayMode(statusBar) while disabled only persists preference',
+      () async {
+        final h = _harness();
+        await h.controller.attach();
+        h.channel.calls.clear();
+        expect(
+          await h.controller.setDisplayMode(MusicDesktopLyricsMode.statusBar),
+          MusicDesktopLyricsOutcome.disabled,
+        );
+        expect(h.controller.mode.value, MusicDesktopLyricsMode.statusBar);
+        expect(h.controller.enabled.value, isFalse);
+        expect(h.channel.calls, isEmpty);
+        expect(h.library.savedDesktopLyrics, <Map<String, dynamic>>[
+          <String, dynamic>{'enabled': false, 'mode': 'statusBar'},
+        ]);
+        // 同模式：仍只持久化偏好，不重发 show/hide。
+        h.channel.calls.clear();
+        expect(
+          await h.controller.setDisplayMode(MusicDesktopLyricsMode.statusBar),
+          MusicDesktopLyricsOutcome.disabled,
+        );
+        expect(h.channel.calls, isEmpty);
+        expect(h.library.savedDesktopLyrics.last, <String, dynamic>{
+          'enabled': false,
+          'mode': 'statusBar',
+        });
+        expect(
+          await h.controller.setDisplayMode(MusicDesktopLyricsMode.panel),
+          MusicDesktopLyricsOutcome.disabled,
+        );
+        expect(h.channel.calls, isEmpty);
+        expect(h.library.savedDesktopLyrics.last, <String, dynamic>{
+          'enabled': false,
+          'mode': 'panel',
+        });
+      },
+    );
+
+    test(
+      'enabled panel/capsule/statusBar switches hide then show new mode',
+      () async {
+        final h = _harness();
+        await h.controller.attach();
+        h.player.setCurrent(_track(title: '切换状态栏'));
+        h.lyricsStore.documents['t1'] = LrcDocument(
+          lines: <LrcLine>[_line(100, '第一句'), _line(2000, '第二句')],
+        );
+        expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.enabled);
+        expect(h.channel.payloadsFor('show').single['mode'], 'panel');
+
+        h.channel.calls.clear();
+        expect(
+          await h.controller.setDisplayMode(MusicDesktopLyricsMode.statusBar),
+          MusicDesktopLyricsOutcome.enabled,
+        );
+        expect(h.controller.mode.value, MusicDesktopLyricsMode.statusBar);
+        expect(h.controller.enabled.value, isTrue);
+        expect(h.channel.methods, <String>['hide', 'show']);
+        var payload = h.channel.payloadsFor('show').single;
+        expect(payload['mode'], 'statusBar');
+        expect(payload['fallbackTitle'], '切换状态栏');
+        expect((payload['lines'] as List<dynamic>).length, 2);
+        expect(h.library.savedDesktopLyrics.last, <String, dynamic>{
+          'enabled': true,
+          'mode': 'statusBar',
+        });
+
+        h.channel.calls.clear();
+        expect(
+          await h.controller.setDisplayMode(MusicDesktopLyricsMode.capsule),
+          MusicDesktopLyricsOutcome.enabled,
+        );
+        expect(h.controller.mode.value, MusicDesktopLyricsMode.capsule);
+        expect(h.channel.methods, <String>['hide', 'show']);
+        expect(h.channel.payloadsFor('show').single['mode'], 'capsule');
+        expect(h.library.savedDesktopLyrics.last, <String, dynamic>{
+          'enabled': true,
+          'mode': 'capsule',
+        });
+
+        h.channel.calls.clear();
+        expect(
+          await h.controller.setDisplayMode(MusicDesktopLyricsMode.statusBar),
+          MusicDesktopLyricsOutcome.enabled,
+        );
+        expect(h.controller.mode.value, MusicDesktopLyricsMode.statusBar);
+        expect(h.channel.methods, <String>['hide', 'show']);
+        payload = h.channel.payloadsFor('show').single;
+        expect(payload['mode'], 'statusBar');
+        expect((payload['lines'] as List<dynamic>).first['text'], '第一句');
+        expect(h.library.savedDesktopLyrics.last, <String, dynamic>{
+          'enabled': true,
+          'mode': 'statusBar',
+        });
+      },
+    );
+
+    test(
+      'setDisplayMode(statusBar) with same mode while enabled is a no-op',
+      () async {
+        final h = _harness(
+          desktopLyrics: <String, dynamic>{
+            'enabled': true,
+            'mode': 'statusBar',
+          },
+        );
+        h.player.setCurrent(_track(title: '同模式'));
+        h.lyricsStore.documents['t1'] = LrcDocument(
+          lines: <LrcLine>[_line(100, '行')],
+        );
+        await h.controller.attach();
+        h.channel.calls.clear();
+        expect(
+          await h.controller.setDisplayMode(MusicDesktopLyricsMode.statusBar),
+          MusicDesktopLyricsOutcome.enabled,
+        );
+        expect(h.channel.calls, isEmpty);
+        expect(h.controller.mode.value, MusicDesktopLyricsMode.statusBar);
+        expect(h.controller.enabled.value, isTrue);
+        expect(h.library.savedDesktopLyrics.last, <String, dynamic>{
+          'enabled': true,
+          'mode': 'statusBar',
+        });
+      },
+    );
+
+    test(
+      'statusBar switch show failure disables and keeps statusBar',
+      () async {
+        final h = _harness(
+          desktopLyrics: <String, dynamic>{'enabled': true, 'mode': 'capsule'},
+        );
+        h.player.setCurrent(_track(title: '失败保留'));
+        h.lyricsStore.documents['t1'] = LrcDocument(
+          lines: <LrcLine>[_line(100, '行')],
+        );
+        await h.controller.attach();
+        expect(h.channel.payloadsFor('show').single['mode'], 'capsule');
+        h.channel.calls.clear();
+        h.channel.showResult = false;
+        expect(
+          await h.controller.setDisplayMode(MusicDesktopLyricsMode.statusBar),
+          MusicDesktopLyricsOutcome.failed,
+        );
+        expect(h.controller.mode.value, MusicDesktopLyricsMode.statusBar);
+        expect(h.controller.enabled.value, isFalse);
+        expect(h.channel.methods, <String>['hide', 'show']);
+        expect(h.channel.payloadsFor('show').single['mode'], 'statusBar');
+        expect(h.library.savedDesktopLyrics.last, <String, dynamic>{
+          'enabled': false,
+          'mode': 'statusBar',
+        });
+
+        // 重新开启沿用 statusBar；随后切到 capsule 时 show 抛错仍保留新选择。
+        h.channel.calls.clear();
+        h.channel.showResult = true;
+        expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.enabled);
+        expect(h.channel.payloadsFor('show').single['mode'], 'statusBar');
+        h.channel.calls.clear();
+        h.channel.showError = PlatformException(code: 'OVERLAY_FAILED');
+        expect(
+          await h.controller.setDisplayMode(MusicDesktopLyricsMode.capsule),
+          MusicDesktopLyricsOutcome.failed,
+        );
+        expect(h.controller.mode.value, MusicDesktopLyricsMode.capsule);
+        expect(h.controller.enabled.value, isFalse);
+        expect(h.channel.methods, <String>['hide', 'show']);
+        expect(h.library.savedDesktopLyrics.last, <String, dynamic>{
+          'enabled': false,
+          'mode': 'capsule',
+        });
+      },
+    );
+
+    test('native closed keeps statusBar mode', () async {
+      final h = _harness(
+        desktopLyrics: <String, dynamic>{'enabled': true, 'mode': 'statusBar'},
+      );
+      h.player.setCurrent(_track(title: '关闭保留'));
+      h.lyricsStore.documents['t1'] = LrcDocument(
+        lines: <LrcLine>[_line(100, '行')],
+      );
+      await h.controller.attach();
+      h.channel.calls.clear();
+      h.events.add(<String, dynamic>{'type': 'closed'});
+      await _flush();
+      expect(h.controller.enabled.value, isFalse);
+      expect(h.controller.mode.value, MusicDesktopLyricsMode.statusBar);
+      expect(h.channel.countOf('hide'), 1);
+      expect(h.library.savedDesktopLyrics.last, <String, dynamic>{
+        'enabled': false,
+        'mode': 'statusBar',
+      });
+      expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.enabled);
+      expect(h.channel.payloadsFor('show').single['mode'], 'statusBar');
+    });
+
+    test(
+      'statusBar layout style fields trigger re-show with normalized values',
+      () async {
+        final h = _harness();
+        await h.controller.attach();
+        h.player.setCurrent(_track(title: '布局'));
+        h.lyricsStore.documents['t1'] = LrcDocument(
+          lines: <LrcLine>[_line(100, '行')],
+        );
+        expect(
+          await h.controller.setDisplayMode(MusicDesktopLyricsMode.statusBar),
+          MusicDesktopLyricsOutcome.disabled,
+        );
+        expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.enabled);
+        expect(h.channel.payloadsFor('show').single['mode'], 'statusBar');
+        h.channel.calls.clear();
+
+        h.appearance.desktopLyricsStyle.value = const MusicDesktopLyricsStyle(
+          fontSize: 18,
+          statusBarWidthFraction: 0.573,
+          statusBarHorizontalOffset: 20.6,
+          statusBarVerticalOffset: -3.4,
+        );
+        await _flush();
+        expect(h.channel.countOf('show'), 1);
+        final payload = h.channel.payloadsFor('show').single;
+        expect(payload['mode'], 'statusBar');
+        final style = payload['style'] as Map<String, dynamic>;
+        expect(style['fontSize'], 18.0);
+        expect(style['statusBarWidthFraction'], 0.57);
+        expect(style['statusBarHorizontalOffset'], 21.0);
+        expect(style['statusBarVerticalOffset'], -3.0);
+        expect(h.library.savedDesktopLyrics.last, <String, dynamic>{
+          'enabled': true,
+          'mode': 'statusBar',
+        });
+
+        // 规范化后相同的布局字段变化跳过 show（mapEquals 覆盖新字段）。
+        h.channel.calls.clear();
+        h.appearance.desktopLyricsStyle.value = const MusicDesktopLyricsStyle(
+          fontSize: 18,
+          statusBarWidthFraction: 0.5701,
+          statusBarHorizontalOffset: 21.2,
+          statusBarVerticalOffset: -3.4,
+        );
+        await _flush();
+        expect(h.channel.countOf('show'), 0);
+
+        // 任一布局字段实际变化都重发 show，并继续携带 statusBar。
+        for (final styleValue in <MusicDesktopLyricsStyle>[
+          const MusicDesktopLyricsStyle(
+            fontSize: 18,
+            statusBarWidthFraction: 0.7,
+            statusBarHorizontalOffset: 21.0,
+            statusBarVerticalOffset: -3.0,
+          ),
+          const MusicDesktopLyricsStyle(
+            fontSize: 18,
+            statusBarWidthFraction: 0.7,
+            statusBarHorizontalOffset: -12.0,
+            statusBarVerticalOffset: -3.0,
+          ),
+          const MusicDesktopLyricsStyle(
+            fontSize: 18,
+            statusBarWidthFraction: 0.7,
+            statusBarHorizontalOffset: -12.0,
+            statusBarVerticalOffset: 4.0,
+          ),
+        ]) {
+          h.channel.calls.clear();
+          h.appearance.desktopLyricsStyle.value = styleValue;
+          await _flush();
+          expect(h.channel.countOf('show'), 1);
+          final nextPayload = h.channel.payloadsFor('show').single;
+          expect(nextPayload['mode'], 'statusBar');
+          final nextStyle = nextPayload['style'] as Map<String, dynamic>;
+          expect(
+            nextStyle['statusBarWidthFraction'],
+            styleValue.statusBarWidthFraction,
+          );
+          expect(
+            nextStyle['statusBarHorizontalOffset'],
+            styleValue.statusBarHorizontalOffset,
+          );
+          expect(
+            nextStyle['statusBarVerticalOffset'],
+            styleValue.statusBarVerticalOffset,
+          );
+        }
+      },
+    );
+    test(
+      'toggle off in statusBar mode hides and keeps statusBar persisted',
+      () async {
+        final h = _harness(
+          desktopLyrics: <String, dynamic>{
+            'enabled': true,
+            'mode': 'statusBar',
+          },
+        );
+        h.player.setCurrent(_track(title: '关闭状态栏'));
+        h.lyricsStore.documents['t1'] = LrcDocument(
+          lines: <LrcLine>[_line(100, '行')],
+        );
+        await h.controller.attach();
+        expect(h.controller.enabled.value, isTrue);
+        expect(h.controller.mode.value, MusicDesktopLyricsMode.statusBar);
+        h.channel.calls.clear();
+        expect(await h.controller.toggle(), MusicDesktopLyricsOutcome.disabled);
+        expect(h.controller.enabled.value, isFalse);
+        expect(h.controller.mode.value, MusicDesktopLyricsMode.statusBar);
+        expect(h.channel.countOf('hide'), 1);
+        expect(h.library.savedDesktopLyrics.last, <String, dynamic>{
+          'enabled': false,
+          'mode': 'statusBar',
+        });
+      },
+    );
+
+    test(
+      'enableAfterPermission continues with statusBar mode chosen before permission',
+      () async {
+        final h = _harness();
+        h.channel.hasPermission = false;
+        await h.controller.attach();
+        h.channel.calls.clear();
+        h.player.setCurrent(_track(title: '权限状态栏'));
+        h.lyricsStore.documents['t1'] = LrcDocument(
+          lines: <LrcLine>[_line(500, '开始')],
+        );
+        expect(
+          await h.controller.setDisplayMode(MusicDesktopLyricsMode.statusBar),
+          MusicDesktopLyricsOutcome.disabled,
+        );
+        expect(h.channel.calls, isEmpty);
+        expect(
+          await h.controller.toggle(),
+          MusicDesktopLyricsOutcome.permissionRequired,
+        );
+        expect(h.channel.countOf('requestPermission'), 1);
+        expect(h.channel.countOf('show'), 0);
+        expect(h.controller.enabled.value, isFalse);
+        expect(h.controller.mode.value, MusicDesktopLyricsMode.statusBar);
+        h.channel.hasPermission = true;
+        expect(
+          await h.controller.enableAfterPermission(),
+          MusicDesktopLyricsOutcome.enabled,
+        );
+        expect(h.controller.enabled.value, isTrue);
+        expect(h.controller.mode.value, MusicDesktopLyricsMode.statusBar);
+        final payload = h.channel.payloadsFor('show').single;
+        expect(payload['mode'], 'statusBar');
+        expect((payload['lines'] as List<dynamic>).single['text'], '开始');
+        expect(h.library.savedDesktopLyrics.last, <String, dynamic>{
+          'enabled': true,
+          'mode': 'statusBar',
+        });
       },
     );
   });
@@ -2103,6 +2629,9 @@ void main() {
           'karaokeGradient': false,
           'lineCount': 3,
           'position': 'bottom',
+          'statusBarWidthFraction': 0.6,
+          'statusBarHorizontalOffset': 0.0,
+          'statusBarVerticalOffset': 0.0,
         });
         expect((payload['lines'] as List<dynamic>).single['text'], '样式');
       },
@@ -2252,6 +2781,45 @@ void main() {
             ),
             'position',
             'bottom',
+          ),
+          (
+            base.copyWith(
+              baseColor: MusicLyricColor.pink,
+              highlightColor: MusicLyricColor.cyan,
+              gradientEndColor: MusicLyricColor.yellow,
+              karaokeGradient: false,
+              lineCount: 3,
+              position: MusicDesktopLyricsPosition.bottom,
+              statusBarWidthFraction: 0.75,
+            ),
+            'statusBarWidthFraction',
+            0.75,
+          ),
+          (
+            base.copyWith(
+              baseColor: MusicLyricColor.pink,
+              highlightColor: MusicLyricColor.cyan,
+              gradientEndColor: MusicLyricColor.yellow,
+              karaokeGradient: false,
+              lineCount: 3,
+              position: MusicDesktopLyricsPosition.bottom,
+              statusBarHorizontalOffset: 24,
+            ),
+            'statusBarHorizontalOffset',
+            24.0,
+          ),
+          (
+            base.copyWith(
+              baseColor: MusicLyricColor.pink,
+              highlightColor: MusicLyricColor.cyan,
+              gradientEndColor: MusicLyricColor.yellow,
+              karaokeGradient: false,
+              lineCount: 3,
+              position: MusicDesktopLyricsPosition.bottom,
+              statusBarVerticalOffset: -4,
+            ),
+            'statusBarVerticalOffset',
+            -4.0,
           ),
         ];
         var expectedShows = 0;

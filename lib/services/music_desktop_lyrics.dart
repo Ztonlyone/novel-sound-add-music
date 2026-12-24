@@ -27,17 +27,22 @@ enum MusicDesktopLyricsOutcome {
   failed,
 }
 
-/// Display mode shared by the desktop lyrics overlay and top capsule.
-enum MusicDesktopLyricsMode { panel, capsule }
+/// Display modes shared by the desktop lyrics overlay: floating panel, top
+/// capsule or transparent status-bar text strip.
+enum MusicDesktopLyricsMode { panel, capsule, statusBar }
 
 /// Maps a persisted `mode` value to [MusicDesktopLyricsMode].
 ///
-/// Only `'capsule'` selects the top capsule; missing or unknown values fall
-/// back to [MusicDesktopLyricsMode.panel].
-MusicDesktopLyricsMode musicDesktopLyricsModeFromName(Object? raw) =>
-    raw == 'capsule'
-    ? MusicDesktopLyricsMode.capsule
-    : MusicDesktopLyricsMode.panel;
+/// Matches strictly (no trim, no case folding): `'statusBar'` / `'statusbar'`
+/// selects the status-bar strip, `'capsule'` the top capsule; missing or
+/// unknown values fall back to [MusicDesktopLyricsMode.panel].
+MusicDesktopLyricsMode musicDesktopLyricsModeFromName(Object? raw) {
+  if (raw == 'statusBar' || raw == 'statusbar') {
+    return MusicDesktopLyricsMode.statusBar;
+  }
+  if (raw == 'capsule') return MusicDesktopLyricsMode.capsule;
+  return MusicDesktopLyricsMode.panel;
+}
 
 /// Facade for the native desktop lyrics overlay.
 abstract class MusicDesktopLyrics {
@@ -53,7 +58,7 @@ abstract class MusicDesktopLyrics {
   /// Toggles the overlay, requesting the overlay permission when needed.
   Future<MusicDesktopLyricsOutcome> toggle();
 
-  /// Switches between the panel overlay and the top capsule.
+  /// Switches between the panel overlay, top capsule and status-bar strip.
   ///
   /// Persists the preference even while disabled (without enabling the
   /// overlay). When already enabled, hides the old window and re-shows with
@@ -137,6 +142,17 @@ Map<String, dynamic> buildDesktopLyricsStyle(MusicDesktopLyricsStyle style) {
     'karaokeGradient': style.karaokeGradient,
     'lineCount': normalizeMusicDesktopLyricsLineCount(style.lineCount),
     'position': style.position.name,
+    'statusBarWidthFraction': normalizeMusicDesktopLyricsStatusBarWidthFraction(
+      style.statusBarWidthFraction,
+    ),
+    'statusBarHorizontalOffset':
+        normalizeMusicDesktopLyricsStatusBarHorizontalOffset(
+          style.statusBarHorizontalOffset,
+        ),
+    'statusBarVerticalOffset':
+        normalizeMusicDesktopLyricsStatusBarVerticalOffset(
+          style.statusBarVerticalOffset,
+        ),
   };
 }
 
@@ -155,7 +171,8 @@ int _lineFallbackEndMs(LrcLine line, Duration? trackDuration) {
 ///
 /// Only non-empty, timed lines are included. Non-synced or empty documents
 /// produce `lines: []` so the overlay falls back to the track title/subtitle.
-/// [mode] selects the native panel overlay or the top capsule (`'mode'`).
+/// [mode] selects the native panel overlay, top capsule or status-bar strip
+/// (`'mode'`).
 Map<String, dynamic> buildDesktopLyricsPayload({
   required LrcDocument? document,
   required MusicTrack? track,

@@ -529,6 +529,7 @@ class _FakeDesktopLyrics implements MusicDesktopLyrics {
   MusicDesktopLyricsOutcome toggleOutcome = MusicDesktopLyricsOutcome.enabled;
   MusicDesktopLyricsOutcome enableOutcome = MusicDesktopLyricsOutcome.enabled;
   MusicDesktopLyricsOutcome? setDisplayModeOutcome;
+  Object? setDisplayModeError;
   Object? toggleError;
   Object? enableError;
   bool toggleUpdatesEnabled = true;
@@ -564,6 +565,8 @@ class _FakeDesktopLyrics implements MusicDesktopLyrics {
     MusicDesktopLyricsMode mode,
   ) async {
     setDisplayModeCalls.add(mode);
+    final error = setDisplayModeError;
+    if (error != null) throw error;
     if (_disposed) return MusicDesktopLyricsOutcome.failed;
     this.mode.value = mode;
     final outcome =
@@ -6318,7 +6321,9 @@ void main() {
       );
       expect(find.text('桌面歌词样式'), findsOneWidget);
       expect(
-        find.text('桌面悬浮与顶部胶囊歌词共用样式：字号、颜色、行数和位置，不影响全屏歌词样式'),
+        find.text(
+          '桌面悬浮、顶部胶囊与状态栏歌词共用样式：字号、颜色、渐变和行数，不影响全屏歌词样式；状态栏宽度/位置在显示方式下方单独调整',
+        ),
         findsOneWidget,
       );
       expect(find.text('桌面歌词样式…'), findsOneWidget);
@@ -6330,6 +6335,14 @@ void main() {
       );
       expect(
         find.byKey(const ValueKey('music-desktop-lyrics-mode-capsule')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('music-desktop-lyrics-mode-status-bar')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('music-desktop-lyrics-status-bar-layout')),
         findsNothing,
       );
 
@@ -6477,17 +6490,24 @@ void main() {
       final capsuleFinder = find.byKey(
         const ValueKey('music-desktop-lyrics-mode-capsule'),
       );
+      final statusBarFinder = find.byKey(
+        const ValueKey('music-desktop-lyrics-mode-status-bar'),
+      );
       await tester.ensureVisible(panelFinder);
       await tester.pumpAndSettle();
       expect(find.text('显示方式'), findsOneWidget);
       expect(
-        find.text('两种方式共用悬浮窗权限与下方样式；顶部胶囊固定在状态栏下方（仿灵动岛），跨应用显示，轻触展开或收起，展开后可关闭'),
+        find.text(
+          '三种方式共用悬浮窗权限与下方样式；桌面悬浮可拖动，顶部胶囊固定在状态栏下方（仿灵动岛），状态栏歌词为悬浮在状态栏区域的透明文字条；跨应用显示，轻触胶囊展开或收起',
+        ),
         findsOneWidget,
       );
       expect(find.text('桌面悬浮歌词'), findsOneWidget);
       expect(find.text('顶部胶囊歌词'), findsOneWidget);
+      expect(find.text('状态栏歌词'), findsOneWidget);
       expect(tester.widget<ChoiceChip>(panelFinder).selected, isTrue);
       expect(tester.widget<ChoiceChip>(capsuleFinder).selected, isFalse);
+      expect(tester.widget<ChoiceChip>(statusBarFinder).selected, isFalse);
       expect(
         tester.getSemantics(panelFinder).flagsCollection.isSelected,
         Tristate.isTrue,
@@ -6496,8 +6516,17 @@ void main() {
         tester.getSemantics(capsuleFinder).flagsCollection.isSelected,
         Tristate.isFalse,
       );
+      expect(
+        tester.getSemantics(statusBarFinder).flagsCollection.isSelected,
+        Tristate.isFalse,
+      );
+      // 非状态栏模式隐藏布局区。
+      expect(
+        find.byKey(const ValueKey('music-desktop-lyrics-status-bar-layout')),
+        findsNothing,
+      );
       // 显示方式芯片使用默认 48dp 触控高度。
-      for (final finder in [panelFinder, capsuleFinder]) {
+      for (final finder in [panelFinder, capsuleFinder, statusBarFinder]) {
         final size = tester.getSize(finder);
         expect(size.width, greaterThanOrEqualTo(48.0));
         expect(size.height, greaterThanOrEqualTo(48.0));
@@ -6505,7 +6534,9 @@ void main() {
       // 保留原有桌面歌词样式标题、说明与入口。
       expect(find.text('桌面歌词样式'), findsOneWidget);
       expect(
-        find.text('桌面悬浮与顶部胶囊歌词共用样式：字号、颜色、行数和位置，不影响全屏歌词样式'),
+        find.text(
+          '桌面悬浮、顶部胶囊与状态栏歌词共用样式：字号、颜色、渐变和行数，不影响全屏歌词样式；状态栏宽度/位置在显示方式下方单独调整',
+        ),
         findsOneWidget,
       );
       expect(
@@ -6683,9 +6714,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('播放设置面板 appearance 为空时即使传入 desktopLyrics 也隐藏显示方式', (
-    tester,
-  ) async {
+  testWidgets('播放设置面板 appearance 为空时仍显示方式三芯片但隐藏样式与状态栏布局区', (tester) async {
     final player = _FakePlayer(current: _track('t1', title: '空外观'));
     final desktopLyrics = _FakeDesktopLyrics();
     addTearDown(desktopLyrics.dispose);
@@ -6704,18 +6733,26 @@ void main() {
       find.byKey(const ValueKey('music-playback-settings-sheet')),
       findsOneWidget,
     );
-    expect(find.text('显示方式'), findsNothing);
+    // 未注入 appearance：显示方式芯片仍可用（含第三芯片），但样式区隐藏。
+    expect(find.text('显示方式'), findsOneWidget);
+    expect(find.text('桌面悬浮歌词'), findsOneWidget);
+    expect(find.text('顶部胶囊歌词'), findsOneWidget);
+    expect(find.text('状态栏歌词'), findsOneWidget);
     expect(
       find.byKey(const ValueKey('music-desktop-lyrics-mode-panel')),
-      findsNothing,
+      findsOneWidget,
     );
     expect(
       find.byKey(const ValueKey('music-desktop-lyrics-mode-capsule')),
-      findsNothing,
+      findsOneWidget,
     );
+    final statusBarFinder = find.byKey(
+      const ValueKey('music-desktop-lyrics-mode-status-bar'),
+    );
+    expect(statusBarFinder, findsOneWidget);
     expect(
       find.byKey(const ValueKey('music-desktop-lyrics-mode-disabled-hint')),
-      findsNothing,
+      findsOneWidget,
     );
     expect(
       find.byKey(const ValueKey('music-desktop-lyrics-mode-feedback')),
@@ -6726,7 +6763,611 @@ void main() {
       find.byKey(const ValueKey('music-desktop-lyrics-settings-open')),
       findsNothing,
     );
+    expect(
+      find.byKey(const ValueKey('music-desktop-lyrics-status-bar-layout')),
+      findsNothing,
+    );
     expect(desktopLyrics.setDisplayModeCalls, isEmpty);
+
+    // 切到状态栏歌词：仅保存模式偏好；无 appearance 仍不显示布局区/兜底按钮。
+    await tester.ensureVisible(statusBarFinder);
+    await tester.pumpAndSettle();
+    await tester.tap(statusBarFinder);
+    await tester.pumpAndSettle();
+    expect(desktopLyrics.setDisplayModeCalls, [
+      MusicDesktopLyricsMode.statusBar,
+    ]);
+    expect(desktopLyrics.mode.value, MusicDesktopLyricsMode.statusBar);
+    expect(desktopLyrics.enabled.value, isFalse);
+    expect(
+      find.byKey(const ValueKey('music-desktop-lyrics-status-bar-layout')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey('music-desktop-lyrics-status-bar-hint')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(
+        const ValueKey('music-desktop-lyrics-status-bar-width-slider'),
+      ),
+      findsNothing,
+    );
+    expect(
+      find.byKey(
+        const ValueKey('music-desktop-lyrics-status-bar-fallback-capsule'),
+      ),
+      findsNothing,
+    );
+    expect(find.text('状态栏歌词布局'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('播放设置面板显示方式：状态栏歌词芯片可切换并复用关闭态/开启态/失败反馈', (tester) async {
+    final handle = tester.ensureSemantics();
+    try {
+      final track = _track('status-mode', title: '状态栏模式');
+      final player = _FakePlayer(current: track);
+      final store = _FakeLibraryStore(tracks: [track]);
+      final lyricsStore = _FakeLyricsStore();
+      final appearance = MusicAppearanceStore(library: store);
+      final desktopLyrics = _FakeDesktopLyrics();
+      addTearDown(desktopLyrics.dispose);
+      await _pumpPage(
+        tester,
+        player: player,
+        store: store,
+        lyricsStore: lyricsStore,
+        appearance: appearance,
+        desktopLyrics: desktopLyrics,
+      );
+      await _openPlaybackSettings(tester);
+      final panelFinder = find.byKey(
+        const ValueKey('music-desktop-lyrics-mode-panel'),
+      );
+      final capsuleFinder = find.byKey(
+        const ValueKey('music-desktop-lyrics-mode-capsule'),
+      );
+      final statusBarFinder = find.byKey(
+        const ValueKey('music-desktop-lyrics-mode-status-bar'),
+      );
+      final layoutFinder = find.byKey(
+        const ValueKey('music-desktop-lyrics-status-bar-layout'),
+      );
+      final feedbackFinder = find.byKey(
+        const ValueKey('music-desktop-lyrics-mode-feedback'),
+      );
+      final disabledHintFinder = find.byKey(
+        const ValueKey('music-desktop-lyrics-mode-disabled-hint'),
+      );
+      await tester.ensureVisible(statusBarFinder);
+      await tester.pumpAndSettle();
+      expect(tester.widget<ChoiceChip>(statusBarFinder).selected, isFalse);
+      expect(layoutFinder, findsNothing);
+
+      // 关闭态：点击第三芯片仅保存模式偏好，选中并显示布局区。
+      await tester.tap(statusBarFinder);
+      await tester.pumpAndSettle();
+      expect(desktopLyrics.setDisplayModeCalls, [
+        MusicDesktopLyricsMode.statusBar,
+      ]);
+      expect(desktopLyrics.mode.value, MusicDesktopLyricsMode.statusBar);
+      expect(desktopLyrics.enabled.value, isFalse);
+      expect(tester.widget<ChoiceChip>(statusBarFinder).selected, isTrue);
+      expect(tester.widget<ChoiceChip>(panelFinder).selected, isFalse);
+      expect(tester.widget<ChoiceChip>(capsuleFinder).selected, isFalse);
+      expect(
+        tester.getSemantics(statusBarFinder).flagsCollection.isSelected,
+        Tristate.isTrue,
+      );
+      expect(feedbackFinder, findsNothing);
+      expect(disabledHintFinder, findsOneWidget);
+      expect(layoutFinder, findsOneWidget);
+
+      // 开启态切回面板：布局区与关闭态提示隐藏。
+      desktopLyrics.setEnabled(true);
+      await tester.pump();
+      expect(disabledHintFinder, findsNothing);
+      await _tapSheetControl(tester, 'music-desktop-lyrics-mode-panel');
+      expect(desktopLyrics.setDisplayModeCalls, [
+        MusicDesktopLyricsMode.statusBar,
+        MusicDesktopLyricsMode.panel,
+      ]);
+      expect(desktopLyrics.mode.value, MusicDesktopLyricsMode.panel);
+      expect(desktopLyrics.enabled.value, isTrue);
+      expect(tester.widget<ChoiceChip>(panelFinder).selected, isTrue);
+      expect(layoutFinder, findsNothing);
+      expect(feedbackFinder, findsNothing);
+
+      // 再切状态栏成功。
+      await _tapSheetControl(tester, 'music-desktop-lyrics-mode-status-bar');
+      expect(
+        desktopLyrics.setDisplayModeCalls.last,
+        MusicDesktopLyricsMode.statusBar,
+      );
+      expect(desktopLyrics.mode.value, MusicDesktopLyricsMode.statusBar);
+      expect(desktopLyrics.enabled.value, isTrue);
+      expect(layoutFinder, findsOneWidget);
+      expect(feedbackFinder, findsNothing);
+
+      // 注入失败：显示失败反馈、禁用并选中新芯片，布局区仍按当前模式显示。
+      desktopLyrics.setDisplayModeOutcome = MusicDesktopLyricsOutcome.failed;
+      await _tapSheetControl(tester, 'music-desktop-lyrics-mode-status-bar');
+      expect(
+        desktopLyrics.setDisplayModeCalls.last,
+        MusicDesktopLyricsMode.statusBar,
+      );
+      expect(desktopLyrics.mode.value, MusicDesktopLyricsMode.statusBar);
+      expect(desktopLyrics.enabled.value, isFalse);
+      expect(tester.widget<ChoiceChip>(statusBarFinder).selected, isTrue);
+      expect(find.text('桌面歌词开启失败'), findsOneWidget);
+      expect(feedbackFinder, findsOneWidget);
+      expect(disabledHintFinder, findsOneWidget);
+      expect(layoutFinder, findsOneWidget);
+
+      // 异常同样映射为失败反馈，不抛出。
+      desktopLyrics.setDisplayModeOutcome = null;
+      desktopLyrics.setDisplayModeError = StateError('channel broke');
+      await _tapSheetControl(tester, 'music-desktop-lyrics-mode-panel');
+      expect(
+        desktopLyrics.setDisplayModeCalls.last,
+        MusicDesktopLyricsMode.panel,
+      );
+      expect(desktopLyrics.mode.value, MusicDesktopLyricsMode.statusBar);
+      expect(find.text('桌面歌词开启失败'), findsOneWidget);
+      expect(feedbackFinder, findsOneWidget);
+      expect(disabledHintFinder, findsOneWidget);
+
+      // 权限拒绝映射沿用现有反馈。
+      desktopLyrics.setDisplayModeError = null;
+      desktopLyrics.setDisplayModeOutcome =
+          MusicDesktopLyricsOutcome.permissionDenied;
+      await _tapSheetControl(tester, 'music-desktop-lyrics-mode-panel');
+      expect(desktopLyrics.mode.value, MusicDesktopLyricsMode.panel);
+      expect(find.text('未获得悬浮窗权限，桌面歌词未开启'), findsOneWidget);
+      expect(feedbackFinder, findsOneWidget);
+      expect(layoutFinder, findsNothing);
+
+      // 成功切换后清空反馈。
+      desktopLyrics.setDisplayModeOutcome = null;
+      desktopLyrics.setEnabled(true);
+      await tester.pump();
+      await _tapSheetControl(tester, 'music-desktop-lyrics-mode-status-bar');
+      expect(desktopLyrics.mode.value, MusicDesktopLyricsMode.statusBar);
+      expect(desktopLyrics.enabled.value, isTrue);
+      expect(feedbackFinder, findsNothing);
+      expect(disabledHintFinder, findsNothing);
+      expect(tester.takeException(), isNull);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  testWidgets('状态栏歌词布局区：默认读数/滑杆范围、实时写入持久化，切换模式隐藏', (tester) async {
+    final track = _track('status-layout', title: '布局曲');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore();
+    final appearance = MusicAppearanceStore(library: store);
+    final desktopLyrics = _FakeDesktopLyrics(
+      enabled: true,
+      initialMode: MusicDesktopLyricsMode.statusBar,
+    );
+    addTearDown(desktopLyrics.dispose);
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: appearance,
+      desktopLyrics: desktopLyrics,
+    );
+    await _openPlaybackSettings(tester);
+    final layoutFinder = find.byKey(
+      const ValueKey('music-desktop-lyrics-status-bar-layout'),
+    );
+    await tester.ensureVisible(layoutFinder);
+    await tester.pumpAndSettle();
+    expect(layoutFinder, findsOneWidget);
+    expect(find.text('状态栏歌词布局'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('music-desktop-lyrics-status-bar-hint')),
+      findsOneWidget,
+    );
+    expect(
+      find.text('透明文字条悬浮在状态栏区域，可调整位置与宽度避开时间、图标和挖孔；触摸可穿透，不影响下拉通知栏'),
+      findsOneWidget,
+    );
+    expect(find.text('显示宽度'), findsOneWidget);
+    expect(find.text('水平位置'), findsOneWidget);
+    expect(find.text('垂直位置'), findsOneWidget);
+    expect(
+      find.byKey(
+        const ValueKey('music-desktop-lyrics-status-bar-fallback-hint'),
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('若歌词被系统状态栏遮挡或看不清，可改用顶部胶囊兜底'), findsOneWidget);
+    expect(find.text('使用顶部胶囊兜底'), findsOneWidget);
+    final fallbackFinder = find.byKey(
+      const ValueKey('music-desktop-lyrics-status-bar-fallback-capsule'),
+    );
+    expect(fallbackFinder, findsOneWidget);
+
+    final widthSliderFinder = find.byKey(
+      const ValueKey('music-desktop-lyrics-status-bar-width-slider'),
+    );
+    final horizontalSliderFinder = find.byKey(
+      const ValueKey('music-desktop-lyrics-status-bar-horizontal-slider'),
+    );
+    final verticalSliderFinder = find.byKey(
+      const ValueKey('music-desktop-lyrics-status-bar-vertical-slider'),
+    );
+    final widthValueFinder = find.byKey(
+      const ValueKey('music-desktop-lyrics-status-bar-width-value'),
+    );
+    final horizontalValueFinder = find.byKey(
+      const ValueKey('music-desktop-lyrics-status-bar-horizontal-value'),
+    );
+    final verticalValueFinder = find.byKey(
+      const ValueKey('music-desktop-lyrics-status-bar-vertical-value'),
+    );
+
+    // 默认值：宽度 60%、水平 0 dp、垂直 0 dp。
+    final widthSlider = tester.widget<Slider>(widthSliderFinder);
+    expect(widthSlider.value, 0.6);
+    expect(widthSlider.min, 0.3);
+    expect(widthSlider.max, 1.0);
+    expect(widthSlider.divisions, 14);
+    final horizontalSlider = tester.widget<Slider>(horizontalSliderFinder);
+    expect(horizontalSlider.value, 0.0);
+    expect(horizontalSlider.min, -120.0);
+    expect(horizontalSlider.max, 120.0);
+    expect(horizontalSlider.divisions, 24);
+    final verticalSlider = tester.widget<Slider>(verticalSliderFinder);
+    expect(verticalSlider.value, 0.0);
+    expect(verticalSlider.min, -12.0);
+    expect(verticalSlider.max, 12.0);
+    expect(verticalSlider.divisions, 24);
+    expect(widthSlider.label, '显示宽度');
+    expect(widthSlider.semanticFormatterCallback?.call(0.6), '60%');
+    expect(widthSlider.semanticFormatterCallback?.call(1.0), '100%');
+    expect(horizontalSlider.label, '水平位置');
+    expect(horizontalSlider.semanticFormatterCallback?.call(30), '+30 dp');
+    expect(horizontalSlider.semanticFormatterCallback?.call(-40), '-40 dp');
+    expect(horizontalSlider.semanticFormatterCallback?.call(0), '0 dp');
+    expect(verticalSlider.label, '垂直位置');
+    expect(verticalSlider.semanticFormatterCallback?.call(-3), '-3 dp');
+    expect(verticalSlider.semanticFormatterCallback?.call(2), '+2 dp');
+    expect(tester.widget<Text>(widthValueFinder).data, '60%');
+    expect(tester.widget<Text>(horizontalValueFinder).data, '0 dp');
+    expect(tester.widget<Text>(verticalValueFinder).data, '0 dp');
+    for (final readout in [
+      widthValueFinder,
+      horizontalValueFinder,
+      verticalValueFinder,
+    ]) {
+      expect(
+        find.ancestor(of: readout, matching: find.byType(ExcludeSemantics)),
+        findsOneWidget,
+      );
+    }
+    // 滑杆与兜底按钮触控高度不小于 48dp。
+    for (final finder in [
+      widthSliderFinder,
+      horizontalSliderFinder,
+      verticalSliderFinder,
+      fallbackFinder,
+    ]) {
+      expect(tester.getSize(finder).height, greaterThanOrEqualTo(48.0));
+    }
+    expect(tester.getSize(fallbackFinder).width, greaterThanOrEqualTo(48.0));
+
+    // 宽度：0.6 -> 0.75，读数与持久化同步。
+    tester.widget<Slider>(widthSliderFinder).onChanged!(0.75);
+    await tester.pumpAndSettle();
+    expect(appearance.desktopLyricsStyle.value.statusBarWidthFraction, 0.75);
+    expect(tester.widget<Text>(widthValueFinder).data, '75%');
+    expect(tester.widget<Slider>(widthSliderFinder).value, 0.75);
+    expect(store.savedDesktopLyricsStyles, hasLength(1));
+    expect(store.savedDesktopLyricsStyles.last['statusBarWidthFraction'], 0.75);
+    expect(store.savedDesktopLyricsStyles.last['fontSize'], 20.0);
+    expect(store.savedDesktopLyricsStyles.last['baseColor'], 'auto');
+
+    // 水平：+30 dp / -40 dp，保留宽度且读数带符号格式。
+    tester.widget<Slider>(horizontalSliderFinder).onChanged!(30);
+    await tester.pumpAndSettle();
+    expect(appearance.desktopLyricsStyle.value.statusBarHorizontalOffset, 30.0);
+    expect(tester.widget<Text>(horizontalValueFinder).data, '+30 dp');
+    expect(tester.widget<Slider>(horizontalSliderFinder).value, 30.0);
+    expect(store.savedDesktopLyricsStyles, hasLength(2));
+    expect(store.savedDesktopLyricsStyles.last['statusBarWidthFraction'], 0.75);
+    expect(
+      store.savedDesktopLyricsStyles.last['statusBarHorizontalOffset'],
+      30.0,
+    );
+
+    tester.widget<Slider>(horizontalSliderFinder).onChanged!(-40);
+    await tester.pumpAndSettle();
+    expect(
+      appearance.desktopLyricsStyle.value.statusBarHorizontalOffset,
+      -40.0,
+    );
+    expect(tester.widget<Text>(horizontalValueFinder).data, '-40 dp');
+    expect(
+      store.savedDesktopLyricsStyles.last['statusBarHorizontalOffset'],
+      -40.0,
+    );
+
+    // 垂直：-3 dp / +2 dp。
+    tester.widget<Slider>(verticalSliderFinder).onChanged!(-3);
+    await tester.pumpAndSettle();
+    expect(appearance.desktopLyricsStyle.value.statusBarVerticalOffset, -3.0);
+    expect(tester.widget<Text>(verticalValueFinder).data, '-3 dp');
+    expect(store.savedDesktopLyricsStyles, hasLength(4));
+    expect(
+      store.savedDesktopLyricsStyles.last['statusBarVerticalOffset'],
+      -3.0,
+    );
+    expect(
+      store.savedDesktopLyricsStyles.last['statusBarHorizontalOffset'],
+      -40.0,
+    );
+
+    tester.widget<Slider>(verticalSliderFinder).onChanged!(2);
+    await tester.pumpAndSettle();
+    expect(appearance.desktopLyricsStyle.value.statusBarVerticalOffset, 2.0);
+    expect(tester.widget<Text>(verticalValueFinder).data, '+2 dp');
+    expect(store.savedDesktopLyricsStyles.last['statusBarVerticalOffset'], 2.0);
+
+    // 外部更新 notifier 时读数与滑杆实时跟随。
+    appearance.desktopLyricsStyle.value = appearance.desktopLyricsStyle.value
+        .copyWith(statusBarWidthFraction: 0.9, statusBarVerticalOffset: 5);
+    await tester.pump();
+    expect(tester.widget<Slider>(widthSliderFinder).value, 0.9);
+    expect(tester.widget<Text>(widthValueFinder).data, '90%');
+    expect(tester.widget<Slider>(verticalSliderFinder).value, 5.0);
+    expect(tester.widget<Text>(verticalValueFinder).data, '+5 dp');
+
+    // 切到其他模式隐藏布局区，样式值保持不变。
+    await _tapSheetControl(tester, 'music-desktop-lyrics-mode-capsule');
+    expect(layoutFinder, findsNothing);
+    expect(widthSliderFinder, findsNothing);
+    expect(horizontalSliderFinder, findsNothing);
+    expect(verticalSliderFinder, findsNothing);
+    expect(fallbackFinder, findsNothing);
+    expect(find.text('状态栏歌词布局'), findsNothing);
+    expect(appearance.desktopLyricsStyle.value.statusBarWidthFraction, 0.9);
+    await _tapSheetControl(tester, 'music-desktop-lyrics-mode-panel');
+    expect(layoutFinder, findsNothing);
+    // 切回状态栏重新显示并读取最新值。
+    await _tapSheetControl(tester, 'music-desktop-lyrics-mode-status-bar');
+    expect(layoutFinder, findsOneWidget);
+    expect(tester.widget<Slider>(widthSliderFinder).value, 0.9);
+    expect(tester.widget<Text>(widthValueFinder).data, '90%');
+    expect(tester.widget<Slider>(horizontalSliderFinder).value, -40.0);
+    expect(tester.widget<Text>(verticalValueFinder).data, '+5 dp');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('状态栏歌词布局区：初始值读取样式、兜底按钮切换胶囊并复用失败/权限反馈', (tester) async {
+    final track = _track('status-fallback', title: '兜底曲');
+    final player = _FakePlayer(current: track);
+    final store = _FakeLibraryStore(tracks: [track]);
+    final lyricsStore = _FakeLyricsStore();
+    final appearance = MusicAppearanceStore(
+      library: store,
+      initialDesktopLyricsStyle: const MusicDesktopLyricsStyle(
+        statusBarWidthFraction: 0.8,
+        statusBarHorizontalOffset: 50,
+        statusBarVerticalOffset: -4,
+      ),
+    );
+    final desktopLyrics = _FakeDesktopLyrics(
+      enabled: true,
+      initialMode: MusicDesktopLyricsMode.statusBar,
+    );
+    addTearDown(desktopLyrics.dispose);
+    await _pumpPage(
+      tester,
+      player: player,
+      store: store,
+      lyricsStore: lyricsStore,
+      appearance: appearance,
+      desktopLyrics: desktopLyrics,
+    );
+    await _openPlaybackSettings(tester);
+    final layoutFinder = find.byKey(
+      const ValueKey('music-desktop-lyrics-status-bar-layout'),
+    );
+    await tester.ensureVisible(layoutFinder);
+    await tester.pumpAndSettle();
+    expect(layoutFinder, findsOneWidget);
+    // 初始读数来自 appearance.desktopLyricsStyle。
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(
+              const ValueKey('music-desktop-lyrics-status-bar-width-value'),
+            ),
+          )
+          .data,
+      '80%',
+    );
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(
+              const ValueKey(
+                'music-desktop-lyrics-status-bar-horizontal-value',
+              ),
+            ),
+          )
+          .data,
+      '+50 dp',
+    );
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(
+              const ValueKey('music-desktop-lyrics-status-bar-vertical-value'),
+            ),
+          )
+          .data,
+      '-4 dp',
+    );
+    expect(
+      tester
+          .widget<Slider>(
+            find.byKey(
+              const ValueKey('music-desktop-lyrics-status-bar-width-slider'),
+            ),
+          )
+          .value,
+      0.8,
+    );
+    expect(
+      tester
+          .widget<Slider>(
+            find.byKey(
+              const ValueKey(
+                'music-desktop-lyrics-status-bar-horizontal-slider',
+              ),
+            ),
+          )
+          .value,
+      50.0,
+    );
+    expect(
+      tester
+          .widget<Slider>(
+            find.byKey(
+              const ValueKey('music-desktop-lyrics-status-bar-vertical-slider'),
+            ),
+          )
+          .value,
+      -4.0,
+    );
+
+    final fallbackFinder = find.byKey(
+      const ValueKey('music-desktop-lyrics-status-bar-fallback-capsule'),
+    );
+    final capsuleFinder = find.byKey(
+      const ValueKey('music-desktop-lyrics-mode-capsule'),
+    );
+    final statusBarFinder = find.byKey(
+      const ValueKey('music-desktop-lyrics-mode-status-bar'),
+    );
+    final feedbackFinder = find.byKey(
+      const ValueKey('music-desktop-lyrics-mode-feedback'),
+    );
+    final disabledHintFinder = find.byKey(
+      const ValueKey('music-desktop-lyrics-mode-disabled-hint'),
+    );
+
+    // 兜底按钮：调用 setDisplayMode(capsule)，更新芯片选择并隐藏布局区。
+    await tester.ensureVisible(fallbackFinder);
+    await tester.pumpAndSettle();
+    expect(desktopLyrics.setDisplayModeCalls, isEmpty);
+    await tester.tap(fallbackFinder);
+    await tester.pumpAndSettle();
+    expect(desktopLyrics.setDisplayModeCalls, [MusicDesktopLyricsMode.capsule]);
+    expect(desktopLyrics.mode.value, MusicDesktopLyricsMode.capsule);
+    expect(desktopLyrics.enabled.value, isTrue);
+    expect(tester.widget<ChoiceChip>(capsuleFinder).selected, isTrue);
+    expect(tester.widget<ChoiceChip>(statusBarFinder).selected, isFalse);
+    expect(layoutFinder, findsNothing);
+    expect(feedbackFinder, findsNothing);
+    expect(disabledHintFinder, findsNothing);
+
+    // 失败：复用现有反馈与关闭态提示，仍选中新模式。
+    await _tapSheetControl(tester, 'music-desktop-lyrics-mode-status-bar');
+    expect(layoutFinder, findsOneWidget);
+    desktopLyrics.setDisplayModeOutcome = MusicDesktopLyricsOutcome.failed;
+    await tester.ensureVisible(fallbackFinder);
+    await tester.pumpAndSettle();
+    await tester.tap(fallbackFinder);
+    await tester.pumpAndSettle();
+    expect(
+      desktopLyrics.setDisplayModeCalls.last,
+      MusicDesktopLyricsMode.capsule,
+    );
+    expect(desktopLyrics.mode.value, MusicDesktopLyricsMode.capsule);
+    expect(desktopLyrics.enabled.value, isFalse);
+    expect(tester.widget<ChoiceChip>(capsuleFinder).selected, isTrue);
+    expect(tester.widget<ChoiceChip>(statusBarFinder).selected, isFalse);
+    expect(find.text('桌面歌词开启失败'), findsOneWidget);
+    expect(feedbackFinder, findsOneWidget);
+    expect(disabledHintFinder, findsOneWidget);
+    expect(layoutFinder, findsNothing);
+
+    // 权限拒绝同样复用现有反馈。
+    await _tapSheetControl(tester, 'music-desktop-lyrics-mode-status-bar');
+    desktopLyrics.setDisplayModeOutcome =
+        MusicDesktopLyricsOutcome.permissionDenied;
+    await _tapSheetControl(tester, 'music-desktop-lyrics-mode-status-bar');
+    expect(desktopLyrics.mode.value, MusicDesktopLyricsMode.statusBar);
+    expect(find.text('未获得悬浮窗权限，桌面歌词未开启'), findsOneWidget);
+    await tester.ensureVisible(fallbackFinder);
+    await tester.pumpAndSettle();
+    await tester.tap(fallbackFinder);
+    await tester.pumpAndSettle();
+    expect(
+      desktopLyrics.setDisplayModeCalls.last,
+      MusicDesktopLyricsMode.capsule,
+    );
+    expect(desktopLyrics.mode.value, MusicDesktopLyricsMode.capsule);
+    expect(find.text('未获得悬浮窗权限，桌面歌词未开启'), findsOneWidget);
+    expect(feedbackFinder, findsOneWidget);
+    expect(disabledHintFinder, findsOneWidget);
+    expect(layoutFinder, findsNothing);
+
+    // 恢复成功切换后清空反馈，切回状态栏显示布局区。
+    desktopLyrics.setDisplayModeOutcome = null;
+    desktopLyrics.setEnabled(true);
+    await tester.pump();
+    await _tapSheetControl(tester, 'music-desktop-lyrics-mode-status-bar');
+    expect(desktopLyrics.mode.value, MusicDesktopLyricsMode.statusBar);
+    expect(feedbackFinder, findsNothing);
+    expect(disabledHintFinder, findsNothing);
+    expect(layoutFinder, findsOneWidget);
+
+    // desktopLyrics 为空（即使外观存在）时隐藏显示方式、布局区与兜底按钮。
+    await tester.tap(
+      find.byKey(const ValueKey('music-playback-settings-close')),
+    );
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(
+      _app(
+        Scaffold(
+          body: MusicPlaybackSettingsSheet(
+            player: player,
+            appearance: appearance,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('music-playback-settings-sheet')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('music-desktop-lyrics-mode-panel')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey('music-desktop-lyrics-mode-status-bar')),
+      findsNothing,
+    );
+    expect(layoutFinder, findsNothing);
+    expect(fallbackFinder, findsNothing);
+    expect(
+      find.byKey(const ValueKey('music-desktop-lyrics-status-bar-hint')),
+      findsNothing,
+    );
+    expect(find.text('桌面歌词样式'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -6791,6 +7432,44 @@ void main() {
     expect(capsuleAfter.selectedColor, Colors.black);
     expect(capsuleAfter.labelStyle?.color, Colors.white);
     expect(capsuleAfter.backgroundColor, Colors.white);
+
+    // 状态栏歌词：第三芯片高对比选中态、滑杆与兜底按钮沿用墨水屏配色。
+    final statusBarFinder = find.byKey(
+      const ValueKey('music-desktop-lyrics-mode-status-bar'),
+    );
+    await tester.ensureVisible(statusBarFinder);
+    await tester.pumpAndSettle();
+    await tester.tap(statusBarFinder);
+    await tester.pumpAndSettle();
+    final statusBarChip = tester.widget<ChoiceChip>(statusBarFinder);
+    expect(statusBarChip.selected, isTrue);
+    expect(statusBarChip.selectedColor, Colors.black);
+    expect(statusBarChip.labelStyle?.color, Colors.white);
+    expect(statusBarChip.backgroundColor, Colors.white);
+    final fallbackFinder = find.byKey(
+      const ValueKey('music-desktop-lyrics-status-bar-fallback-capsule'),
+    );
+    await tester.ensureVisible(fallbackFinder);
+    await tester.pumpAndSettle();
+    for (final key in const [
+      'music-desktop-lyrics-status-bar-width-slider',
+      'music-desktop-lyrics-status-bar-horizontal-slider',
+      'music-desktop-lyrics-status-bar-vertical-slider',
+    ]) {
+      final slider = tester.widget<Slider>(find.byKey(ValueKey(key)));
+      expect(slider.activeColor, palette.accentFill, reason: key);
+      expect(slider.inactiveColor, const Color(0xFFBDBDBD), reason: key);
+      expect(slider.thumbColor, palette.accentFill, reason: key);
+    }
+    final fallbackButton = tester.widget<OutlinedButton>(fallbackFinder);
+    expect(
+      fallbackButton.style?.foregroundColor?.resolve(<WidgetState>{}),
+      palette.ink,
+    );
+    expect(
+      fallbackButton.style?.side?.resolve(<WidgetState>{})?.color,
+      Colors.black,
+    );
     expect(tester.takeException(), isNull);
   });
 
@@ -6848,7 +7527,7 @@ void main() {
         expect(find.text('Desktop overlay'), findsOneWidget, reason: tag);
         expect(find.text('Top capsule'), findsOneWidget, reason: tag);
         expect(
-          find.textContaining('Both modes share the overlay permission'),
+          find.textContaining('All three modes share the overlay permission'),
           findsOneWidget,
           reason: tag,
         );
@@ -6861,7 +7540,7 @@ void main() {
         expect(find.text('显示方式'), findsOneWidget, reason: tag);
         expect(find.text('桌面悬浮歌词'), findsOneWidget, reason: tag);
         expect(find.text('顶部胶囊歌词'), findsOneWidget, reason: tag);
-        expect(find.textContaining('两种方式共用悬浮窗权限'), findsOneWidget, reason: tag);
+        expect(find.textContaining('三种方式共用悬浮窗权限'), findsOneWidget, reason: tag);
         expect(find.textContaining('桌面歌词当前已关闭'), findsOneWidget, reason: tag);
       }
       final disabledHintFinder = find.byKey(
@@ -6945,6 +7624,421 @@ void main() {
     }
   });
 
+  testWidgets('播放设置面板状态栏歌词布局 320×360 + 2.0/3.0 字号中/繁/英不溢出且可操作', (tester) async {
+    final configs = <({double scale, Locale locale, String tag})>[
+      (scale: 2.0, locale: const Locale('zh', 'CN'), tag: 'zh 2.0'),
+      (scale: 3.0, locale: const Locale('zh', 'CN'), tag: 'zh 3.0'),
+      (
+        scale: 2.0,
+        locale: AppLocalizations.traditionalChineseLocale,
+        tag: 'zh_TW 2.0',
+      ),
+      (
+        scale: 3.0,
+        locale: AppLocalizations.traditionalChineseLocale,
+        tag: 'zh_TW 3.0',
+      ),
+      (scale: 2.0, locale: const Locale('en', 'US'), tag: 'en 2.0'),
+      (scale: 3.0, locale: const Locale('en', 'US'), tag: 'en 3.0'),
+    ];
+    for (final config in configs) {
+      final tag = config.tag;
+      final isEn = config.locale.languageCode == 'en';
+      final isHant = config.locale.scriptCode == 'Hant';
+      final track = _track(
+        'status-narrow-${tag.replaceAll(' ', '-')}',
+        title: isEn
+            ? 'Narrow status bar track'
+            : isHant
+            ? '窄屏狀態列歌詞'
+            : '窄屏状态栏歌词',
+      );
+      final player = _FakePlayer(current: track);
+      final store = _FakeLibraryStore(tracks: [track]);
+      final lyricsStore = _FakeLyricsStore();
+      final appearance = MusicAppearanceStore(library: store);
+      final desktopLyrics = _FakeDesktopLyrics(
+        initialMode: MusicDesktopLyricsMode.statusBar,
+      );
+      await _pumpPage(
+        tester,
+        player: player,
+        store: store,
+        lyricsStore: lyricsStore,
+        appearance: appearance,
+        desktopLyrics: desktopLyrics,
+        textScale: config.scale,
+        size: const Size(320, 360),
+        locale: config.locale,
+      );
+      expect(tester.takeException(), isNull, reason: tag);
+      await _openPlaybackSettings(tester);
+      final sheet = find.byKey(const ValueKey('music-playback-settings-sheet'));
+      final sheetRect = tester.getRect(sheet);
+      expect(sheetRect.width, lessThanOrEqualTo(320.5), reason: tag);
+      expect(
+        sheetRect.height,
+        lessThanOrEqualTo(360 * 0.85 + 0.5),
+        reason: tag,
+      );
+      final layoutFinder = find.byKey(
+        const ValueKey('music-desktop-lyrics-status-bar-layout'),
+      );
+      await tester.ensureVisible(layoutFinder);
+      await tester.pumpAndSettle();
+      expect(layoutFinder, findsOneWidget, reason: tag);
+      expect(tester.takeException(), isNull, reason: tag);
+      final layoutRect = tester.getRect(layoutFinder);
+      expect(
+        layoutRect.left,
+        greaterThanOrEqualTo(sheetRect.left - 0.5),
+        reason: tag,
+      );
+      expect(
+        layoutRect.right,
+        lessThanOrEqualTo(sheetRect.right + 0.5),
+        reason: tag,
+      );
+      // 三语标题/标签/兜底文案。
+      if (isEn) {
+        expect(
+          find.text('Status bar lyrics layout'),
+          findsOneWidget,
+          reason: tag,
+        );
+        expect(find.text('Width'), findsOneWidget, reason: tag);
+        expect(find.text('Horizontal position'), findsOneWidget, reason: tag);
+        expect(find.text('Vertical position'), findsOneWidget, reason: tag);
+        expect(find.text('Use top capsule'), findsOneWidget, reason: tag);
+        expect(
+          find.text(
+            'If the system status bar hides the lyrics or they are hard to read, switch to the top capsule as a fallback.',
+          ),
+          findsOneWidget,
+          reason: tag,
+        );
+      } else if (isHant) {
+        expect(find.text('狀態列歌詞佈局'), findsOneWidget, reason: tag);
+        expect(find.text('顯示寬度'), findsOneWidget, reason: tag);
+        expect(find.text('水平位置'), findsOneWidget, reason: tag);
+        expect(find.text('垂直位置'), findsOneWidget, reason: tag);
+        expect(find.text('使用頂部膠囊兜底'), findsOneWidget, reason: tag);
+        expect(
+          find.text('若歌詞被系統狀態列遮擋或看不清，可改用頂部膠囊兜底'),
+          findsOneWidget,
+          reason: tag,
+        );
+      } else {
+        expect(find.text('状态栏歌词布局'), findsOneWidget, reason: tag);
+        expect(find.text('显示宽度'), findsOneWidget, reason: tag);
+        expect(find.text('水平位置'), findsOneWidget, reason: tag);
+        expect(find.text('垂直位置'), findsOneWidget, reason: tag);
+        expect(find.text('使用顶部胶囊兜底'), findsOneWidget, reason: tag);
+        expect(
+          find.text('若歌词被系统状态栏遮挡或看不清，可改用顶部胶囊兜底'),
+          findsOneWidget,
+          reason: tag,
+        );
+      }
+      // 三芯片可见且状态栏歌词选中。
+      for (final key in const [
+        'music-desktop-lyrics-mode-panel',
+        'music-desktop-lyrics-mode-capsule',
+        'music-desktop-lyrics-mode-status-bar',
+      ]) {
+        final chipFinder = find.byKey(ValueKey(key));
+        await tester.ensureVisible(chipFinder);
+        await tester.pumpAndSettle();
+        final chipRect = tester.getRect(chipFinder);
+        expect(
+          chipRect.left,
+          greaterThanOrEqualTo(sheetRect.left - 0.5),
+          reason: '$tag $key',
+        );
+        expect(
+          chipRect.right,
+          lessThanOrEqualTo(sheetRect.right + 0.5),
+          reason: '$tag $key',
+        );
+        expect(tester.getSize(chipFinder).height, greaterThanOrEqualTo(48.0));
+      }
+      expect(
+        tester
+            .widget<ChoiceChip>(
+              find.byKey(
+                const ValueKey('music-desktop-lyrics-mode-status-bar'),
+              ),
+            )
+            .selected,
+        isTrue,
+        reason: tag,
+      );
+      // 滑杆与读数默认值可见、不超出面板左右边界且触控高度 ≥48dp。
+      for (final key in const [
+        'music-desktop-lyrics-status-bar-width-slider',
+        'music-desktop-lyrics-status-bar-horizontal-slider',
+        'music-desktop-lyrics-status-bar-vertical-slider',
+      ]) {
+        final sliderFinder = find.byKey(ValueKey(key));
+        await tester.ensureVisible(sliderFinder);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull, reason: '$tag $key');
+        final rect = tester.getRect(sliderFinder);
+        expect(
+          rect.left,
+          greaterThanOrEqualTo(sheetRect.left - 0.5),
+          reason: '$tag $key',
+        );
+        expect(
+          rect.right,
+          lessThanOrEqualTo(sheetRect.right + 0.5),
+          reason: '$tag $key',
+        );
+        expect(
+          rect.bottom,
+          lessThanOrEqualTo(sheetRect.bottom + 0.5),
+          reason: '$tag $key',
+        );
+        expect(rect.height, greaterThanOrEqualTo(48.0), reason: '$tag $key');
+      }
+      final widthValueFinder = find.byKey(
+        const ValueKey('music-desktop-lyrics-status-bar-width-value'),
+      );
+      expect(tester.widget<Text>(widthValueFinder).data, '60%', reason: tag);
+      // 操作宽度滑杆：即时写入并更新读数。
+      await tester.ensureVisible(
+        find.byKey(
+          const ValueKey('music-desktop-lyrics-status-bar-width-slider'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      tester
+          .widget<Slider>(
+            find.byKey(
+              const ValueKey('music-desktop-lyrics-status-bar-width-slider'),
+            ),
+          )
+          .onChanged!(0.45);
+      await tester.pumpAndSettle();
+      expect(
+        appearance.desktopLyricsStyle.value.statusBarWidthFraction,
+        0.45,
+        reason: tag,
+      );
+      expect(tester.widget<Text>(widthValueFinder).data, '45%', reason: tag);
+      expect(tester.takeException(), isNull, reason: tag);
+      // 兜底按钮可滚动可见、不溢出且可点击切回顶部胶囊。
+      final fallbackFinder = find.byKey(
+        const ValueKey('music-desktop-lyrics-status-bar-fallback-capsule'),
+      );
+      // 大字号下按钮可能高于视口：底部对齐滚动到可见，仍可滚动查看且不溢出。
+      await Scrollable.ensureVisible(
+        tester.element(fallbackFinder),
+        alignment: 1.0,
+        duration: Duration.zero,
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull, reason: tag);
+      final fallbackRect = tester.getRect(fallbackFinder);
+      expect(
+        fallbackRect.left,
+        greaterThanOrEqualTo(sheetRect.left - 0.5),
+        reason: tag,
+      );
+      expect(
+        fallbackRect.right,
+        lessThanOrEqualTo(sheetRect.right + 0.5),
+        reason: tag,
+      );
+      expect(
+        fallbackRect.bottom,
+        lessThanOrEqualTo(sheetRect.bottom + 0.5),
+        reason: tag,
+      );
+      expect(fallbackRect.height, greaterThanOrEqualTo(48.0), reason: tag);
+      expect(fallbackRect.width, greaterThanOrEqualTo(48.0), reason: tag);
+      await tester.tap(fallbackFinder);
+      await tester.pumpAndSettle();
+      expect(desktopLyrics.setDisplayModeCalls, [
+        MusicDesktopLyricsMode.capsule,
+      ], reason: tag);
+      expect(
+        desktopLyrics.mode.value,
+        MusicDesktopLyricsMode.capsule,
+        reason: tag,
+      );
+      expect(layoutFinder, findsNothing, reason: tag);
+      // 布局区折叠后关闭态提示仍在滚动视口内，而不是被留在底部样式区。
+      final disabledHintFinder = find.byKey(
+        const ValueKey('music-desktop-lyrics-mode-disabled-hint'),
+      );
+      expect(disabledHintFinder, findsOneWidget, reason: tag);
+      final viewportRect = tester.getRect(
+        find.descendant(
+          of: sheet,
+          matching: find.byType(SingleChildScrollView),
+        ),
+      );
+      final disabledRect = tester.getRect(disabledHintFinder);
+      expect(
+        disabledRect.top,
+        greaterThanOrEqualTo(viewportRect.top - 0.5),
+        reason: tag,
+      );
+      expect(
+        disabledRect.top,
+        lessThanOrEqualTo(viewportRect.bottom - 0.5),
+        reason: tag,
+      );
+      expect(tester.takeException(), isNull, reason: tag);
+      await tester.tap(
+        find.byKey(const ValueKey('music-playback-settings-close')),
+      );
+      await tester.pumpAndSettle();
+      expect(sheet, findsNothing, reason: tag);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      desktopLyrics.dispose();
+    }
+  });
+
+  testWidgets('状态栏兜底切换后窄屏反馈仍在滚动视口内，极值读数不溢出', (tester) async {
+    for (final config in <({Locale locale, String tag})>[
+      (locale: const Locale('zh', 'CN'), tag: 'zh 3.0'),
+      (locale: const Locale('en', 'US'), tag: 'en 3.0'),
+    ]) {
+      final tag = config.tag;
+      final track = _track(
+        'status-narrow-feedback-${tag.replaceAll(' ', '-')}',
+      );
+      final player = _FakePlayer(current: track);
+      final store = _FakeLibraryStore(tracks: [track]);
+      final lyricsStore = _FakeLyricsStore();
+      final appearance = MusicAppearanceStore(library: store);
+      await appearance.setDesktopLyricsStyle(
+        appearance.desktopLyricsStyle.value.copyWith(
+          statusBarWidthFraction: 1.0,
+          statusBarHorizontalOffset: 120,
+          statusBarVerticalOffset: -12,
+        ),
+      );
+      final desktopLyrics = _FakeDesktopLyrics(
+        enabled: true,
+        initialMode: MusicDesktopLyricsMode.statusBar,
+      );
+      await _pumpPage(
+        tester,
+        player: player,
+        store: store,
+        lyricsStore: lyricsStore,
+        appearance: appearance,
+        desktopLyrics: desktopLyrics,
+        textScale: 3.0,
+        size: const Size(320, 360),
+        locale: config.locale,
+      );
+      expect(tester.takeException(), isNull, reason: tag);
+      await _openPlaybackSettings(tester);
+      final sheet = find.byKey(const ValueKey('music-playback-settings-sheet'));
+      final layoutFinder = find.byKey(
+        const ValueKey('music-desktop-lyrics-status-bar-layout'),
+      );
+      await tester.ensureVisible(layoutFinder);
+      await tester.pumpAndSettle();
+      // 极值读数（100% / +120 dp / -12 dp）在 3.0 字号下不溢出。
+      expect(
+        find.descendant(of: layoutFinder, matching: find.text('100%')),
+        findsOneWidget,
+        reason: tag,
+      );
+      expect(
+        find.descendant(of: layoutFinder, matching: find.text('+120 dp')),
+        findsOneWidget,
+        reason: tag,
+      );
+      expect(
+        find.descendant(of: layoutFinder, matching: find.text('-12 dp')),
+        findsOneWidget,
+        reason: tag,
+      );
+      expect(tester.takeException(), isNull, reason: tag);
+      final fallbackFinder = find.byKey(
+        const ValueKey('music-desktop-lyrics-status-bar-fallback-capsule'),
+      );
+      await Scrollable.ensureVisible(
+        tester.element(fallbackFinder),
+        alignment: 1.0,
+        duration: Duration.zero,
+      );
+      await tester.pumpAndSettle();
+      // 开启态兜底失败：反馈出现后应被滚动到视口内可见。
+      desktopLyrics.setDisplayModeOutcome = MusicDesktopLyricsOutcome.failed;
+      await tester.tap(fallbackFinder);
+      await tester.pumpAndSettle();
+      expect(
+        desktopLyrics.setDisplayModeCalls.last,
+        MusicDesktopLyricsMode.capsule,
+        reason: tag,
+      );
+      expect(desktopLyrics.mode.value, MusicDesktopLyricsMode.capsule);
+      expect(desktopLyrics.enabled.value, isFalse);
+      final feedbackFinder = find.byKey(
+        const ValueKey('music-desktop-lyrics-mode-feedback'),
+      );
+      expect(feedbackFinder, findsOneWidget, reason: tag);
+      expect(
+        find.text(
+          config.locale.languageCode == 'en'
+              ? 'Could not enable desktop lyrics'
+              : '桌面歌词开启失败',
+        ),
+        findsOneWidget,
+        reason: tag,
+      );
+      final viewportRect = tester.getRect(
+        find.descendant(
+          of: sheet,
+          matching: find.byType(SingleChildScrollView),
+        ),
+      );
+      final feedbackRect = tester.getRect(feedbackFinder);
+      expect(
+        feedbackRect.top,
+        greaterThanOrEqualTo(viewportRect.top - 0.5),
+        reason: tag,
+      );
+      expect(
+        feedbackRect.top,
+        lessThanOrEqualTo(viewportRect.bottom - 0.5),
+        reason: tag,
+      );
+      // 大字号下反馈本身可能高于视口：至少开头可见，可继续滚动查看。
+      expect(feedbackRect.bottom, greaterThan(viewportRect.top), reason: tag);
+      // 关闭态提示紧随反馈；若反馈已占满视口则位于下方可滚动查看，
+      // 否则其起始部分也应在视口内可见。
+      final disabledHintFinder = find.byKey(
+        const ValueKey('music-desktop-lyrics-mode-disabled-hint'),
+      );
+      expect(disabledHintFinder, findsOneWidget, reason: tag);
+      final disabledRect = tester.getRect(disabledHintFinder);
+      if (feedbackRect.bottom <= viewportRect.bottom) {
+        expect(
+          disabledRect.top,
+          lessThanOrEqualTo(viewportRect.bottom - 0.5),
+          reason: tag,
+        );
+      }
+      expect(tester.takeException(), isNull, reason: tag);
+      await tester.tap(
+        find.byKey(const ValueKey('music-playback-settings-close')),
+      );
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      desktopLyrics.dispose();
+    }
+  });
+
   testWidgets('桌面歌词样式面板：字号/色板/卡拉OK/行数/位置/重置即时生效并持久化，不改全屏样式', (tester) async {
     final handle = tester.ensureSemantics();
     try {
@@ -7003,7 +8097,7 @@ void main() {
       expect(find.text('渐变结束色默认跟随高亮颜色；选择其他颜色后，已唱部分呈卡拉OK式渐变'), findsOneWidget);
       expect(find.text('已唱部分从左到右填充；关闭后当前整行显示高亮颜色'), findsOneWidget);
       expect(
-        find.text('选择位置后桌面悬浮歌词会重新定位，仍可拖动微调；顶部胶囊固定居中，不受位置影响'),
+        find.text('选择位置后桌面悬浮歌词会重新定位，仍可拖动微调；顶部胶囊固定居中、状态栏歌词使用独立位置，均不受此位置影响'),
         findsOneWidget,
       );
 

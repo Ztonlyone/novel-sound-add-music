@@ -280,6 +280,64 @@ MusicDesktopLyricsPosition musicDesktopLyricsPositionFromName(Object? raw) =>
       MusicDesktopLyricsPosition.top,
     );
 
+/// 状态栏歌词水平宽度占安全区宽度的比例（0.3..1.0，默认 0.6，保留 2 位小数）。
+const double kMusicDesktopLyricsStatusBarWidthFractionMin = 0.3;
+const double kMusicDesktopLyricsStatusBarWidthFractionMax = 1.0;
+const double kMusicDesktopLyricsStatusBarWidthFractionDefault = 0.6;
+
+/// 状态栏歌词相对安全区水平中心的偏移（dp，-120..120，默认 0，整数 dp）。
+const double kMusicDesktopLyricsStatusBarHorizontalOffsetMin = -120.0;
+const double kMusicDesktopLyricsStatusBarHorizontalOffsetMax = 120.0;
+const double kMusicDesktopLyricsStatusBarHorizontalOffsetDefault = 0.0;
+
+/// 状态栏歌词相对状态栏带垂直中心的偏移（dp，-12..12，默认 0，整数 dp）。
+const double kMusicDesktopLyricsStatusBarVerticalOffsetMin = -12.0;
+const double kMusicDesktopLyricsStatusBarVerticalOffsetMax = 12.0;
+const double kMusicDesktopLyricsStatusBarVerticalOffsetDefault = 0.0;
+
+/// 规范化状态栏歌词宽度比例：非有限值回退默认 0.6；clamp 到 0.3..1.0
+/// 并四舍五入到 2 位小数。
+double normalizeMusicDesktopLyricsStatusBarWidthFraction(double value) {
+  if (!value.isFinite) return kMusicDesktopLyricsStatusBarWidthFractionDefault;
+  final clamped = value
+      .clamp(
+        kMusicDesktopLyricsStatusBarWidthFractionMin,
+        kMusicDesktopLyricsStatusBarWidthFractionMax,
+      )
+      .toDouble();
+  return (clamped * 100).roundToDouble() / 100;
+}
+
+/// 规范化状态栏歌词水平偏移：非有限值回退默认 0；clamp 到 -120..120 并
+/// 四舍五入取整数 dp（以 double 存储）。
+double normalizeMusicDesktopLyricsStatusBarHorizontalOffset(double value) {
+  if (!value.isFinite) {
+    return kMusicDesktopLyricsStatusBarHorizontalOffsetDefault;
+  }
+  final rounded = value
+      .clamp(
+        kMusicDesktopLyricsStatusBarHorizontalOffsetMin,
+        kMusicDesktopLyricsStatusBarHorizontalOffsetMax,
+      )
+      .roundToDouble();
+  return rounded == 0 ? 0.0 : rounded;
+}
+
+/// 规范化状态栏歌词垂直偏移：非有限值回退默认 0；clamp 到 -12..12 并
+/// 四舍五入取整数 dp（以 double 存储）。
+double normalizeMusicDesktopLyricsStatusBarVerticalOffset(double value) {
+  if (!value.isFinite) {
+    return kMusicDesktopLyricsStatusBarVerticalOffsetDefault;
+  }
+  final rounded = value
+      .clamp(
+        kMusicDesktopLyricsStatusBarVerticalOffsetMin,
+        kMusicDesktopLyricsStatusBarVerticalOffsetMax,
+      )
+      .roundToDouble();
+  return rounded == 0 ? 0.0 : rounded;
+}
+
 /// 独立于全屏歌词面板的桌面歌词样式。
 ///
 /// [gradientEndColor] 为 [MusicLyricColor.auto] 时表示跟随 [highlightColor]
@@ -294,6 +352,12 @@ class MusicDesktopLyricsStyle {
     this.karaokeGradient = true,
     this.lineCount = kMusicDesktopLyricsLineCountDefault,
     this.position = MusicDesktopLyricsPosition.top,
+    this.statusBarWidthFraction =
+        kMusicDesktopLyricsStatusBarWidthFractionDefault,
+    this.statusBarHorizontalOffset =
+        kMusicDesktopLyricsStatusBarHorizontalOffsetDefault,
+    this.statusBarVerticalOffset =
+        kMusicDesktopLyricsStatusBarVerticalOffsetDefault,
   });
 
   /// 字号（sp，12..40，整数步进）。
@@ -311,6 +375,15 @@ class MusicDesktopLyricsStyle {
   final int lineCount;
   final MusicDesktopLyricsPosition position;
 
+  /// 状态栏歌词水平宽度占安全区宽度的比例（0.3..1.0，2 位小数）。
+  final double statusBarWidthFraction;
+
+  /// 状态栏歌词相对安全区水平中心的偏移（整数 dp，-120..120）。
+  final double statusBarHorizontalOffset;
+
+  /// 状态栏歌词相对状态栏带垂直中心的偏移（整数 dp，-12..12）。
+  final double statusBarVerticalOffset;
+
   MusicDesktopLyricsStyle copyWith({
     double? fontSize,
     MusicLyricColor? baseColor,
@@ -319,6 +392,9 @@ class MusicDesktopLyricsStyle {
     bool? karaokeGradient,
     int? lineCount,
     MusicDesktopLyricsPosition? position,
+    double? statusBarWidthFraction,
+    double? statusBarHorizontalOffset,
+    double? statusBarVerticalOffset,
   }) => MusicDesktopLyricsStyle(
     fontSize: normalizeMusicDesktopLyricsFontSize(fontSize ?? this.fontSize),
     baseColor: baseColor ?? this.baseColor,
@@ -329,10 +405,20 @@ class MusicDesktopLyricsStyle {
       lineCount ?? this.lineCount,
     ),
     position: position ?? this.position,
+    statusBarWidthFraction: normalizeMusicDesktopLyricsStatusBarWidthFraction(
+      statusBarWidthFraction ?? this.statusBarWidthFraction,
+    ),
+    statusBarHorizontalOffset:
+        normalizeMusicDesktopLyricsStatusBarHorizontalOffset(
+          statusBarHorizontalOffset ?? this.statusBarHorizontalOffset,
+        ),
+    statusBarVerticalOffset: normalizeMusicDesktopLyricsStatusBarVerticalOffset(
+      statusBarVerticalOffset ?? this.statusBarVerticalOffset,
+    ),
   );
 
-  /// 返回字号与行数已规范化的等价样式；用于构造/外部写入边界，
-  /// 保证通知器、持久化与原生载荷始终一致。
+  /// 返回字号/行数与状态栏布局字段已规范化的等价样式；用于构造/外部写入
+  /// 边界，保证通知器、持久化与原生载荷始终一致。
   MusicDesktopLyricsStyle normalized() => MusicDesktopLyricsStyle(
     fontSize: normalizeMusicDesktopLyricsFontSize(fontSize),
     baseColor: baseColor,
@@ -341,6 +427,16 @@ class MusicDesktopLyricsStyle {
     karaokeGradient: karaokeGradient,
     lineCount: normalizeMusicDesktopLyricsLineCount(lineCount),
     position: position,
+    statusBarWidthFraction: normalizeMusicDesktopLyricsStatusBarWidthFraction(
+      statusBarWidthFraction,
+    ),
+    statusBarHorizontalOffset:
+        normalizeMusicDesktopLyricsStatusBarHorizontalOffset(
+          statusBarHorizontalOffset,
+        ),
+    statusBarVerticalOffset: normalizeMusicDesktopLyricsStatusBarVerticalOffset(
+      statusBarVerticalOffset,
+    ),
   );
 
   Map<String, dynamic> toMap() => <String, dynamic>{
@@ -351,6 +447,17 @@ class MusicDesktopLyricsStyle {
     'karaokeGradient': karaokeGradient,
     'lineCount': normalizeMusicDesktopLyricsLineCount(lineCount),
     'position': position.name,
+    'statusBarWidthFraction': normalizeMusicDesktopLyricsStatusBarWidthFraction(
+      statusBarWidthFraction,
+    ),
+    'statusBarHorizontalOffset':
+        normalizeMusicDesktopLyricsStatusBarHorizontalOffset(
+          statusBarHorizontalOffset,
+        ),
+    'statusBarVerticalOffset':
+        normalizeMusicDesktopLyricsStatusBarVerticalOffset(
+          statusBarVerticalOffset,
+        ),
   };
 
   /// 容错解析：非 Map、缺失或非法字段各自回退默认值；合法字段保留。
@@ -366,6 +473,24 @@ class MusicDesktopLyricsStyle {
           ? normalizeMusicDesktopLyricsLineCount(rawLineCount.toInt())
           : kMusicDesktopLyricsLineCountDefault;
       final rawGradient = raw['karaokeGradient'];
+      final rawWidthFraction = raw['statusBarWidthFraction'];
+      final statusBarWidthFraction = rawWidthFraction is num
+          ? normalizeMusicDesktopLyricsStatusBarWidthFraction(
+              rawWidthFraction.toDouble(),
+            )
+          : kMusicDesktopLyricsStatusBarWidthFractionDefault;
+      final rawHorizontalOffset = raw['statusBarHorizontalOffset'];
+      final statusBarHorizontalOffset = rawHorizontalOffset is num
+          ? normalizeMusicDesktopLyricsStatusBarHorizontalOffset(
+              rawHorizontalOffset.toDouble(),
+            )
+          : kMusicDesktopLyricsStatusBarHorizontalOffsetDefault;
+      final rawVerticalOffset = raw['statusBarVerticalOffset'];
+      final statusBarVerticalOffset = rawVerticalOffset is num
+          ? normalizeMusicDesktopLyricsStatusBarVerticalOffset(
+              rawVerticalOffset.toDouble(),
+            )
+          : kMusicDesktopLyricsStatusBarVerticalOffsetDefault;
       return MusicDesktopLyricsStyle(
         fontSize: fontSize,
         baseColor: _enumByName(
@@ -386,6 +511,9 @@ class MusicDesktopLyricsStyle {
         karaokeGradient: rawGradient is bool ? rawGradient : true,
         lineCount: lineCount,
         position: musicDesktopLyricsPositionFromName(raw['position']),
+        statusBarWidthFraction: statusBarWidthFraction,
+        statusBarHorizontalOffset: statusBarHorizontalOffset,
+        statusBarVerticalOffset: statusBarVerticalOffset,
       );
     } catch (_) {
       return const MusicDesktopLyricsStyle();
@@ -402,7 +530,10 @@ class MusicDesktopLyricsStyle {
           other.gradientEndColor == gradientEndColor &&
           other.karaokeGradient == karaokeGradient &&
           other.lineCount == lineCount &&
-          other.position == position;
+          other.position == position &&
+          other.statusBarWidthFraction == statusBarWidthFraction &&
+          other.statusBarHorizontalOffset == statusBarHorizontalOffset &&
+          other.statusBarVerticalOffset == statusBarVerticalOffset;
 
   @override
   int get hashCode => Object.hash(
@@ -413,6 +544,9 @@ class MusicDesktopLyricsStyle {
     karaokeGradient,
     lineCount,
     position,
+    statusBarWidthFraction,
+    statusBarHorizontalOffset,
+    statusBarVerticalOffset,
   );
 
   @override
@@ -421,7 +555,10 @@ class MusicDesktopLyricsStyle {
       'baseColor: ${baseColor.name}, highlightColor: ${highlightColor.name}, '
       'gradientEndColor: ${gradientEndColor.name}, '
       'karaokeGradient: $karaokeGradient, lineCount: $lineCount, '
-      'position: ${position.name})';
+      'position: ${position.name}, '
+      'statusBarWidthFraction: $statusBarWidthFraction, '
+      'statusBarHorizontalOffset: $statusBarHorizontalOffset, '
+      'statusBarVerticalOffset: $statusBarVerticalOffset)';
 }
 
 /// 播放页背景类型：内置预设 / 当前曲目封面 / 用户导入的自定义图片。

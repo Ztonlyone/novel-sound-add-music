@@ -68,9 +68,26 @@ private const val FRAME_INTERVAL_MS = 33L
 private const val MAX_HEIGHT_SCALE_ATTEMPTS = 3
 private const val DEFAULT_CONTENT_DESCRIPTION = "桌面歌词"
 
-/** 显示方式：桌面悬浮面板（默认）或顶部胶囊。 */
+/** 显示方式：桌面悬浮面板（默认）、顶部胶囊或状态栏透明文字条。 */
 private const val MODE_PANEL = "panel"
 private const val MODE_CAPSULE = "capsule"
+private const val MODE_STATUS_BAR = "statusbar"
+
+/** 状态栏透明文字条常量（dp / sp / 默认值 / 夹紧范围）。 */
+private const val STATUS_BAR_WIDTH_FRACTION_MIN = 0.3f
+private const val STATUS_BAR_WIDTH_FRACTION_MAX = 1.0f
+private const val STATUS_BAR_WIDTH_FRACTION_DEFAULT = 0.6f
+private const val STATUS_BAR_HORIZONTAL_OFFSET_MIN_DP = -120f
+private const val STATUS_BAR_HORIZONTAL_OFFSET_MAX_DP = 120f
+private const val STATUS_BAR_HORIZONTAL_OFFSET_DEFAULT_DP = 0f
+private const val STATUS_BAR_VERTICAL_OFFSET_MIN_DP = -12f
+private const val STATUS_BAR_VERTICAL_OFFSET_MAX_DP = 12f
+private const val STATUS_BAR_VERTICAL_OFFSET_DEFAULT_DP = 0f
+private const val STATUS_BAR_MIN_FONT_SP = 11f
+private const val STATUS_BAR_MAX_FONT_SP = 20f
+private const val STATUS_BAR_MIN_HEIGHT_DP = 18f
+private const val STATUS_BAR_VERTICAL_PADDING_DP = 8f
+private const val STATUS_BAR_FALLBACK_BAND_DP = 24f
 
 /** 顶部胶囊常量（dp / sp）。 */
 private const val ISLAND_TOP_MARGIN_DP = 2f
@@ -250,6 +267,67 @@ internal fun computeIslandPosition(
     return clampOverlayPosition(safe, centerX, rawY, w, h)
 }
 
+/** 状态栏歌词宽度：安全区宽度 × 宽度比例（0.3..1.0），至少 1px。 */
+internal fun computeStatusBarWidthPx(
+    safe: OverlaySafeArea,
+    widthFraction: Float,
+): Int {
+    val fraction = if (widthFraction.isFinite()) {
+        widthFraction.coerceIn(STATUS_BAR_WIDTH_FRACTION_MIN, STATUS_BAR_WIDTH_FRACTION_MAX)
+    } else {
+        STATUS_BAR_WIDTH_FRACTION_DEFAULT
+    }
+    return maxOf(1, (safe.width * fraction).roundToInt())
+}
+
+/**
+ * 状态栏带高度：安全区顶 inset > 0 用 `safe.top`；否则 `status_bar_height`
+ * 资源像素（> 0）；再否则回退 24dp。
+ */
+internal fun computeStatusBarBandHeightPx(
+    safe: OverlaySafeArea,
+    statusBarResourcePx: Int,
+    density: Float,
+): Int {
+    return when {
+        safe.top > 0 -> safe.top
+        statusBarResourcePx > 0 -> statusBarResourcePx
+        else -> maxOf(1, (STATUS_BAR_FALLBACK_BAND_DP * density).roundToInt())
+    }
+}
+
+/**
+ * 状态栏透明文字条锚定（全屏坐标）：
+ * - 水平：安全区内居中 + `horizontalOffsetDp * density`，clamp 到
+ *   `[safe.left, safe.right - width]`；安全区不宽于视图时贴 `safe.left`。
+ * - 垂直：状态栏带内居中 + `verticalOffsetDp * density`，clamp 到
+ *   `[0, max(0, screenHeight - height)]`（屏幕高度取安全区整体上下界）。
+ */
+internal fun computeStatusBarPosition(
+    safe: OverlaySafeArea,
+    density: Float,
+    bandHeightPx: Int,
+    horizontalOffsetDp: Float,
+    verticalOffsetDp: Float,
+    viewWidth: Int,
+    viewHeight: Int,
+): Pair<Int, Int> {
+    val w = viewWidth.coerceAtLeast(1)
+    val h = viewHeight.coerceAtLeast(1)
+    val x = if (safe.width <= w) {
+        safe.left
+    } else {
+        val centerX = safe.left + (safe.width - w) / 2
+        val rawX = centerX + (horizontalOffsetDp * density).roundToInt()
+        rawX.coerceIn(safe.left, safe.right - w)
+    }
+    val screenHeight = (safe.top + safe.height).coerceAtLeast(1)
+    val yBase = (bandHeightPx - h) * 0.5f
+    val rawY = (yBase + verticalOffsetDp * density).roundToInt()
+    val y = rawY.coerceIn(0, maxOf(0, screenHeight - h))
+    return Pair(x, y)
+}
+
 internal data class DesktopWord(
     val startMs: Long,
     val endMs: Long,
@@ -271,6 +349,9 @@ internal data class DesktopStyle(
     val karaokeGradient: Boolean = DEFAULT_KARAOKE_GRADIENT,
     val lineCount: Int = DEFAULT_LINE_COUNT,
     val position: String = DEFAULT_POSITION,
+    val statusBarWidthFraction: Float = STATUS_BAR_WIDTH_FRACTION_DEFAULT,
+    val statusBarHorizontalOffset: Float = STATUS_BAR_HORIZONTAL_OFFSET_DEFAULT_DP,
+    val statusBarVerticalOffset: Float = STATUS_BAR_VERTICAL_OFFSET_DEFAULT_DP,
 )
 
 internal data class DesktopLyricsPayload(
@@ -553,10 +634,10 @@ internal class MusicDesktopLyricsPlugin :
         }
         val context = appContext ?: return null
         val wm = obtainWindowManager() ?: return null
-        return if (payload.mode == MODE_CAPSULE) {
-            createIslandOverlay(context, wm, payload)
-        } else {
-            createPanelOverlay(context, wm, payload)
+        return when (payload.mode) {
+            MODE_CAPSULE -> createIslandOverlay(context, wm, payload)
+            MODE_STATUS_BAR -> createStatusBarOverlay(context, wm, payload)
+            else -> createPanelOverlay(context, wm, payload)
         }
     }
 
@@ -697,6 +778,86 @@ internal class MusicDesktopLyricsPlugin :
         }
     }
 
+    /** 创建并挂载状态栏透明文字条（安全区内水平居中/宽度比例 + 状态栏带垂直居中 + 偏移）。 */
+    private fun createStatusBarOverlay(
+        context: Context,
+        wm: WindowManager,
+        payload: DesktopLyricsPayload,
+    ): StatusBarLyricsView? {
+        val view = StatusBarLyricsView(context)
+        val params = createStatusBarLayoutParams()
+        val safe = computeOverlaySafeArea(context, wm)
+        view.bindWindow(wm, params, payload.style.position, anchor = true)
+        view.updatePayload(payload)
+        // 预测量前先应用播放进度，确保按当前活动行/歌名回退计算尺寸。
+        view.updateClock(payload.positionMs, payload.playing)
+        val density = context.resources.displayMetrics.density
+        var viewWidth: Int
+        var viewHeight: Int
+        try {
+            val unrestricted = View.MeasureSpec.makeMeasureSpec(
+                0,
+                View.MeasureSpec.UNSPECIFIED,
+            )
+            view.measure(unrestricted, unrestricted)
+            viewWidth = view.measuredWidth.coerceAtLeast(1)
+            viewHeight = view.measuredHeight.coerceAtLeast(1)
+            val target = view.computeTargetPosition(safe, viewWidth, viewHeight)
+            params.x = target.first
+            params.y = target.second
+        } catch (error: Throwable) {
+            lyricsLogWarn("statusbar pre-measure failed: ${error.javaClass.simpleName}", error)
+            val style = payload.style
+            viewWidth = computeStatusBarWidthPx(safe, style.statusBarWidthFraction)
+            val fontSp = style.fontSize.coerceIn(
+                STATUS_BAR_MIN_FONT_SP,
+                STATUS_BAR_MAX_FONT_SP,
+            )
+            val minHeight = (STATUS_BAR_MIN_HEIGHT_DP * density).roundToInt()
+            val contentHeight =
+                ((fontSp + STATUS_BAR_VERTICAL_PADDING_DP) * density).roundToInt()
+            viewHeight = maxOf(1, maxOf(minHeight, contentHeight))
+            val target = computeStatusBarPosition(
+                safe = safe,
+                density = density,
+                bandHeightPx = computeStatusBarBandHeightPx(
+                    safe,
+                    statusBarResourcePx(context, "status_bar_height"),
+                    density,
+                ),
+                horizontalOffsetDp = style.statusBarHorizontalOffset,
+                verticalOffsetDp = style.statusBarVerticalOffset,
+                viewWidth = viewWidth,
+                viewHeight = viewHeight,
+            )
+            params.x = target.first
+            params.y = target.second
+        }
+        return try {
+            wm.addView(view, params)
+            overlayView = view
+            overlayParams = params
+            overlayMode = MODE_STATUS_BAR
+            // 状态栏文字条不触碰面板的拖动/锚定/尺寸缓存状态。
+            lyricsLogInfo(
+                "statusbar overlay added x=${params.x} y=${params.y} " +
+                    "w=$viewWidth h=$viewHeight",
+            )
+            view
+        } catch (error: Throwable) {
+            lyricsLogWarn("statusbar addView failed: ${error.javaClass.simpleName}", error)
+            try {
+                view.releaseOverlay()
+            } catch (releaseError: Throwable) {
+                lyricsLogWarn(
+                    "statusbar release failed: ${releaseError.javaClass.simpleName}",
+                    releaseError,
+                )
+            }
+            null
+        }
+    }
+
     @Suppress("DEPRECATION")
     private fun createLayoutParams(): WindowManager.LayoutParams {
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -713,6 +874,40 @@ internal class MusicDesktopLyricsPlugin :
             PixelFormat.TRANSLUCENT,
         )
         params.gravity = Gravity.TOP or Gravity.START
+        return params
+    }
+
+    /**
+     * 状态栏透明文字条窗口参数：透明窗口、触摸穿透（NOT_TOUCHABLE）、覆盖
+     * 状态栏/挖孔带（LAYOUT_IN_SCREEN + LAYOUT_NO_LIMITS + 28+ 切角模式），
+     * 无焦点、无点击/拖动/关闭消费。
+     */
+    @Suppress("DEPRECATION")
+    private fun createStatusBarLayoutParams(): WindowManager.LayoutParams {
+        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            type,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT,
+        )
+        params.gravity = Gravity.TOP or Gravity.START
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            params.layoutInDisplayCutoutMode =
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                } else {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+        }
         return params
     }
 
@@ -847,8 +1042,30 @@ internal class MusicDesktopLyricsPlugin :
     }
 }
 
+/** 解析显示方式 wire 值（trim + 小写）：`capsule` / `statusbar`，其余回退 `panel`。 */
+internal fun parseDesktopLyricsMode(raw: Any?): String {
+    val normalized = (raw as? String)?.trim()?.lowercase()
+    return when (normalized) {
+        MODE_CAPSULE -> MODE_CAPSULE
+        MODE_STATUS_BAR -> MODE_STATUS_BAR
+        else -> MODE_PANEL
+    }
+}
+
 /** 容错解析 `show` 参数；任何字段缺失/类型错误都走默认值或跳过该条目。 */
-private fun parseDesktopLyricsPayload(args: Map<*, *>): DesktopLyricsPayload {
+internal fun parseBoundedStyleFloat(
+    raw: Any?,
+    default: Float,
+    min: Float,
+    max: Float,
+): Float {
+    val number = raw as? Number ?: return default
+    val value = number.toFloat()
+    if (!value.isFinite()) return default
+    return value.coerceIn(min, max)
+}
+
+internal fun parseDesktopLyricsPayload(args: Map<*, *>): DesktopLyricsPayload {
     val lines = ArrayList<DesktopLine>()
     val rawLines = args["lines"] as? List<*>
     if (rawLines != null) {
@@ -917,9 +1134,26 @@ private fun parseDesktopLyricsPayload(args: Map<*, *>): DesktopLyricsPayload {
             ?: DEFAULT_KARAOKE_GRADIENT,
         lineCount = lineCount,
         position = position,
+        statusBarWidthFraction = parseBoundedStyleFloat(
+            styleMap?.get("statusBarWidthFraction"),
+            STATUS_BAR_WIDTH_FRACTION_DEFAULT,
+            STATUS_BAR_WIDTH_FRACTION_MIN,
+            STATUS_BAR_WIDTH_FRACTION_MAX,
+        ),
+        statusBarHorizontalOffset = parseBoundedStyleFloat(
+            styleMap?.get("statusBarHorizontalOffset"),
+            STATUS_BAR_HORIZONTAL_OFFSET_DEFAULT_DP,
+            STATUS_BAR_HORIZONTAL_OFFSET_MIN_DP,
+            STATUS_BAR_HORIZONTAL_OFFSET_MAX_DP,
+        ),
+        statusBarVerticalOffset = parseBoundedStyleFloat(
+            styleMap?.get("statusBarVerticalOffset"),
+            STATUS_BAR_VERTICAL_OFFSET_DEFAULT_DP,
+            STATUS_BAR_VERTICAL_OFFSET_MIN_DP,
+            STATUS_BAR_VERTICAL_OFFSET_MAX_DP,
+        ),
     )
-    val rawMode = (args["mode"] as? String)?.trim()?.lowercase()
-    val mode = if (rawMode == MODE_CAPSULE) MODE_CAPSULE else MODE_PANEL
+    val mode = parseDesktopLyricsMode(args["mode"])
     return DesktopLyricsPayload(
         lines = lines,
         positionMs = ((args["positionMs"] as? Number)?.toLong() ?: 0L).coerceAtLeast(0L),
@@ -2636,4 +2870,547 @@ internal class IslandLyricsView(
     }
 
     private fun dp(value: Float): Float = value * resources.displayMetrics.density
+}
+
+private class StatusBarRowPlan(
+    val text: String,
+    val fontPx: Float,
+    val widthPx: Float,
+    val ascent: Float,
+    val descent: Float,
+    val lineStartMs: Long,
+    val lineEndMs: Long,
+    val timed: Boolean,
+)
+
+private class StatusBarPlan(
+    val row: StatusBarRowPlan?,
+    val widthPx: Int,
+    val heightPx: Int,
+)
+
+private data class StatusBarPlanKey(
+    val payloadVersion: Int,
+    val activeLineIndex: Int,
+    val safeWidth: Int,
+    val safeHeight: Int,
+    val densityKey: Int,
+)
+
+/**
+ * 状态栏透明文字条悬浮歌词 View（`mode=statusbar`）：无背景/胶囊/关闭按钮，
+ * 单行当前歌词（无同步歌词回退歌名），超宽省略；沿用桌面歌词配色/渐变与
+ * 行起止时间整行左→右进度裁剪，字号夹紧 11–20sp，固定 1 行并忽略
+ * `position`/`lineCount`，文字带阴影保证可读。
+ *
+ * - 布局：宽度 = 安全区宽 × `statusBarWidthFraction`；安全区内水平居中 +
+ *   `statusBarHorizontalOffset`，状态栏带内垂直居中 + `statusBarVerticalOffset`；
+ *   安全区/尺寸/配置/样式变化后重新定位（坐标不变不 updateViewLayout）。
+ * - 交互：窗口 `FLAG_NOT_TOUCHABLE` 触摸穿透；不可点击、不处理触摸、
+ *   不调用 performClick，`isUserPositioned = false`。
+ * - 帧循环：播放中约 30fps 重绘，暂停/离开静止；释放时清理回调与引用。
+ */
+internal class StatusBarLyricsView(context: Context) : DesktopLyricsBaseView(context) {
+    override val overlayMode: String = MODE_STATUS_BAR
+
+    private var payload: DesktopLyricsPayload? = null
+    private var payloadVersion: Int = 0
+    private var basePositionMs: Long = 0L
+    private var baseUptimeMs: Long = SystemClock.uptimeMillis()
+    private var playing: Boolean = false
+    private var released: Boolean = false
+
+    private var windowManagerRef: WindowManager? = null
+    private var layoutParamsRef: WindowManager.LayoutParams? = null
+
+    private var cachedSafeArea: OverlaySafeArea? = null
+    private var cachedPlan: StatusBarPlan? = null
+    private var cachedPlanKey: StatusBarPlanKey? = null
+
+    private var lastLoggedX: Int = Int.MIN_VALUE
+    private var lastLoggedY: Int = Int.MIN_VALUE
+    private var lastLoggedW: Int = -1
+    private var lastLoggedH: Int = -1
+
+    private val frameRunnable = Runnable {
+        if (!released && playing && isAttachedToWindow) {
+            invalidate()
+        }
+    }
+
+    private val repositionRunnable = Runnable {
+        try {
+            reposition()
+        } catch (error: Throwable) {
+            lyricsLogWarn("statusbar reposition failed: ${error.javaClass.simpleName}", error)
+        }
+    }
+
+    private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+    private val measurePaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+
+    init {
+        // 触摸穿透：不可点击、不获取焦点，不响应点击/拖动/关闭。
+        isClickable = false
+        isFocusable = false
+    }
+
+    override fun bindWindow(
+        windowManager: WindowManager,
+        params: WindowManager.LayoutParams,
+        position: String,
+        anchor: Boolean,
+    ) {
+        windowManagerRef = windowManager
+        layoutParamsRef = params
+        cachedSafeArea = null
+        cachedPlan = null
+        cachedPlanKey = null
+    }
+
+    override fun isUserPositioned(): Boolean = false
+
+    override fun updatePayload(newPayload: DesktopLyricsPayload) {
+        if (released) return
+        payload = newPayload
+        payloadVersion += 1
+        cachedPlan = null
+        cachedPlanKey = null
+        requestLayout()
+        invalidate()
+        if (isAttachedToWindow) {
+            // 样式布局字段（宽度比例/水平/垂直偏移）变化需立即重算窗口位置。
+            scheduleReposition()
+        }
+    }
+
+    override fun updateClock(positionMs: Long, playing: Boolean) {
+        if (released) return
+        basePositionMs = positionMs.coerceAtLeast(0L)
+        baseUptimeMs = SystemClock.uptimeMillis()
+        this.playing = playing
+        if (!playing) {
+            try {
+                removeCallbacks(frameRunnable)
+            } catch (_: Throwable) {
+                // 帧回调清理失败仅忽略。
+            }
+        }
+        if (isAttachedToWindow) {
+            invalidate()
+        }
+    }
+
+    override fun releaseOverlay() {
+        released = true
+        playing = false
+        payload = null
+        payloadVersion += 1
+        cachedPlan = null
+        cachedPlanKey = null
+        cachedSafeArea = null
+        windowManagerRef = null
+        layoutParamsRef = null
+        try {
+            removeCallbacks(frameRunnable)
+        } catch (_: Throwable) {
+            // 帧回调清理失败仅忽略。
+        }
+        try {
+            removeCallbacks(repositionRunnable)
+        } catch (_: Throwable) {
+            // 回调清理失败仅忽略。
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        cachedSafeArea = null
+        if (!released) {
+            invalidate()
+        }
+        scheduleReposition()
+    }
+
+    override fun onDetachedFromWindow() {
+        try {
+            removeCallbacks(frameRunnable)
+        } catch (_: Throwable) {
+            // 帧回调清理失败仅忽略。
+        }
+        try {
+            removeCallbacks(repositionRunnable)
+        } catch (_: Throwable) {
+            // 回调清理失败仅忽略。
+        }
+        super.onDetachedFromWindow()
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        scheduleReposition()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration?) {
+        super.onConfigurationChanged(newConfig)
+        cachedSafeArea = null
+        cachedPlan = null
+        cachedPlanKey = null
+        requestLayout()
+        scheduleReposition()
+    }
+
+    /** 目标窗口坐标（全屏坐标）：供插件预测量后精确定位。 */
+    internal fun computeTargetPosition(
+        safe: OverlaySafeArea,
+        viewWidth: Int,
+        viewHeight: Int,
+    ): Pair<Int, Int> {
+        val density = resources.displayMetrics.density
+        val style = payload?.style
+        return computeStatusBarPosition(
+            safe = safe,
+            density = density,
+            bandHeightPx = computeStatusBarBandHeightPx(
+                safe,
+                statusBarResourcePx(context, "status_bar_height"),
+                density,
+            ),
+            horizontalOffsetDp = style?.statusBarHorizontalOffset
+                ?: STATUS_BAR_HORIZONTAL_OFFSET_DEFAULT_DP,
+            verticalOffsetDp = style?.statusBarVerticalOffset
+                ?: STATUS_BAR_VERTICAL_OFFSET_DEFAULT_DP,
+            viewWidth = viewWidth,
+            viewHeight = viewHeight,
+        )
+    }
+
+    private fun scheduleReposition() {
+        try {
+            removeCallbacks(repositionRunnable)
+            post(repositionRunnable)
+        } catch (error: Throwable) {
+            lyricsLogWarn(
+                "statusbar scheduleReposition failed: ${error.javaClass.simpleName}",
+                error,
+            )
+        }
+    }
+
+    /** 安全区/尺寸/样式变化后重算 x/y；坐标不变不 updateViewLayout（避免循环）。 */
+    private fun reposition() {
+        if (released || !isAttachedToWindow) return
+        val wm = windowManagerRef ?: return
+        val lp = layoutParamsRef ?: return
+        val viewW = when {
+            width > 0 -> width
+            measuredWidth > 0 -> measuredWidth
+            else -> return
+        }
+        val viewH = when {
+            height > 0 -> height
+            measuredHeight > 0 -> measuredHeight
+            else -> return
+        }
+        val target = computeTargetPosition(currentSafeArea(), viewW, viewH)
+        val changed = lp.x != target.first || lp.y != target.second
+        if (changed) {
+            lp.x = target.first
+            lp.y = target.second
+            try {
+                wm.updateViewLayout(this, lp)
+            } catch (error: Throwable) {
+                lyricsLogWarn(
+                    "statusbar updateViewLayout failed: ${error.javaClass.simpleName}",
+                    error,
+                )
+                return
+            }
+        }
+        if (
+            changed ||
+            lastLoggedX != target.first ||
+            lastLoggedY != target.second ||
+            lastLoggedW != viewW ||
+            lastLoggedH != viewH
+        ) {
+            lastLoggedX = target.first
+            lastLoggedY = target.second
+            lastLoggedW = viewW
+            lastLoggedH = viewH
+            lyricsLogInfo(
+                "statusbar overlay layout x=${target.first} y=${target.second} " +
+                    "w=$viewW h=$viewH",
+            )
+        }
+    }
+
+    private fun currentSafeArea(): OverlaySafeArea {
+        cachedSafeArea?.let { return it }
+        val computed = computeOverlaySafeArea(context, windowManagerRef)
+        cachedSafeArea = computed
+        return computed
+    }
+
+    private fun nowPositionMs(): Long {
+        if (!playing) return basePositionMs
+        val elapsed = SystemClock.uptimeMillis() - baseUptimeMs
+        return if (elapsed > 0L) basePositionMs + elapsed else basePositionMs
+    }
+
+    private fun progressBetween(positionMs: Long, startMs: Long, endMs: Long): Float {
+        if (endMs <= startMs) {
+            return if (positionMs >= startMs) 1f else 0f
+        }
+        val value = (positionMs - startMs).toDouble() / (endMs - startMs).toDouble()
+        return value.coerceIn(0.0, 1.0).toFloat()
+    }
+
+    private fun findActiveLineIndex(lines: List<DesktopLine>, positionMs: Long): Int {
+        if (lines.isEmpty()) return -1
+        var index = 0
+        for (i in lines.indices) {
+            if (lines[i].timeMs <= positionMs) {
+                index = i
+            } else {
+                break
+            }
+        }
+        return index
+    }
+
+    private fun resolvePlan(positionMs: Long, density: Float): StatusBarPlan {
+        val safe = currentSafeArea()
+        val lines = payload?.lines ?: emptyList()
+        val activeIndex = findActiveLineIndex(lines, positionMs)
+        val key = StatusBarPlanKey(
+            payloadVersion = payloadVersion,
+            activeLineIndex = activeIndex,
+            safeWidth = safe.width,
+            safeHeight = safe.height,
+            densityKey = (density * 1000f).roundToInt(),
+        )
+        val cached = cachedPlan
+        if (cached != null && cachedPlanKey == key) return cached
+        val plan = buildPlan(density, safe, lines, activeIndex)
+        cachedPlan = plan
+        cachedPlanKey = key
+        return plan
+    }
+
+    private fun buildPlan(
+        density: Float,
+        safeArea: OverlaySafeArea,
+        lines: List<DesktopLine>,
+        activeIndex: Int,
+    ): StatusBarPlan {
+        val current = payload
+        val style = current?.style
+        val widthFraction = style?.statusBarWidthFraction
+            ?: STATUS_BAR_WIDTH_FRACTION_DEFAULT
+        val viewWidth = computeStatusBarWidthPx(safeArea, widthFraction)
+        val maxTextWidth = viewWidth.toFloat().coerceAtLeast(1f)
+        val fontSp = (style?.fontSize ?: DEFAULT_FONT_SIZE)
+            .coerceIn(STATUS_BAR_MIN_FONT_SP, STATUS_BAR_MAX_FONT_SP)
+        val fontPx = fontSp * density
+        val p = measurePaint
+        p.typeface = Typeface.DEFAULT_BOLD
+        p.textSize = fontPx
+        val fm = p.fontMetrics
+        val rowHeight = (fm.descent - fm.ascent).coerceAtLeast(1f)
+        // 视图高 = 单行文字高 + 小垂直内边距（至少 18dp），保证字体不被裁切。
+        val viewHeight = maxOf(
+            (STATUS_BAR_MIN_HEIGHT_DP * density).roundToInt(),
+            (rowHeight + STATUS_BAR_VERTICAL_PADDING_DP * density).roundToInt(),
+        ).coerceAtLeast(1)
+
+        var rawText: String? = null
+        var timed = false
+        var lineStartMs = 0L
+        var lineEndMs = 0L
+        if (lines.isEmpty()) {
+            // 无同步歌词：单行回退歌名。
+            val title = current?.fallbackTitle ?: ""
+            if (title.isNotBlank()) {
+                rawText = title
+            }
+        } else {
+            val active = lines.getOrNull(activeIndex)
+            if (active != null) {
+                val wordJoined = if (active.words.isNotEmpty()) {
+                    active.words.joinToString("") { it.text }
+                } else {
+                    ""
+                }
+                val text = wordJoined.ifEmpty { active.text }
+                if (text.isNotBlank()) {
+                    rawText = text
+                    timed = true
+                    lineStartMs = active.timeMs
+                    lineEndMs = active.endMs
+                }
+            }
+        }
+
+        val row = if (rawText == null) {
+            null
+        } else {
+            var displayText = rawText
+            if (p.measureText(displayText) > maxTextWidth + 0.5f) {
+                displayText = TextUtils.ellipsize(
+                    displayText,
+                    p,
+                    maxTextWidth,
+                    TextUtils.TruncateAt.END,
+                )?.toString() ?: displayText
+            }
+            StatusBarRowPlan(
+                text = displayText,
+                fontPx = fontPx,
+                widthPx = p.measureText(displayText),
+                ascent = fm.ascent,
+                descent = fm.descent,
+                lineStartMs = lineStartMs,
+                lineEndMs = lineEndMs,
+                timed = timed,
+            )
+        }
+        return StatusBarPlan(row = row, widthPx = viewWidth, heightPx = viewHeight)
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val plan = try {
+            resolvePlan(nowPositionMs(), resources.displayMetrics.density)
+        } catch (error: Throwable) {
+            lyricsLogWarn("statusbar onMeasure plan failed: ${error.javaClass.simpleName}", error)
+            null
+        }
+        if (plan == null) {
+            val density = resources.displayMetrics.density
+            setMeasuredDimension(
+                computeStatusBarWidthPx(currentSafeArea(), STATUS_BAR_WIDTH_FRACTION_DEFAULT),
+                maxOf(1, (STATUS_BAR_MIN_HEIGHT_DP * density).roundToInt()),
+            )
+            return
+        }
+        setMeasuredDimension(plan.widthPx.coerceAtLeast(1), plan.heightPx.coerceAtLeast(1))
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        if (released) return
+        var timedRow = false
+        try {
+            timedRow = drawStatusBar(canvas)
+        } catch (error: Throwable) {
+            lyricsLogWarn("statusbar onDraw failed: ${error.javaClass.simpleName}", error)
+        }
+        if (!released && playing && isAttachedToWindow && timedRow) {
+            // 仅带时间轴的当前行需要推进进度：约 30fps 重绘；暂停/隐藏/
+            // 无同步歌词（fallback 歌名）时保持静止，不空转重绘。
+            removeCallbacks(frameRunnable)
+            postDelayed(frameRunnable, FRAME_INTERVAL_MS)
+        }
+    }
+
+    /** 绘制当前帧并返回是否需要继续推进（仅带时间轴的当前行需要）。 */
+    private fun drawStatusBar(canvas: Canvas): Boolean {
+        val viewW = width.toFloat()
+        val viewH = height.toFloat()
+        if (viewW <= 0f || viewH <= 0f) return false
+        val density = resources.displayMetrics.density
+        val positionMs = nowPositionMs()
+        val plan = resolvePlan(positionMs, density)
+        if (plan.widthPx != width || plan.heightPx != height) {
+            // 字号/文案/宽度比例变化后重新布局以适配尺寸（下一帧生效）。
+            requestLayout()
+        }
+        updateAccessibilityDescription(plan)
+        val row = plan.row ?: return false
+        if (row.text.isEmpty()) return row.timed
+        val rowHeight = (row.descent - row.ascent).coerceAtLeast(1f)
+        val rowTop = (viewH - rowHeight) * 0.5f
+        val baseline = rowTop - row.ascent
+        val left = (viewW - row.widthPx) * 0.5f
+        drawStatusBarRow(canvas, row, left, baseline, rowTop, rowTop + rowHeight, positionMs)
+        return row.timed
+    }
+
+    private fun drawStatusBarRow(
+        canvas: Canvas,
+        row: StatusBarRowPlan,
+        left: Float,
+        baseline: Float,
+        rowTop: Float,
+        rowBottom: Float,
+        positionMs: Long,
+    ) {
+        val style = payload?.style
+        val baseColor = style?.baseColor ?: DEFAULT_BASE_COLOR
+        val highlightColor = style?.highlightColor ?: DEFAULT_HIGHLIGHT_COLOR
+        val highlightEndColor = style?.highlightEndColor ?: highlightColor
+        val karaokeGradient = style?.karaokeGradient ?: DEFAULT_KARAOKE_GRADIENT
+        textPaint.textSize = row.fontPx
+        textPaint.typeface = Typeface.DEFAULT_BOLD
+        textPaint.shader = null
+        val density = resources.displayMetrics.density
+        // 透明无底板：沿用面板阴影风格（约 3dp 半径、深色）保证可读。
+        textPaint.setShadowLayer(3f * density, 0f, 1f * density, SHADOW_COLOR)
+        if (!karaokeGradient) {
+            // karaokeGradient=false：整行直接用高亮纯色，不做进度裁剪/渐变。
+            textPaint.color = highlightColor
+            canvas.drawText(row.text, left, baseline, textPaint)
+            return
+        }
+        // 未唱底层：纯 baseColor。
+        textPaint.color = baseColor
+        canvas.drawText(row.text, left, baseline, textPaint)
+        val progress = if (row.timed) {
+            progressBetween(positionMs, row.lineStartMs, row.lineEndMs)
+        } else {
+            1f
+        }
+        if (progress <= 0f || row.widthPx <= 0f) return
+        // 已唱高亮层：highlightColor→highlightEndColor 整行横向渐变（相同则纯色），
+        // 按行起止时间整行左→右裁剪（与面板/胶囊沿用同一进度口径）。
+        textPaint.color = highlightColor
+        textPaint.shader = if (highlightEndColor != highlightColor) {
+            LinearGradient(
+                left,
+                0f,
+                left + row.widthPx,
+                0f,
+                highlightColor,
+                highlightEndColor,
+                Shader.TileMode.CLAMP,
+            )
+        } else {
+            null
+        }
+        val shadowPad = 6f * density
+        canvas.save()
+        try {
+            canvas.clipRect(
+                left,
+                rowTop - shadowPad,
+                left + row.widthPx * progress,
+                rowBottom + shadowPad,
+            )
+            canvas.drawText(row.text, left, baseline, textPaint)
+        } finally {
+            canvas.restore()
+            textPaint.shader = null
+        }
+    }
+
+    private fun updateAccessibilityDescription(plan: StatusBarPlan) {
+        val text = plan.row?.text?.takeIf { it.isNotBlank() } ?: DEFAULT_CONTENT_DESCRIPTION
+        try {
+            if (contentDescription?.toString() != text) {
+                contentDescription = text
+            }
+        } catch (_: Throwable) {
+            // 无障碍属性仅尽力而为。
+        }
+    }
 }

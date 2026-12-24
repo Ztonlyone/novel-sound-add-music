@@ -93,17 +93,22 @@ Widget _choiceChip({
   );
 }
 
-/// 「显示方式」区：两枚模式芯片、切换结果内联反馈与关闭态提示。
+/// 「显示方式」区：三枚模式芯片、切换结果内联反馈、关闭态提示；
+/// 选中状态栏歌词且提供 [appearance] 时显示状态栏布局区与胶囊兜底。
 class _DesktopLyricsModeSection extends StatefulWidget {
   const _DesktopLyricsModeSection({
     required this.palette,
     required this.l10n,
     required this.desktopLyrics,
+    required this.appearance,
   });
 
   final HomePalette palette;
   final AppLocalizations l10n;
   final MusicDesktopLyrics desktopLyrics;
+
+  /// 外观门面；为空时仍显示方式芯片，但不显示状态栏布局区。
+  final MusicAppearanceStore? appearance;
 
   @override
   State<_DesktopLyricsModeSection> createState() =>
@@ -112,6 +117,26 @@ class _DesktopLyricsModeSection extends StatefulWidget {
 
 class _DesktopLyricsModeSectionState extends State<_DesktopLyricsModeSection> {
   String? _feedback;
+  final GlobalKey _chipsKey = GlobalKey();
+  final GlobalKey _feedbackKey = GlobalKey();
+  final GlobalKey _disabledHintKey = GlobalKey();
+
+  /// 模式切换后确保结果反馈/关闭态提示/芯片仍在滚动视口内：
+  /// 状态栏布局区较高，滚到底点兜底切换后该区消失会把视口留在样式区，
+  /// 导致上方的反馈或关闭态提示不可见。
+  void _revealAfterModeChange() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final target = _feedback != null
+          ? _feedbackKey
+          : (!widget.desktopLyrics.enabled.value
+                ? _disabledHintKey
+                : _chipsKey);
+      final targetContext = target.currentContext;
+      if (targetContext == null) return;
+      unawaited(Scrollable.ensureVisible(targetContext, alignment: 0.0));
+    });
+  }
 
   Future<void> _selectMode(MusicDesktopLyricsMode mode) async {
     MusicDesktopLyricsOutcome outcome;
@@ -137,6 +162,7 @@ class _DesktopLyricsModeSectionState extends State<_DesktopLyricsModeSection> {
         feedback = null;
     }
     setState(() => _feedback = feedback);
+    _revealAfterModeChange();
   }
 
   @override
@@ -159,75 +185,363 @@ class _DesktopLyricsModeSectionState extends State<_DesktopLyricsModeSection> {
         const SizedBox(height: 8),
         ValueListenableBuilder<MusicDesktopLyricsMode>(
           valueListenable: desktopLyrics.mode,
-          builder: (context, mode, _) => Wrap(
-            spacing: 8,
-            runSpacing: 4,
+          builder: (context, mode, _) => Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
             children: [
-              _choiceChip(
-                palette: palette,
-                key: const ValueKey('music-desktop-lyrics-mode-panel'),
-                label: l10n.musicDesktopLyricsModePanel,
-                selected: mode == MusicDesktopLyricsMode.panel,
-                compact: false,
-                onTap: () =>
-                    unawaited(_selectMode(MusicDesktopLyricsMode.panel)),
+              Wrap(
+                key: _chipsKey,
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  _choiceChip(
+                    palette: palette,
+                    key: const ValueKey('music-desktop-lyrics-mode-panel'),
+                    label: l10n.musicDesktopLyricsModePanel,
+                    selected: mode == MusicDesktopLyricsMode.panel,
+                    compact: false,
+                    onTap: () =>
+                        unawaited(_selectMode(MusicDesktopLyricsMode.panel)),
+                  ),
+                  _choiceChip(
+                    palette: palette,
+                    key: const ValueKey('music-desktop-lyrics-mode-capsule'),
+                    label: l10n.musicDesktopLyricsModeCapsule,
+                    selected: mode == MusicDesktopLyricsMode.capsule,
+                    compact: false,
+                    onTap: () =>
+                        unawaited(_selectMode(MusicDesktopLyricsMode.capsule)),
+                  ),
+                  _choiceChip(
+                    palette: palette,
+                    key: const ValueKey('music-desktop-lyrics-mode-status-bar'),
+                    label: l10n.musicDesktopLyricsModeStatusBar,
+                    selected: mode == MusicDesktopLyricsMode.statusBar,
+                    compact: false,
+                    onTap: () => unawaited(
+                      _selectMode(MusicDesktopLyricsMode.statusBar),
+                    ),
+                  ),
+                ],
               ),
-              _choiceChip(
-                palette: palette,
-                key: const ValueKey('music-desktop-lyrics-mode-capsule'),
-                label: l10n.musicDesktopLyricsModeCapsule,
-                selected: mode == MusicDesktopLyricsMode.capsule,
-                compact: false,
-                onTap: () =>
-                    unawaited(_selectMode(MusicDesktopLyricsMode.capsule)),
-              ),
-            ],
-          ),
-        ),
-        if (feedback != null)
-          Padding(
-            padding: const EdgeInsets.only(top: 6),
-            child: Text(
-              feedback,
-              key: const ValueKey('music-desktop-lyrics-mode-feedback'),
-              style: TextStyle(
-                fontSize: 12,
-                height: 1.35,
-                color: palette.accentFill,
-              ),
-            ),
-          ),
-        ValueListenableBuilder<bool>(
-          valueListenable: desktopLyrics.enabled,
-          builder: (context, enabled, _) => enabled
-              ? const SizedBox.shrink()
-              : Padding(
+              if (feedback != null)
+                Padding(
+                  key: _feedbackKey,
                   padding: const EdgeInsets.only(top: 6),
                   child: Text(
-                    l10n.musicDesktopLyricsModeDisabledHint,
-                    key: const ValueKey(
-                      'music-desktop-lyrics-mode-disabled-hint',
-                    ),
+                    feedback,
+                    key: const ValueKey('music-desktop-lyrics-mode-feedback'),
                     style: TextStyle(
                       fontSize: 12,
                       height: 1.35,
-                      color: palette.muted,
+                      color: palette.accentFill,
                     ),
                   ),
                 ),
+              ValueListenableBuilder<bool>(
+                valueListenable: desktopLyrics.enabled,
+                builder: (context, enabled, _) => enabled
+                    ? const SizedBox.shrink()
+                    : Padding(
+                        key: _disabledHintKey,
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Text(
+                          l10n.musicDesktopLyricsModeDisabledHint,
+                          key: const ValueKey(
+                            'music-desktop-lyrics-mode-disabled-hint',
+                          ),
+                          style: TextStyle(
+                            fontSize: 12,
+                            height: 1.35,
+                            color: palette.muted,
+                          ),
+                        ),
+                      ),
+              ),
+              if (mode == MusicDesktopLyricsMode.statusBar &&
+                  widget.appearance != null) ...[
+                const SizedBox(height: 16),
+                _StatusBarLayoutSection(
+                  palette: palette,
+                  l10n: l10n,
+                  appearance: widget.appearance!,
+                  onFallback: () =>
+                      unawaited(_selectMode(MusicDesktopLyricsMode.capsule)),
+                ),
+              ],
+            ],
+          ),
         ),
       ],
     );
   }
 }
 
+/// 状态栏歌词布局区：宽度、水平/垂直位置滑杆与顶部胶囊兜底按钮。
+///
+/// 读数实时监听 [MusicAppearanceStore.desktopLyricsStyle]，写入走
+/// [MusicAppearanceStore.setDesktopLyricsStyle] 即时生效并持久化。
+class _StatusBarLayoutSection extends StatelessWidget {
+  const _StatusBarLayoutSection({
+    required this.palette,
+    required this.l10n,
+    required this.appearance,
+    required this.onFallback,
+  });
+
+  final HomePalette palette;
+  final AppLocalizations l10n;
+  final MusicAppearanceStore appearance;
+  final VoidCallback onFallback;
+
+  double _safeValue(
+    double value, {
+    required double min,
+    required double max,
+    required double fallback,
+  }) => value.isFinite ? value.clamp(min, max).toDouble() : fallback;
+
+  String _formatOffsetDp(double value) {
+    final rounded = value.round();
+    return value > 0 ? '+$rounded dp' : '$rounded dp';
+  }
+
+  void _applyStyle(
+    MusicDesktopLyricsStyle Function(MusicDesktopLyricsStyle) fn,
+  ) {
+    final current = appearance.desktopLyricsStyle.value;
+    final next = fn(current);
+    if (current == next) return;
+    unawaited(appearance.setDesktopLyricsStyle(next));
+  }
+
+  Widget _sliderRow({
+    required BuildContext context,
+    required String label,
+    required Key valueKey,
+    required String valueText,
+    required Key sliderKey,
+    required double value,
+    required double min,
+    required double max,
+    required int divisions,
+    required String Function(double) semanticFormatter,
+    required ValueChanged<double> onChanged,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                label,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: palette.ink,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            // 读数占右半并右对齐；极大字号/极值读数（如 +120 dp）只缩放
+            // 读数本身，避免整行 Row 在 320dp 窄屏溢出，同时保持 48dp 行高。
+            Expanded(
+              child: ExcludeSemantics(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerRight,
+                  child: Text(
+                    valueText,
+                    key: valueKey,
+                    maxLines: 1,
+                    softWrap: false,
+                    textAlign: TextAlign.right,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: palette.ink,
+                      fontFeatures: const <FontFeature>[
+                        FontFeature.tabularFigures(),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+        SliderTheme(
+          data: SliderTheme.of(context).copyWith(
+            trackHeight: 2,
+            showValueIndicator: ShowValueIndicator.never,
+          ),
+          child: Slider(
+            key: sliderKey,
+            label: label,
+            value: value,
+            min: min,
+            max: max,
+            divisions: divisions,
+            activeColor: palette.accentFill,
+            inactiveColor: palette.eink
+                ? const Color(0xFFBDBDBD)
+                : palette.line,
+            thumbColor: palette.accentFill,
+            overlayColor: WidgetStatePropertyAll<Color>(
+              palette.accentFill.withValues(alpha: 0.16),
+            ),
+            semanticFormatterCallback: semanticFormatter,
+            onChanged: onChanged,
+          ),
+        ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<MusicDesktopLyricsStyle>(
+      valueListenable: appearance.desktopLyricsStyle,
+      builder: (context, style, _) {
+        final widthFraction = _safeValue(
+          style.statusBarWidthFraction,
+          min: kMusicDesktopLyricsStatusBarWidthFractionMin,
+          max: kMusicDesktopLyricsStatusBarWidthFractionMax,
+          fallback: kMusicDesktopLyricsStatusBarWidthFractionDefault,
+        );
+        final horizontalOffset = _safeValue(
+          style.statusBarHorizontalOffset,
+          min: kMusicDesktopLyricsStatusBarHorizontalOffsetMin,
+          max: kMusicDesktopLyricsStatusBarHorizontalOffsetMax,
+          fallback: kMusicDesktopLyricsStatusBarHorizontalOffsetDefault,
+        );
+        final verticalOffset = _safeValue(
+          style.statusBarVerticalOffset,
+          min: kMusicDesktopLyricsStatusBarVerticalOffsetMin,
+          max: kMusicDesktopLyricsStatusBarVerticalOffsetMax,
+          fallback: kMusicDesktopLyricsStatusBarVerticalOffsetDefault,
+        );
+        return Column(
+          key: const ValueKey('music-desktop-lyrics-status-bar-layout'),
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _sectionTitle(l10n.musicDesktopLyricsStatusBarLayoutTitle, palette),
+            const SizedBox(height: 4),
+            Text(
+              l10n.musicDesktopLyricsStatusBarHint,
+              key: const ValueKey('music-desktop-lyrics-status-bar-hint'),
+              style: TextStyle(
+                fontSize: 12,
+                height: 1.35,
+                color: palette.muted,
+              ),
+            ),
+            const SizedBox(height: 8),
+            _sliderRow(
+              context: context,
+              label: l10n.musicDesktopLyricsStatusBarWidth,
+              valueKey: const ValueKey(
+                'music-desktop-lyrics-status-bar-width-value',
+              ),
+              valueText: '${(widthFraction * 100).round()}%',
+              sliderKey: const ValueKey(
+                'music-desktop-lyrics-status-bar-width-slider',
+              ),
+              value: widthFraction,
+              min: kMusicDesktopLyricsStatusBarWidthFractionMin,
+              max: kMusicDesktopLyricsStatusBarWidthFractionMax,
+              divisions: 14,
+              semanticFormatter: (value) => '${(value * 100).round()}%',
+              onChanged: (value) => _applyStyle(
+                (style) => style.copyWith(statusBarWidthFraction: value),
+              ),
+            ),
+            _sliderRow(
+              context: context,
+              label: l10n.musicDesktopLyricsStatusBarHorizontal,
+              valueKey: const ValueKey(
+                'music-desktop-lyrics-status-bar-horizontal-value',
+              ),
+              valueText: _formatOffsetDp(horizontalOffset),
+              sliderKey: const ValueKey(
+                'music-desktop-lyrics-status-bar-horizontal-slider',
+              ),
+              value: horizontalOffset,
+              min: kMusicDesktopLyricsStatusBarHorizontalOffsetMin,
+              max: kMusicDesktopLyricsStatusBarHorizontalOffsetMax,
+              divisions: 24,
+              semanticFormatter: _formatOffsetDp,
+              onChanged: (value) => _applyStyle(
+                (style) => style.copyWith(statusBarHorizontalOffset: value),
+              ),
+            ),
+            _sliderRow(
+              context: context,
+              label: l10n.musicDesktopLyricsStatusBarVertical,
+              valueKey: const ValueKey(
+                'music-desktop-lyrics-status-bar-vertical-value',
+              ),
+              valueText: _formatOffsetDp(verticalOffset),
+              sliderKey: const ValueKey(
+                'music-desktop-lyrics-status-bar-vertical-slider',
+              ),
+              value: verticalOffset,
+              min: kMusicDesktopLyricsStatusBarVerticalOffsetMin,
+              max: kMusicDesktopLyricsStatusBarVerticalOffsetMax,
+              divisions: 24,
+              semanticFormatter: _formatOffsetDp,
+              onChanged: (value) => _applyStyle(
+                (style) => style.copyWith(statusBarVerticalOffset: value),
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              l10n.musicDesktopLyricsStatusBarFallback,
+              key: const ValueKey(
+                'music-desktop-lyrics-status-bar-fallback-hint',
+              ),
+              style: TextStyle(
+                fontSize: 12,
+                height: 1.35,
+                color: palette.muted,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: OutlinedButton.icon(
+                key: const ValueKey(
+                  'music-desktop-lyrics-status-bar-fallback-capsule',
+                ),
+                onPressed: onFallback,
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: palette.ink,
+                  minimumSize: const Size(48, 48),
+                  side: BorderSide(
+                    color: palette.eink ? Colors.black : palette.line,
+                  ),
+                ),
+                icon: const Icon(LucideIcons.pill, size: 18),
+                label: Text(l10n.musicDesktopLyricsStatusBarFallbackAction),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
 /// 播放设置底部面板：播放模式、歌曲渐入渐出、音量渐入渐出与应用内音量。
 ///
-/// 传入 [appearance] 时额外显示「桌面歌词」区，可打开独立的桌面歌词样式面板；
-/// 为空时完全省略该区以兼容旧调用方。
+/// 传入 [appearance] 时额外显示桌面歌词样式区，可打开独立的桌面歌词样式面板，
+/// 并在状态栏歌词模式下显示布局调节；为空时省略样式区与状态栏布局区。
 ///
-/// 同时传入 [desktopLyrics] 时，在桌面歌词区最上方显示「显示方式」
-/// （桌面悬浮歌词 / 顶部胶囊歌词）；为空时隐藏该块以兼容旧调用方。
+/// 传入 [desktopLyrics] 时显示「显示方式」
+/// （桌面悬浮歌词 / 顶部胶囊歌词 / 状态栏歌词）；为空时隐藏该块以兼容旧调用方。
 class MusicPlaybackSettingsSheet extends StatelessWidget {
   const MusicPlaybackSettingsSheet({
     super.key,
@@ -782,16 +1096,17 @@ class MusicPlaybackSettingsSheet extends StatelessWidget {
                                         timer,
                                       ),
                                 ),
+                                if (desktopLyrics != null) ...[
+                                  const SizedBox(height: 16),
+                                  _DesktopLyricsModeSection(
+                                    palette: palette,
+                                    l10n: l10n,
+                                    desktopLyrics: desktopLyrics,
+                                    appearance: appearanceStore,
+                                  ),
+                                ],
                                 if (appearanceStore != null) ...[
                                   const SizedBox(height: 16),
-                                  if (desktopLyrics != null) ...[
-                                    _DesktopLyricsModeSection(
-                                      palette: palette,
-                                      l10n: l10n,
-                                      desktopLyrics: desktopLyrics,
-                                    ),
-                                    const SizedBox(height: 16),
-                                  ],
                                   _sectionTitle(
                                     l10n.musicDesktopLyricsStyleTitle,
                                     palette,

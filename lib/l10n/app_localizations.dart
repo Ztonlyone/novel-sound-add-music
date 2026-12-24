@@ -406,6 +406,22 @@ class AppLocalizations {
       lookup('musicDesktopLyricsModePanel');
   String get musicDesktopLyricsModeCapsule =>
       lookup('musicDesktopLyricsModeCapsule');
+  String get musicDesktopLyricsModeStatusBar =>
+      lookup('musicDesktopLyricsModeStatusBar');
+  String get musicDesktopLyricsStatusBarLayoutTitle =>
+      lookup('musicDesktopLyricsStatusBarLayoutTitle');
+  String get musicDesktopLyricsStatusBarHint =>
+      lookup('musicDesktopLyricsStatusBarHint');
+  String get musicDesktopLyricsStatusBarWidth =>
+      lookup('musicDesktopLyricsStatusBarWidth');
+  String get musicDesktopLyricsStatusBarHorizontal =>
+      lookup('musicDesktopLyricsStatusBarHorizontal');
+  String get musicDesktopLyricsStatusBarVertical =>
+      lookup('musicDesktopLyricsStatusBarVertical');
+  String get musicDesktopLyricsStatusBarFallback =>
+      lookup('musicDesktopLyricsStatusBarFallback');
+  String get musicDesktopLyricsStatusBarFallbackAction =>
+      lookup('musicDesktopLyricsStatusBarFallbackAction');
   String get musicDesktopLyricsModeHint => lookup('musicDesktopLyricsModeHint');
   String get musicDesktopLyricsModeDisabledHint =>
       lookup('musicDesktopLyricsModeDisabledHint');
@@ -707,14 +723,24 @@ class AppLocalizations {
     'musicSpectrumColorCover': '封面取色',
     'musicDesktopLyricsStyleTitle': '桌面歌词样式',
     'musicDesktopLyricsStyleOpen': '桌面歌词样式…',
-    'musicDesktopLyricsStyleHint': '桌面悬浮与顶部胶囊歌词共用样式：字号、颜色、行数和位置，不影响全屏歌词样式',
+    'musicDesktopLyricsStyleHint':
+        '桌面悬浮、顶部胶囊与状态栏歌词共用样式：字号、颜色、渐变和行数，不影响全屏歌词样式；状态栏宽度/位置在显示方式下方单独调整',
     'musicDesktopLyricsModeTitle': '显示方式',
     'musicDesktopLyricsModePanel': '桌面悬浮歌词',
     'musicDesktopLyricsModeCapsule': '顶部胶囊歌词',
     'musicDesktopLyricsModeHint':
-        '两种方式共用悬浮窗权限与下方样式；顶部胶囊固定在状态栏下方（仿灵动岛），跨应用显示，轻触展开或收起，展开后可关闭',
+        '三种方式共用悬浮窗权限与下方样式；桌面悬浮可拖动，顶部胶囊固定在状态栏下方（仿灵动岛），状态栏歌词为悬浮在状态栏区域的透明文字条；跨应用显示，轻触胶囊展开或收起',
     'musicDesktopLyricsModeDisabledHint':
         '桌面歌词当前已关闭；选择显示方式后，请在播放页点顶栏「桌面歌词」按钮开启',
+    'musicDesktopLyricsModeStatusBar': '状态栏歌词',
+    'musicDesktopLyricsStatusBarLayoutTitle': '状态栏歌词布局',
+    'musicDesktopLyricsStatusBarHint':
+        '透明文字条悬浮在状态栏区域，可调整位置与宽度避开时间、图标和挖孔；触摸可穿透，不影响下拉通知栏',
+    'musicDesktopLyricsStatusBarWidth': '显示宽度',
+    'musicDesktopLyricsStatusBarHorizontal': '水平位置',
+    'musicDesktopLyricsStatusBarVertical': '垂直位置',
+    'musicDesktopLyricsStatusBarFallback': '若歌词被系统状态栏遮挡或看不清，可改用顶部胶囊兜底',
+    'musicDesktopLyricsStatusBarFallbackAction': '使用顶部胶囊兜底',
     'musicDesktopLyricsFontSize': '字号',
     'musicDesktopLyricsFontSizeValue': '{size} sp',
     'musicDesktopLyricsGradientEndColor': '渐变结束色',
@@ -727,7 +753,8 @@ class AppLocalizations {
     'musicDesktopLyricsPositionTop': '顶部',
     'musicDesktopLyricsPositionCenter': '中部',
     'musicDesktopLyricsPositionBottom': '底部',
-    'musicDesktopLyricsPositionHint': '选择位置后桌面悬浮歌词会重新定位，仍可拖动微调；顶部胶囊固定居中，不受位置影响',
+    'musicDesktopLyricsPositionHint':
+        '选择位置后桌面悬浮歌词会重新定位，仍可拖动微调；顶部胶囊固定居中、状态栏歌词使用独立位置，均不受此位置影响',
     'musicDesktopLyricsReset': '恢复默认',
     'musicVinylDiscTitle': '黑胶唱片界面',
     'musicVinylDiscHint': '全屏播放显示旋转唱片，轻触唱片或空白区域切换到歌词',
@@ -983,13 +1010,23 @@ class AppLocalizations {
     'musicSpectrumColorCover': '封面取色',
     'musicDesktopLyricsStyleTitle': '桌面歌詞樣式',
     'musicDesktopLyricsStyleOpen': '桌面歌詞樣式…',
-    'musicDesktopLyricsStyleHint': '桌面懸浮與頂部膠囊歌詞共用樣式：字號、顏色、行數與位置，不影響全螢幕歌詞樣式',
+    'musicDesktopLyricsStyleHint':
+        '桌面懸浮、頂部膠囊與狀態列歌詞共用樣式：字號、顏色、漸層和行數，不影響全螢幕歌詞樣式；狀態列寬度/位置在顯示方式下方單獨調整',
     'musicDesktopLyricsModeTitle': '顯示方式',
     'musicDesktopLyricsModePanel': '桌面懸浮歌詞',
     'musicDesktopLyricsModeCapsule': '頂部膠囊歌詞',
     'musicDesktopLyricsModeHint':
-        '兩種方式共用懸浮窗權限與下方樣式；頂部膠囊固定在狀態列下方（仿靈動島），跨應用顯示，輕觸展開或收起，展開後可關閉',
+        '三種方式共用懸浮窗權限與下方樣式；桌面懸浮可拖動，頂部膠囊固定在狀態列下方（仿靈動島），狀態列歌詞為懸浮在狀態列區域的透明文字條；跨應用顯示，輕觸膠囊展開或收起',
     'musicDesktopLyricsModeDisabledHint': '桌面歌詞目前關閉；選擇顯示方式後，請在播放頁點頂欄「桌面歌詞」按鈕開啟',
+    'musicDesktopLyricsModeStatusBar': '狀態列歌詞',
+    'musicDesktopLyricsStatusBarLayoutTitle': '狀態列歌詞佈局',
+    'musicDesktopLyricsStatusBarHint':
+        '透明文字條懸浮在狀態列區域，可調整位置與寬度避開時間、圖示和挖孔；觸摸可穿透，不影響下拉通知列',
+    'musicDesktopLyricsStatusBarWidth': '顯示寬度',
+    'musicDesktopLyricsStatusBarHorizontal': '水平位置',
+    'musicDesktopLyricsStatusBarVertical': '垂直位置',
+    'musicDesktopLyricsStatusBarFallback': '若歌詞被系統狀態列遮擋或看不清，可改用頂部膠囊兜底',
+    'musicDesktopLyricsStatusBarFallbackAction': '使用頂部膠囊兜底',
     'musicDesktopLyricsFontSize': '字號',
     'musicDesktopLyricsFontSizeValue': '{size} sp',
     'musicDesktopLyricsGradientEndColor': '漸層結束色',
@@ -1002,7 +1039,8 @@ class AppLocalizations {
     'musicDesktopLyricsPositionTop': '頂部',
     'musicDesktopLyricsPositionCenter': '中部',
     'musicDesktopLyricsPositionBottom': '底部',
-    'musicDesktopLyricsPositionHint': '選擇位置後桌面懸浮歌詞會重新定位，仍可拖動微調；頂部膠囊固定置中，不受位置影響',
+    'musicDesktopLyricsPositionHint':
+        '選擇位置後桌面懸浮歌詞會重新定位，仍可拖動微調；頂部膠囊固定置中、狀態列歌詞使用獨立位置，均不受此位置影響',
     'musicDesktopLyricsReset': '恢復預設',
     'musicVinylDiscTitle': '黑膠唱片介面',
     'musicVinylDiscHint': '全螢幕播放顯示旋轉唱片，輕觸唱片或空白區域切換至歌詞',
@@ -1280,14 +1318,24 @@ class AppLocalizations {
     'musicDesktopLyricsStyleTitle': 'Desktop lyrics style',
     'musicDesktopLyricsStyleOpen': 'Desktop lyrics style…',
     'musicDesktopLyricsStyleHint':
-        'Shared by desktop overlay and top capsule: size, colors, lines and position, separate from fullscreen lyrics',
+        'Shared by desktop overlay, top capsule and status bar lyrics: size, colors, gradient and line count, separate from fullscreen lyrics; status bar width and position are adjusted under Display mode.',
     'musicDesktopLyricsModeTitle': 'Display mode',
     'musicDesktopLyricsModePanel': 'Desktop overlay',
     'musicDesktopLyricsModeCapsule': 'Top capsule',
     'musicDesktopLyricsModeHint':
-        'Both modes share the overlay permission and style below. The top capsule sits under the status bar (island style), shows across apps, expands or collapses on tap, and can be closed when expanded.',
+        'All three modes share the overlay permission and style below. The desktop overlay is draggable, the top capsule sits under the status bar (island style), and status bar lyrics are a transparent strip over the status bar area; all show across apps, and the capsule expands or collapses on tap.',
     'musicDesktopLyricsModeDisabledHint':
         'Desktop lyrics are off. Pick a display mode, then tap “Desktop lyrics” in the fullscreen player’s top bar to turn it on.',
+    'musicDesktopLyricsModeStatusBar': 'Status bar lyrics',
+    'musicDesktopLyricsStatusBarLayoutTitle': 'Status bar lyrics layout',
+    'musicDesktopLyricsStatusBarHint':
+        'A transparent text strip floats over the status bar area. Adjust position and width to avoid the clock, icons and cutout; touches pass through so the notification shade still works.',
+    'musicDesktopLyricsStatusBarWidth': 'Width',
+    'musicDesktopLyricsStatusBarHorizontal': 'Horizontal position',
+    'musicDesktopLyricsStatusBarVertical': 'Vertical position',
+    'musicDesktopLyricsStatusBarFallback':
+        'If the system status bar hides the lyrics or they are hard to read, switch to the top capsule as a fallback.',
+    'musicDesktopLyricsStatusBarFallbackAction': 'Use top capsule',
     'musicDesktopLyricsFontSize': 'Font size',
     'musicDesktopLyricsFontSizeValue': '{size} sp',
     'musicDesktopLyricsGradientEndColor': 'Gradient end color',
@@ -1303,7 +1351,7 @@ class AppLocalizations {
     'musicDesktopLyricsPositionCenter': 'Center',
     'musicDesktopLyricsPositionBottom': 'Bottom',
     'musicDesktopLyricsPositionHint':
-        'Changing position re-anchors the desktop overlay; you can still drag to fine-tune. The top capsule stays centered and ignores this setting.',
+        'Changing position re-anchors the desktop overlay; you can still drag to fine-tune. The top capsule stays centered and status bar lyrics use their own position, so neither is affected.',
     'musicDesktopLyricsReset': 'Reset',
     'musicVinylDiscTitle': 'Vinyl record view',
     'musicVinylDiscHint':

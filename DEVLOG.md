@@ -5,6 +5,49 @@
 
 ---
 
+## 2026-12-24（晚间）状态栏歌词 MVP：透明文字条 + 可调位置/宽度 + 触摸穿透 + 胶囊兜底（计划 §28，用户确认）
+
+### 结论 / 决策
+
+- 用户确认按「透明文字条 + 可调位置宽度 + 触摸穿透 + 胶囊兜底」做 MVP。实现为现有桌面歌词的**第三种显示方式** `statusBar`（`MusicDesktopLyricsMode{panel, capsule, statusBar}`），共用开关、`SYSTEM_ALERT_WINDOW` 权限、桌面样式、控制器与 `state:desktop_lyrics`；旧配置缺 mode/未知 mode 回退 `panel`，关闭/失败/原生 closed 保留当前 mode；`panel/capsule/statusBar` 互斥切换（先移除旧窗口再建新窗口），面板拖动/尺寸缓存隔离保持。
+- **布局偏好**：`MusicDesktopLyricsStyle` 新增 `statusBarWidthFraction`（0.3–1.0，默认 0.6，2 位小数）、`statusBarHorizontalOffset`（-120..120dp，默认 0，整数 dp）、`statusBarVerticalOffset`（-12..12dp，默认 0，整数 dp），随 `state:desktop_lyrics_style` 持久化并透传原生载荷；旧记录/缺失/非有限/越界回退默认并规范化。
+- **原生透明条**（`StatusBarLyricsView`，`MODE_STATUS_BAR="statusbar"`）：无背景/无底板/无关闭按钮，单行当前歌词（无同步歌词显示歌名 fallback），超宽省略，粗体+阴影；复用桌面基础/高亮/渐变结束色、卡拉OK开关与行起止时间整行左→右进度，字号夹紧 11–20sp，忽略 lineCount/position；约 30fps 仅播放中且当前行带时间轴时重绘，暂停/隐藏/fallback 歌名静止。
+- **窗口与定位**：`TYPE_APPLICATION_OVERLAY` + `TRANSLUCENT` + `FLAG_NOT_FOCUSABLE|FLAG_LAYOUT_IN_SCREEN|FLAG_NOT_TOUCHABLE|FLAG_LAYOUT_NO_LIMITS`，API 28+ cutout `SHORT_EDGES`（30+ `ALWAYS`），`TOP|START`；宽度=安全区宽×比例，水平居中+偏移夹紧安全区；垂直以状态栏带（`safe.top` > 状态栏资源 > 24dp）居中+偏移并夹紧 `[0, screenHeight-h]`；安全区/旋转/尺寸/样式变化重定位（坐标不变不 updateViewLayout），异常捕获；日志 `statusbar overlay added x=.. y=.. w=.. h=..` / `statusbar overlay layout ...`，`show ok ... mode=statusbar`。
+- **UI**：播放设置「显示方式」新增第三芯片「状态栏歌词」（key `music-desktop-lyrics-mode-status-bar`）；选中且 `appearance != null` 时显示状态栏布局区：宽度/水平/垂直滑杆（读数 `60%`/`+30 dp`/`-3 dp`，监听 `appearance.desktopLyricsStyle` 实时写入持久化）+ 透明条/触摸穿透说明 + 兜底提示和「使用顶部胶囊兜底」按钮（走同一 `setDisplayMode(capsule)` 逻辑，复用失败/权限反馈）。`appearance == null` 时仍显示三芯片但隐藏布局/样式区；`desktopLyrics == null` 隐藏整块。
+- **胶囊兜底**：`capsule` 模式完整保留且可选；状态栏布局区提供显式兜底提示与按钮；不做自动检测/自动降级（系统状态栏是否遮挡无法可靠探测）。
+
+### 审查与修复（2 个独立只读代理：核心/原生 + UI/交互）
+
+1. 中（UI）：320×360 + 2.0/3.0 字号下滚到底点兜底后布局区折叠，反馈/关闭态提示会滚出视口 → `_DesktopLyricsModeSection` 用 GlobalKeys + 切换后 post-frame `Scrollable.ensureVisible(alignment: 0.0)` 定位到反馈 → 关闭态提示 → 芯片；补窄屏失败/关闭态可见性测试；
+2. 低（核心）：无同步歌词/仅歌名 fallback 时仍 30fps 空转 → `onDraw` 仅当前行带时间轴时续帧（`drawStatusBar` 返回 `row.timed`）；补 7 项 Kotlin 单测（`MusicDesktopLyricsStatusBarTest.kt`：宽度/状态栏带/位置与夹紧/模式 wire/样式边界/载荷容错，提取 `parseDesktopLyricsMode`/`parseBoundedStyleFloat` internal、`parseDesktopLyricsPayload` internal）；
+3. 低（UI）：zh_TW「狀態欄/狀態列」混用 → 统一为「狀態列」（ARB、`app_localizations.dart`、测试、契约）；
+4. 低（UI 测试缺口）：补墨水屏状态栏芯片/滑杆/兜底按钮配色、滑杆 label/semanticFormatter/读数 ExcludeSemantics、极值读数（100%/+120 dp/-12 dp）3.0 字号窄屏回归；顺带修复读数 Row 在极值+大字号溢出（读数 `Expanded` + `FittedBox(scaleDown)` 右对齐）；
+5. 可选（核心测试）：补 `toggle()` 关闭保留 statusBar 与 `enableAfterPermission()` 沿用 statusBar 两项控制器测试。
+
+### 验证结果
+
+- 门禁：`flutter analyze --no-pub` 无问题；`dart format --output=none --set-exit-if-changed lib test` 0 changed；`git diff --check` 干净；Kotlin `:app:compileDebugKotlin` 通过；`./gradlew :app:testDebugUnitTest --tests "com.fqapp.fqapp.MusicDesktopLyricsStatusBarTest"` 7 项全过；全量 **31 测试文件 1246 项全过**（`music_appearance_test` 110、`music_desktop_lyrics_test` 90、`music_now_playing_page_test` 133）；l10n 共 **276 message keys**（+8 新 key，更新模式/样式/位置说明三语）。
+- 最终 APK（取代此前 `island2` 为最新包）：
+  - 普通包 `D:/flutter-install/apk/novel-sound-music-debug-arm64-1.0.207-statusbar-20261224.apk`（109,697,590 B，sha1 `d8d590869d5ed45815a2d5965caf79586a40bdf6`，`com.fqapp.fqapp`）。
+  - 共存包 `D:/flutter-install/apk/novel-sound-music-coexist-debug-arm64-1.0.207-statusbar-20261224.apk`（109,697,590 B，sha1 `167de2efdcecdeef93f1f7e54f04c46b9080cc9d`，`com.fqapp.fqapp.mod`，`FQAPP_COEXIST=true` 构建）。
+- 模拟器 `music_verify2`（`ly_statusbar_*` / `ly_statusbar_final_*`）：
+  - 关闭态/开启态选第三芯片、布局区滑杆默认读数 60%/0 dp/0 dp；选中后日志 `statusbar overlay added x=216 y=23 w=648 h=83`、frame `[216,23][864,106]`（宽 648=1080×0.6，y=23 为状态栏带 128px 内垂直居中）；截图确认透明渐变文字显示在状态栏区域（`ly_statusbar_06_statusbar_selected.png`）。
+  - 宽度 85% → `x=81 w=918`；水平 +50dp 触发右界夹紧 `x=162`；垂直 +7dp → `y=41`；滑杆读数与原生 frame 实时一致。
+  - 从顶部下滑成功拉出通知栏（窗口 flags `NOT_TOUCHABLE`，触摸穿透）；`dumpsys window` 中系统将 overlay alpha 自动限为 0.80 放行触摸。
+  - 兜底按钮：`hide removed=true` → `island overlay added x=364 y=133 mode=capsule`；切回 `mode=statusbar` 恢复 85%/+50/+7 布局；切桌面面板 `overlay added x=296 y=149 mode=panel` 再切回正常（`ly_statusbar_12_fallback_capsule.png` 等）。
+  - Home 跨应用仍显示（`ly_statusbar_14_home_crossapp.png`）；`force-stop` 冷启进音乐页恢复 `mode=statusbar` 与 `x=162 y=41 w=918`（`ly_statusbar_15_cold_statusbar.png`）；最终包复验 `ly_statusbar_final_01/02/03/04_*` 正常。
+  - 最终包日志：标准 logcat 10,453 行 0 命中（FATAL/ANR/E flutter/RenderFlex overflow/Unhandled/AndroidRuntime）、app.log 4,695 行 `[E]` 0；共存最终包空库正常（前轮 `ly_statusbar_20_coexist.png`、`ly_statusbar_21_coexist_music.xml`）、logcat 3,271 行 0 命中、app.log 12,082 行 `[E]` 0；标准数据（13 曲）保留；模拟器已关闭。
+
+### 遗留 / 注意
+
+- 仍为 `TYPE_APPLICATION_OVERLAY` 悬浮层，不是系统状态栏/OEM 灵动岛/无障碍/MediaSession；锁屏/AOD 不承诺。
+- 状态栏不透明、图标重叠或挖孔遮挡时无法自动探测，需用水平/垂直偏移或点「使用顶部胶囊兜底」；不做自动回滚。
+- 条上无点击/拖动/关闭，调整只能在播放设置；单行、字号 11–20sp、忽略行数/桌面位置、按行进度非逐词。
+- 触摸穿透依赖 `FLAG_NOT_TOUCHABLE`；Android 12+ 自动 alpha 0.80 放行已在模拟器验证，真机/ROM 差异需实机反馈；个人热点/挖孔/横屏效果建议真机确认。
+- 文档：计划 §28/状态表、`../交接文档-2026-12-24-状态栏歌词.md`、`../新增功能记录.md`、`../状态栏与灵动岛歌词可行性分析-2026-12-23.md` §7、`D:/flutter-install/verify/RUNBOOK.md` §28、契约 `status-bar-lyrics-contract.md`。
+
+---
+
 ## 2026-12-24（傍晚）顶部胶囊间距微调：安全区上边距 4dp → 2dp（计划 §27 微调，用户反馈）
 
 ### 结论 / 决策

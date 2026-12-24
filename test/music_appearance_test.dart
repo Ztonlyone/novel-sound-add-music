@@ -533,6 +533,15 @@ void main() {
       expect(kMusicDesktopLyricsLineCountMin, 1);
       expect(kMusicDesktopLyricsLineCountMax, 3);
       expect(kMusicDesktopLyricsLineCountDefault, 2);
+      expect(kMusicDesktopLyricsStatusBarWidthFractionMin, 0.3);
+      expect(kMusicDesktopLyricsStatusBarWidthFractionMax, 1.0);
+      expect(kMusicDesktopLyricsStatusBarWidthFractionDefault, 0.6);
+      expect(kMusicDesktopLyricsStatusBarHorizontalOffsetMin, -120.0);
+      expect(kMusicDesktopLyricsStatusBarHorizontalOffsetMax, 120.0);
+      expect(kMusicDesktopLyricsStatusBarHorizontalOffsetDefault, 0.0);
+      expect(kMusicDesktopLyricsStatusBarVerticalOffsetMin, -12.0);
+      expect(kMusicDesktopLyricsStatusBarVerticalOffsetMax, 12.0);
+      expect(kMusicDesktopLyricsStatusBarVerticalOffsetDefault, 0.0);
       const style = MusicDesktopLyricsStyle();
       expect(style.fontSize, 20.0);
       expect(style.baseColor, MusicLyricColor.auto);
@@ -541,6 +550,9 @@ void main() {
       expect(style.karaokeGradient, isTrue);
       expect(style.lineCount, 2);
       expect(style.position, MusicDesktopLyricsPosition.top);
+      expect(style.statusBarWidthFraction, 0.6);
+      expect(style.statusBarHorizontalOffset, 0.0);
+      expect(style.statusBarVerticalOffset, 0.0);
       expect(style.toMap(), {
         'fontSize': 20.0,
         'baseColor': 'auto',
@@ -549,6 +561,9 @@ void main() {
         'karaokeGradient': true,
         'lineCount': 2,
         'position': 'top',
+        'statusBarWidthFraction': 0.6,
+        'statusBarHorizontalOffset': 0.0,
+        'statusBarVerticalOffset': 0.0,
       });
     });
 
@@ -697,6 +712,266 @@ void main() {
       );
     });
 
+    test(
+      'status bar layout normalizers clamp, round and fall back to defaults',
+      () {
+        expect(normalizeMusicDesktopLyricsStatusBarWidthFraction(0.6), 0.6);
+        expect(normalizeMusicDesktopLyricsStatusBarWidthFraction(0.3), 0.3);
+        expect(normalizeMusicDesktopLyricsStatusBarWidthFraction(1.0), 1.0);
+        expect(normalizeMusicDesktopLyricsStatusBarWidthFraction(0.57), 0.57);
+        expect(normalizeMusicDesktopLyricsStatusBarWidthFraction(0.573), 0.57);
+        expect(normalizeMusicDesktopLyricsStatusBarWidthFraction(0.576), 0.58);
+        expect(normalizeMusicDesktopLyricsStatusBarWidthFraction(0.1), 0.3);
+        expect(normalizeMusicDesktopLyricsStatusBarWidthFraction(2.0), 1.0);
+        expect(normalizeMusicDesktopLyricsStatusBarWidthFraction(-0.5), 0.3);
+        expect(
+          normalizeMusicDesktopLyricsStatusBarWidthFraction(double.nan),
+          0.6,
+        );
+        expect(
+          normalizeMusicDesktopLyricsStatusBarWidthFraction(double.infinity),
+          0.6,
+        );
+        expect(
+          normalizeMusicDesktopLyricsStatusBarWidthFraction(
+            double.negativeInfinity,
+          ),
+          0.6,
+        );
+
+        expect(normalizeMusicDesktopLyricsStatusBarHorizontalOffset(0.0), 0.0);
+        expect(
+          normalizeMusicDesktopLyricsStatusBarHorizontalOffset(12.4),
+          12.0,
+        );
+        expect(
+          normalizeMusicDesktopLyricsStatusBarHorizontalOffset(12.5),
+          13.0,
+        );
+        expect(
+          normalizeMusicDesktopLyricsStatusBarHorizontalOffset(-12.5),
+          -13.0,
+        );
+        expect(normalizeMusicDesktopLyricsStatusBarHorizontalOffset(0.4), 0.0);
+        expect(normalizeMusicDesktopLyricsStatusBarHorizontalOffset(-0.4), 0.0);
+        expect(
+          normalizeMusicDesktopLyricsStatusBarHorizontalOffset(999),
+          120.0,
+        );
+        expect(
+          normalizeMusicDesktopLyricsStatusBarHorizontalOffset(-999),
+          -120.0,
+        );
+        expect(
+          normalizeMusicDesktopLyricsStatusBarHorizontalOffset(double.nan),
+          0.0,
+        );
+        expect(
+          normalizeMusicDesktopLyricsStatusBarHorizontalOffset(double.infinity),
+          0.0,
+        );
+
+        expect(normalizeMusicDesktopLyricsStatusBarVerticalOffset(0.0), 0.0);
+        expect(normalizeMusicDesktopLyricsStatusBarVerticalOffset(5.4), 5.0);
+        expect(normalizeMusicDesktopLyricsStatusBarVerticalOffset(5.5), 6.0);
+        expect(normalizeMusicDesktopLyricsStatusBarVerticalOffset(-5.5), -6.0);
+        expect(normalizeMusicDesktopLyricsStatusBarVerticalOffset(0.4), 0.0);
+        expect(normalizeMusicDesktopLyricsStatusBarVerticalOffset(-0.4), 0.0);
+        expect(normalizeMusicDesktopLyricsStatusBarVerticalOffset(99), 12.0);
+        expect(normalizeMusicDesktopLyricsStatusBarVerticalOffset(-99), -12.0);
+        expect(
+          normalizeMusicDesktopLyricsStatusBarVerticalOffset(double.nan),
+          0.0,
+        );
+        expect(
+          normalizeMusicDesktopLyricsStatusBarVerticalOffset(
+            double.negativeInfinity,
+          ),
+          0.0,
+        );
+      },
+    );
+
+    test('status bar layout fields round-trip and normalize', () {
+      const style = MusicDesktopLyricsStyle(
+        fontSize: 26,
+        baseColor: MusicLyricColor.pink,
+        highlightColor: MusicLyricColor.cyan,
+        gradientEndColor: MusicLyricColor.yellow,
+        karaokeGradient: false,
+        lineCount: 3,
+        position: MusicDesktopLyricsPosition.bottom,
+        statusBarWidthFraction: 0.75,
+        statusBarHorizontalOffset: -36.0,
+        statusBarVerticalOffset: 6.0,
+      );
+      expect(style.toMap()['statusBarWidthFraction'], 0.75);
+      expect(style.toMap()['statusBarHorizontalOffset'], -36.0);
+      expect(style.toMap()['statusBarVerticalOffset'], 6.0);
+      expect(MusicDesktopLyricsStyle.fromMap(style.toMap()), style);
+
+      // 非法构造值经 normalized/toMap/copyWith 规范化。
+      const raw = MusicDesktopLyricsStyle(
+        statusBarWidthFraction: 0.573,
+        statusBarHorizontalOffset: 20.4,
+        statusBarVerticalOffset: -3.6,
+      );
+      final normalized = raw.normalized();
+      expect(normalized.statusBarWidthFraction, 0.57);
+      expect(normalized.statusBarHorizontalOffset, 20.0);
+      expect(normalized.statusBarVerticalOffset, -4.0);
+      expect(raw.toMap()['statusBarWidthFraction'], 0.57);
+      expect(raw.toMap()['statusBarHorizontalOffset'], 20.0);
+      expect(raw.toMap()['statusBarVerticalOffset'], -4.0);
+      expect(raw.copyWith(fontSize: 24).statusBarWidthFraction, 0.57);
+      expect(raw.copyWith(fontSize: 24).statusBarHorizontalOffset, 20.0);
+      expect(raw.copyWith(fontSize: 24).statusBarVerticalOffset, -4.0);
+
+      const clamped = MusicDesktopLyricsStyle(
+        statusBarWidthFraction: 5.0,
+        statusBarHorizontalOffset: -999.0,
+        statusBarVerticalOffset: 999.0,
+      );
+      expect(clamped.normalized().statusBarWidthFraction, 1.0);
+      expect(clamped.normalized().statusBarHorizontalOffset, -120.0);
+      expect(clamped.normalized().statusBarVerticalOffset, 12.0);
+      expect(clamped.toMap()['statusBarWidthFraction'], 1.0);
+      expect(clamped.toMap()['statusBarHorizontalOffset'], -120.0);
+      expect(clamped.toMap()['statusBarVerticalOffset'], 12.0);
+
+      expect(
+        raw.copyWith(statusBarWidthFraction: 0.1).statusBarWidthFraction,
+        0.3,
+      );
+      expect(
+        raw
+            .copyWith(statusBarHorizontalOffset: 999.0)
+            .statusBarHorizontalOffset,
+        120.0,
+      );
+      expect(
+        raw.copyWith(statusBarVerticalOffset: -999.0).statusBarVerticalOffset,
+        -12.0,
+      );
+      expect(
+        raw.copyWith(statusBarWidthFraction: double.nan).statusBarWidthFraction,
+        0.6,
+      );
+      expect(
+        raw
+            .copyWith(statusBarHorizontalOffset: double.infinity)
+            .statusBarHorizontalOffset,
+        0.0,
+      );
+      expect(
+        raw
+            .copyWith(statusBarVerticalOffset: double.nan)
+            .statusBarVerticalOffset,
+        0.0,
+      );
+      expect(
+        raw.copyWith(statusBarWidthFraction: 0.8).statusBarWidthFraction,
+        0.8,
+      );
+      expect(
+        raw.copyWith(statusBarHorizontalOffset: 24).statusBarHorizontalOffset,
+        24.0,
+      );
+      expect(
+        raw.copyWith(statusBarVerticalOffset: -8).statusBarVerticalOffset,
+        -8.0,
+      );
+    });
+
+    test('fromMap defaults missing or invalid status bar layout fields', () {
+      // 旧记录缺新键 → 默认。
+      final legacy = MusicDesktopLyricsStyle.fromMap(<String, dynamic>{
+        'fontSize': 24,
+        'baseColor': 'pink',
+        'highlightColor': 'cyan',
+        'gradientEndColor': 'yellow',
+        'karaokeGradient': false,
+        'lineCount': 3,
+        'position': 'bottom',
+      });
+      expect(
+        legacy,
+        const MusicDesktopLyricsStyle(
+          fontSize: 24,
+          baseColor: MusicLyricColor.pink,
+          highlightColor: MusicLyricColor.cyan,
+          gradientEndColor: MusicLyricColor.yellow,
+          karaokeGradient: false,
+          lineCount: 3,
+          position: MusicDesktopLyricsPosition.bottom,
+        ),
+      );
+      expect(legacy.statusBarWidthFraction, 0.6);
+      expect(legacy.statusBarHorizontalOffset, 0.0);
+      expect(legacy.statusBarVerticalOffset, 0.0);
+
+      // 非法类型/非有限值 → 各自回退默认。
+      final invalid = MusicDesktopLyricsStyle.fromMap(<String, dynamic>{
+        'statusBarWidthFraction': 'wide',
+        'statusBarHorizontalOffset': double.nan,
+        'statusBarVerticalOffset': double.infinity,
+      });
+      expect(
+        invalid,
+        const MusicDesktopLyricsStyle(
+          statusBarWidthFraction: 0.6,
+          statusBarHorizontalOffset: 0.0,
+          statusBarVerticalOffset: 0.0,
+        ),
+      );
+      expect(
+        MusicDesktopLyricsStyle.fromMap(<String, dynamic>{
+          'statusBarWidthFraction': true,
+          'statusBarHorizontalOffset': <Object?>[],
+          'statusBarVerticalOffset': null,
+        }),
+        const MusicDesktopLyricsStyle(),
+      );
+
+      // 合法值解析后规范化（clamp + 取整/2 位小数）。
+      expect(
+        MusicDesktopLyricsStyle.fromMap(<String, dynamic>{
+          'statusBarWidthFraction': 0.573,
+          'statusBarHorizontalOffset': 20.4,
+          'statusBarVerticalOffset': -3.6,
+        }),
+        const MusicDesktopLyricsStyle(
+          statusBarWidthFraction: 0.57,
+          statusBarHorizontalOffset: 20.0,
+          statusBarVerticalOffset: -4.0,
+        ),
+      );
+      expect(
+        MusicDesktopLyricsStyle.fromMap(<String, dynamic>{
+          'statusBarWidthFraction': 5,
+          'statusBarHorizontalOffset': -999,
+          'statusBarVerticalOffset': 999,
+        }),
+        const MusicDesktopLyricsStyle(
+          statusBarWidthFraction: 1.0,
+          statusBarHorizontalOffset: -120.0,
+          statusBarVerticalOffset: 12.0,
+        ),
+      );
+      expect(
+        MusicDesktopLyricsStyle.fromMap(<String, dynamic>{
+          'statusBarWidthFraction': 0.1,
+          'statusBarHorizontalOffset': 12.5,
+          'statusBarVerticalOffset': -5.5,
+        }),
+        const MusicDesktopLyricsStyle(
+          statusBarWidthFraction: 0.3,
+          statusBarHorizontalOffset: 13.0,
+          statusBarVerticalOffset: -6.0,
+        ),
+      );
+    });
+
     test('toMap/fromMap round-trips every field', () {
       for (final position in MusicDesktopLyricsPosition.values) {
         for (final lineCount in <int>[1, 2, 3]) {
@@ -709,6 +984,13 @@ void main() {
               karaokeGradient: gradient,
               lineCount: lineCount,
               position: position,
+              statusBarWidthFraction: lineCount == 1
+                  ? 0.3
+                  : lineCount == 2
+                  ? 0.55
+                  : 0.75,
+              statusBarHorizontalOffset: lineCount * 10.0,
+              statusBarVerticalOffset: lineCount * 2.0,
             );
             expect(MusicDesktopLyricsStyle.fromMap(style.toMap()), style);
           }
@@ -806,6 +1088,9 @@ void main() {
         karaokeGradient: false,
         lineCount: 3,
         position: MusicDesktopLyricsPosition.bottom,
+        statusBarWidthFraction: 0.75,
+        statusBarHorizontalOffset: 12.0,
+        statusBarVerticalOffset: -4.0,
       );
       const b = MusicDesktopLyricsStyle(
         fontSize: 26,
@@ -815,6 +1100,9 @@ void main() {
         karaokeGradient: false,
         lineCount: 3,
         position: MusicDesktopLyricsPosition.bottom,
+        statusBarWidthFraction: 0.75,
+        statusBarHorizontalOffset: 12.0,
+        statusBarVerticalOffset: -4.0,
       );
       expect(a, b);
       expect(a.hashCode, b.hashCode);
@@ -828,6 +1116,9 @@ void main() {
         a == a.copyWith(position: MusicDesktopLyricsPosition.top),
         isFalse,
       );
+      expect(a == a.copyWith(statusBarWidthFraction: 0.6), isFalse);
+      expect(a == a.copyWith(statusBarHorizontalOffset: 0.0), isFalse);
+      expect(a == a.copyWith(statusBarVerticalOffset: 0.0), isFalse);
       final text = a.toString();
       expect(text, contains('MusicDesktopLyricsStyle'));
       expect(text, contains('fontSize: 26.0'));
@@ -837,6 +1128,9 @@ void main() {
       expect(text, contains('karaokeGradient: false'));
       expect(text, contains('lineCount: 3'));
       expect(text, contains('position: bottom'));
+      expect(text, contains('statusBarWidthFraction: 0.75'));
+      expect(text, contains('statusBarHorizontalOffset: 12.0'));
+      expect(text, contains('statusBarVerticalOffset: -4.0'));
     });
   });
 
@@ -3002,6 +3296,108 @@ void main() {
       },
     );
 
+    test(
+      'setDesktopLyricsStyle normalizes status bar layout fields before persisting',
+      () async {
+        final fake = _FakeLibrary();
+        final store = MusicAppearanceStore(library: fake);
+        addTearDown(store.dispose);
+        var notices = 0;
+        store.desktopLyricsStyle.addListener(() => notices++);
+        const raw = MusicDesktopLyricsStyle(
+          fontSize: 26,
+          statusBarWidthFraction: 0.573,
+          statusBarHorizontalOffset: 20.4,
+          statusBarVerticalOffset: -3.6,
+        );
+        const normalized = MusicDesktopLyricsStyle(
+          fontSize: 26,
+          statusBarWidthFraction: 0.57,
+          statusBarHorizontalOffset: 20.0,
+          statusBarVerticalOffset: -4.0,
+        );
+
+        await store.setDesktopLyricsStyle(raw);
+
+        expect(notices, 1);
+        expect(store.desktopLyricsStyle.value, normalized);
+        expect(fake.desktopStyleConfig, normalized.toMap());
+        expect(fake.desktopStyleConfig!['statusBarWidthFraction'], 0.57);
+        expect(fake.desktopStyleConfig!['statusBarHorizontalOffset'], 20.0);
+        expect(fake.desktopStyleConfig!['statusBarVerticalOffset'], -4.0);
+
+        const clamped = MusicDesktopLyricsStyle(
+          statusBarWidthFraction: 2.0,
+          statusBarHorizontalOffset: -999.0,
+          statusBarVerticalOffset: 999.0,
+        );
+        await store.setDesktopLyricsStyle(clamped);
+        expect(
+          store.desktopLyricsStyle.value,
+          const MusicDesktopLyricsStyle(
+            statusBarWidthFraction: 1.0,
+            statusBarHorizontalOffset: -120.0,
+            statusBarVerticalOffset: 12.0,
+          ),
+        );
+        expect(fake.desktopStyleConfig!['statusBarWidthFraction'], 1.0);
+        expect(fake.desktopStyleConfig!['statusBarHorizontalOffset'], -120.0);
+        expect(fake.desktopStyleConfig!['statusBarVerticalOffset'], 12.0);
+      },
+    );
+
+    test(
+      'load defaults missing status bar layout keys in legacy desktop styles',
+      () async {
+        final fake = _FakeLibrary()
+          ..desktopStyleConfig = <String, dynamic>{
+            'fontSize': 24.0,
+            'baseColor': 'pink',
+            'highlightColor': 'cyan',
+            'gradientEndColor': 'auto',
+            'karaokeGradient': true,
+            'lineCount': 2,
+            'position': 'top',
+          };
+        final store = MusicAppearanceStore(library: fake);
+        addTearDown(store.dispose);
+
+        await store.load();
+
+        expect(store.loaded, isTrue);
+        expect(
+          store.desktopLyricsStyle.value,
+          const MusicDesktopLyricsStyle(
+            fontSize: 24,
+            baseColor: MusicLyricColor.pink,
+            highlightColor: MusicLyricColor.cyan,
+          ),
+        );
+        expect(store.desktopLyricsStyle.value.statusBarWidthFraction, 0.6);
+        expect(store.desktopLyricsStyle.value.statusBarHorizontalOffset, 0.0);
+        expect(store.desktopLyricsStyle.value.statusBarVerticalOffset, 0.0);
+
+        fake.desktopStyleConfig = <String, dynamic>{
+          'fontSize': 22.0,
+          'statusBarWidthFraction': 0.573,
+          'statusBarHorizontalOffset': 20.6,
+          'statusBarVerticalOffset': -3.4,
+        };
+        final restored = MusicAppearanceStore(library: fake);
+        addTearDown(restored.dispose);
+        await restored.load();
+        expect(
+          restored.desktopLyricsStyle.value,
+          const MusicDesktopLyricsStyle(
+            fontSize: 22,
+            statusBarWidthFraction: 0.57,
+            statusBarHorizontalOffset: 21.0,
+            statusBarVerticalOffset: -3.0,
+          ),
+        );
+      },
+    );
+
     test('setVinylDisc updates notifier before persistence finishes', () async {
       final fake = _FakeLibrary()..vinylDiscSaveGate = Completer<void>();
       final store = MusicAppearanceStore(library: fake);
@@ -3155,6 +3551,9 @@ void main() {
           karaokeGradient: false,
           lineCount: 3,
           position: MusicDesktopLyricsPosition.center,
+          statusBarWidthFraction: 0.75,
+          statusBarHorizontalOffset: 15.0,
+          statusBarVerticalOffset: -3.0,
         );
         final changesBefore = library.changes.value;
         final schemaBefore = Hive.box<dynamic>(
